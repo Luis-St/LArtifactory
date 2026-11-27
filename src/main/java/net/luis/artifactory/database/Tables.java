@@ -144,6 +144,36 @@ public final class Tables {
 	public static final SqlColumn<AuditEntity, String> AUDIT_IP = AUDIT_LOG.column("ip", SqlTypes.STRING.configure(SqlParameter.length(64)), AuditEntity::ip);
 	public static final SqlColumn<AuditEntity, String> AUDIT_DETAIL = AUDIT_LOG.column("detail", SqlTypes.TEXT, AuditEntity::detail);
 	
+	public static final SqlTable<InstanceSettingEntity> INSTANCE_SETTINGS = SqlTable.create(InstanceSettingEntity.class, "instance_settings");
+	public static final SqlColumn<InstanceSettingEntity, String> SETTING_KEY = INSTANCE_SETTINGS.column("setting_key", SqlTypes.STRING.configure(SqlParameter.length(128)), InstanceSettingEntity::key, col -> col.primaryKey().notNull());
+	public static final SqlColumn<InstanceSettingEntity, String> SETTING_VALUE = INSTANCE_SETTINGS.column("setting_value", SqlTypes.TEXT, InstanceSettingEntity::value, SqlColumnBuilder::notNull);
+	public static final SqlColumn<InstanceSettingEntity, Instant> SETTING_UPDATED_AT = INSTANCE_SETTINGS.column("updated_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), InstanceSettingEntity::updatedAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<InstanceSettingEntity, String> SETTING_UPDATED_BY = INSTANCE_SETTINGS.column("updated_by", SqlTypes.STRING.configure(SqlParameter.length(128)), InstanceSettingEntity::updatedBy);
+	
+	public static final SqlTable<RepositorySettingEntity> REPOSITORY_SETTINGS = SqlTable.create(RepositorySettingEntity.class, "repository_settings");
+	public static final SqlColumn<RepositorySettingEntity, String> REPOSITORY_SETTING_REPOSITORY = REPOSITORY_SETTINGS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), RepositorySettingEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<RepositorySettingEntity, String> REPOSITORY_SETTING_KEY = REPOSITORY_SETTINGS.column("setting_key", SqlTypes.STRING.configure(SqlParameter.length(128)), RepositorySettingEntity::key, col -> col.primaryKey().notNull());
+	public static final SqlColumn<RepositorySettingEntity, String> REPOSITORY_SETTING_VALUE = REPOSITORY_SETTINGS.column("setting_value", SqlTypes.TEXT, RepositorySettingEntity::value, SqlColumnBuilder::notNull);
+	public static final SqlColumn<RepositorySettingEntity, Instant> REPOSITORY_SETTING_UPDATED_AT = REPOSITORY_SETTINGS.column("updated_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), RepositorySettingEntity::updatedAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<RepositorySettingEntity, String> REPOSITORY_SETTING_UPDATED_BY = REPOSITORY_SETTINGS.column("updated_by", SqlTypes.STRING.configure(SqlParameter.length(128)), RepositorySettingEntity::updatedBy);
+	public static final SqlCompositePrimaryKey<RepositorySettingEntity> REPOSITORY_SETTING_PK = REPOSITORY_SETTINGS.compositePrimaryKey(REPOSITORY_SETTING_REPOSITORY, REPOSITORY_SETTING_KEY);
+	
+	public static final SqlTable<JobRunEntity> JOB_RUNS = SqlTable.create(JobRunEntity.class, "job_runs");
+	public static final SqlColumn<JobRunEntity, String> JOB_RUN_JOB = JOB_RUNS.column("job", SqlTypes.STRING.configure(SqlParameter.length(64)), JobRunEntity::job, col -> col.primaryKey().notNull());
+	public static final SqlColumn<JobRunEntity, Instant> JOB_RUN_STARTED_AT = JOB_RUNS.column("started_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), JobRunEntity::startedAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<JobRunEntity, Instant> JOB_RUN_FINISHED_AT = JOB_RUNS.column("finished_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), JobRunEntity::finishedAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<JobRunEntity, Boolean> JOB_RUN_SUCCESS = JOB_RUNS.column("success", SqlTypes.BOOLEAN, JobRunEntity::success, SqlColumnBuilder::notNull);
+	public static final SqlColumn<JobRunEntity, String> JOB_RUN_SUMMARY = JOB_RUNS.column("summary", SqlTypes.TEXT, JobRunEntity::summary);
+	public static final SqlColumn<JobRunEntity, String> JOB_RUN_ERROR = JOB_RUNS.column("error", SqlTypes.TEXT, JobRunEntity::error);
+	public static final SqlColumn<JobRunEntity, String> JOB_RUN_TRIGGER = JOB_RUNS.column("trigger", SqlTypes.STRING.configure(SqlParameter.length(128)), JobRunEntity::trigger, SqlColumnBuilder::notNull);
+	
+	public static final SqlTable<DownloadStatsEntity> DOWNLOAD_STATS = SqlTable.create(DownloadStatsEntity.class, "download_stats");
+	public static final SqlColumn<DownloadStatsEntity, String> DOWNLOAD_REPOSITORY = DOWNLOAD_STATS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), DownloadStatsEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<DownloadStatsEntity, String> DOWNLOAD_PATH = DOWNLOAD_STATS.column("path", SqlTypes.STRING.configure(SqlParameter.length(1024)), DownloadStatsEntity::path, col -> col.primaryKey().notNull());
+	public static final SqlColumn<DownloadStatsEntity, Long> DOWNLOAD_COUNT = DOWNLOAD_STATS.column("download_count", SqlTypes.LONG, DownloadStatsEntity::count, SqlColumnBuilder::notNull);
+	public static final SqlColumn<DownloadStatsEntity, Instant> DOWNLOAD_LAST_AT = DOWNLOAD_STATS.column("last_downloaded_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), DownloadStatsEntity::lastDownloadedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<DownloadStatsEntity> DOWNLOAD_PK = DOWNLOAD_STATS.compositePrimaryKey(DOWNLOAD_REPOSITORY, DOWNLOAD_PATH);
+	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>
 	 * Every later schema change (new tables, columns, indexes) is a migration in {@link Migrations}.<br>

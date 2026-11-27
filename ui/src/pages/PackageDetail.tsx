@@ -4,7 +4,7 @@ import {Icon} from '../components/icons';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHeader, SnippetTabs, Spinner, Stat, Stats, TypeBadge} from '../components/ui';
-import {compareVersions, fileName, formatBytes, formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
+import {compareVersions, fileName, formatBytes, formatDate, formatDownloads, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
 import {latestLabel, latestVersion} from '../inventory';
 import {href, navigate, versionHref} from '../router';
@@ -13,7 +13,7 @@ import {installSnippets} from '../setup';
 import {type FileEntry, includesLevel, type PackageVersion} from '../types';
 import {Pagination, usePaging} from '../components/paging';
 
-type Column = 'version' | 'published' | 'by' | 'files' | 'size';
+type Column = 'version' | 'published' | 'by' | 'files' | 'size' | 'downloads';
 
 /**
  * One package of a repository: how to install it, its versions and the files of the selected version.
@@ -53,6 +53,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 		by: version => version.createdBy,
 		files: version => filesByVersion[version.version]?.length ?? 0,
 		size: version => sizeOf(version.version),
+		downloads: version => version.downloads,
 	}, {version: (a, b) => oci ? a.createdAt.localeCompare(b.createdAt) : compareVersions(a.version, b.version)});
 	const {visible, paging} = usePaging(sorted);
 	
@@ -110,6 +111,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 				<Stat label="Versions" value={formatNumber(pkg.versions.length)}/>
 				<Stat label="Files" value={files.data ? formatNumber(packageFiles.length) : '…'}/>
 				<Stat label="Storage" value={files.data ? formatBytes(totalSize) : '…'}/>
+				<Stat label="Downloads" value={formatNumber(pkg.downloads)} hint={pkg.lastDownloadedAt ? `Last ${formatRelative(pkg.lastDownloadedAt)}` : 'Never downloaded'}/>
 				<Stat label="Last published" value={formatRelative(lastPublished)} hint={formatDate(lastPublished)}/>
 			</Stats>
 			
@@ -137,6 +139,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 									<SortHeader id="by" sort={sort} onSort={toggle}>By</SortHeader>
 									<SortHeader id="files" sort={sort} onSort={toggle} className="num">Files</SortHeader>
 									<SortHeader id="size" sort={sort} onSort={toggle} className="num">Size</SortHeader>
+									<SortHeader id="downloads" sort={sort} onSort={toggle} className="num">Downloads</SortHeader>
 									<th/>
 								</tr>
 								</thead>
@@ -156,6 +159,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 										<td className="muted">{version.createdBy ?? '—'}</td>
 										<td className="num">{filesByVersion[version.version]?.length ?? 0}</td>
 										<td className="num">{formatBytes(sizeOf(version.version))}</td>
+										<td className="num" title={version.lastDownloadedAt ? `Last downloaded ${formatDate(version.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(version.downloads)}</td>
 										<td className="actions">
 											{canDelete && (
 												<Button small variant="ghost" className="btn-icon danger-text" title={`Delete ${oci ? 'manifest' : 'version'}`} aria-label={`Delete ${version.version}`}
@@ -183,6 +187,8 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 							<dd>{formatDate(selected.createdAt)}</dd>
 							<dt>By</dt>
 							<dd>{selected.createdBy ?? '—'}</dd>
+							<dt>Downloads</dt>
+							<dd>{formatNumber(selected.downloads)}{selected.lastDownloadedAt ? `, last ${formatRelative(selected.lastDownloadedAt)}` : ''}</dd>
 							{selectedTags.length > 0 && <>
 								<dt>Tags</dt>
 								<dd className="cell-inline">{selectedTags.map(tag => <Badge key={tag} tone="accent">{tag}</Badge>)}</dd>
@@ -207,7 +213,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 										<span className="entry-icon"><Icon name="file" size={15}/></span>
 										<span className="file-list-main">
 											<span className="name ellipsis" title={file.path}>{fileName(file.path)}</span>
-											<span className="muted small">{formatBytes(file.size)} · {file.contentType}</span>
+											<span className="muted small">{formatBytes(file.size)} · {file.contentType} · {formatDownloads(file.downloads)}</span>
 										</span>
 										<CopyButton value={file.sha256} iconOnly label="Copy SHA-256"/>
 										<Button small variant="ghost" className="btn-icon" title="Download" aria-label={`Download ${file.path}`} onClick={() => download(file)}>

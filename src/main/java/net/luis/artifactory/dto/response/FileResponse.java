@@ -1,6 +1,7 @@
 package net.luis.artifactory.dto.response;
 
 import net.luis.artifactory.database.entity.FileEntity;
+import net.luis.artifactory.repository.DownloadStats;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -17,11 +18,14 @@ public record FileResponse(
 	@NonNull String md5,
 	@NonNull String contentType,
 	@NonNull Instant createdAt,
-	@Nullable String createdBy
+	@Nullable String createdBy,
+	long downloads,
+	@Nullable Instant lastDownloadedAt
 ) {
 	
 	@NonNull
-	public static FileResponse of(@NonNull FileEntity entity) {
-		return new FileResponse(entity.repository(), entity.path(), entity.packageName(), entity.version(), entity.size(), entity.sha256(), entity.sha1(), entity.md5(), entity.contentType(), entity.createdAt(), entity.createdBy());
+	public static FileResponse of(@NonNull FileEntity entity, @NonNull DownloadStats downloads) {
+		return new FileResponse(entity.repository(), entity.path(), entity.packageName(), entity.version(), entity.size(), entity.sha256(), entity.sha1(), entity.md5(), entity.contentType(), entity.createdAt(), entity.createdBy(),
+			downloads.count(), downloads.lastDownloadedAt());
 	}
 }

@@ -84,6 +84,15 @@ public class HttpError extends RuntimeException {
 		return of(413, "Artifact exceeds configured max upload size");
 	}
 	
+	/**
+	 * The upload would make the files of the repository exceed its storage quota.<br>
+	 * 507 instead of 413, the request itself is acceptable and the same file fits once space was freed or the quota was raised.<br>
+	 */
+	@NonNull
+	public static HttpError insufficientStorage(long maxSize, long usedSize) {
+		return of(507, "Storage quota of the repository exceeded (" + usedSize + " of " + maxSize + " bytes used)");
+	}
+	
 	@NonNull
 	public static HttpError tooManyRequests(long retryAfterSeconds) {
 		return new HttpError(429, "Too many failed logins", "text/plain", "Too many failed logins, try again later", Map.of("Retry-After", String.valueOf(retryAfterSeconds)));

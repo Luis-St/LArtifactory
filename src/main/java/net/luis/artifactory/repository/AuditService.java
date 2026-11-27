@@ -16,8 +16,8 @@ import java.util.*;
 import static net.luis.artifactory.database.Tables.*;
 
 /**
- * Records and queries the audit log: administrative actions (repository, user, permission, token, webhook and package
- * changes), failed logins and lockouts, and artifacts published or deleted through the package protocols.
+ * Records and queries the audit log: administrative actions (repository, user, permission, token, webhook, settings and package
+ * changes, jobs started by hand), failed logins and lockouts, and artifacts published or deleted through the package protocols.
  * Recording never fails the triggering request: a failed audit insert is logged and swallowed.<br>
  */
 public class AuditService {
@@ -55,6 +55,9 @@ public class AuditService {
 	public static final String PASSWORD_RESET = "password.reset";
 	public static final String ARTIFACT_PUBLISH = "artifact.publish";
 	public static final String ARTIFACT_DELETE = "artifact.delete";
+	public static final String SETTINGS_UPDATE = "settings.update";
+	public static final String REPOSITORY_SETTINGS_UPDATE = "repository.settings.update";
+	public static final String JOB_RUN = "job.run";
 	//endregion
 	
 	/**

@@ -23,6 +23,10 @@ import net.luis.artifactory.http.*;
 import net.luis.artifactory.mail.MailSender;
 import net.luis.artifactory.mail.SmtpMailSender;
 import net.luis.artifactory.repository.*;
+import net.luis.artifactory.scheduler.JobDefinition;
+import net.luis.artifactory.scheduler.JobScheduler;
+import net.luis.artifactory.settings.RepositorySettingsService;
+import net.luis.artifactory.settings.SettingsService;
 import net.luis.artifactory.storage.BlobStore;
 import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.SqlDatabase;
@@ -37,7 +41,6 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Application {
@@ -60,6 +63,7 @@ public class Application {
 	 */
 	private static final String CONTENT_SECURITY_POLICY = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
 	private static final List<String> API_DOCS_PREFIXES = List.of("/swagger", "/openapi", "/webjars/");
+	public static final String MAINTENANCE_JOB = "maintenance";
 	
 	static void main() throws SqlException {
 		Env env = Env.ofSystem();
@@ -91,9 +95,13 @@ public class Application {
 		userService.bootstrapAdmin(serverConfig.adminUsername(), serverConfig.adminPassword());
 		WebhookService webhookService = new WebhookService(database);
 		AuditService auditService = new AuditService(database);
-		ArtifactService artifactService = new ArtifactService(database, blobStore, webhookService, auditService);
+		SettingsService settings = new SettingsService(database);
+		settings.load();
+		RepositorySettingsService repositorySettings = new RepositorySettingsService(database);
+		DownloadStatisticsService downloads = new DownloadStatisticsService(database, settings);
+		ArtifactService artifactService = new ArtifactService(database, blobStore, webhookService, auditService, repositorySettings, downloads);
 		TokenUsageService tokenUsageService = new TokenUsageService(userService);
-		RepositoryService repositoryService = new RepositoryService(database, artifactService);
+		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads);
 		int backfilled = repositoryService.backfillKinds();
 		if (backfilled > 0) {
 			LOGGER.info("Stored the class of {} existing repositories", backfilled);
@@ -112,35 +120,41 @@ public class Application {
 			auditService,
 			webhookService,
 			new ProxyService(serverConfig.maxUploadSize()),
+			settings,
+			repositorySettings,
+			new JobScheduler(database, settings, repositorySettings, repositoryService),
+			downloads,
 			database
 		);
+		services.scheduler().register(maintenanceJob(services));
+		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
 		
 		Javalin app = createApp(services, databaseProvider).start(serverConfig.port());
 		LOGGER.info("LArtifactory started on port {}", app.port());
-		
-		ScheduledExecutorService maintenance = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("maintenance").daemon().factory());
-		maintenance.scheduleWithFixedDelay(() -> runMaintenance(services), 1, serverConfig.maintenanceIntervalMinutes(), TimeUnit.MINUTES);
-		return new Server(app, databaseProvider, services, maintenance);
+		services.scheduler().start();
+		return new Server(app, databaseProvider, services);
 	}
 	
 	/**
-	 * Removes orphaned blobs, stale temporary files and expired sessions.<br>
+	 * Removes orphaned blobs, stale temporary files, expired sessions, expired audit entries and the download statistics of deleted files.<br>
+	 * Its interval defaults to {@code ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES}, administrators can change it and disable the job in the settings.<br>
 	 */
-	static void runMaintenance(@NonNull Services services) {
-		try {
+	@NonNull
+	static JobDefinition maintenanceJob(@NonNull Services services) {
+		return JobDefinition.builder(MAINTENANCE_JOB, "Maintenance", _ -> {
 			int blobs = services.artifacts().sweepOrphanedBlobs();
 			int temporary = services.artifacts().blobStore().cleanTemporaryFiles(TEMPORARY_FILE_MAX_AGE);
 			int sessions = services.users().deleteExpiredSessions();
 			int ociBlobs = OciHandler.collectGarbage(services, OCI_BLOB_MIN_AGE);
 			int audit = services.audit().prune(services.config().auditRetentionDays());
+			int statistics = services.downloads().prune();
 			services.auth().cleanup();
 			services.security().cleanup();
-			if (blobs > 0 || temporary > 0 || sessions > 0 || ociBlobs > 0 || audit > 0) {
-				LOGGER.info("Maintenance removed {} orphaned blobs, {} temporary files, {} expired sessions, {} unreferenced OCI blobs and {} expired audit entries", blobs, temporary, sessions, ociBlobs, audit);
-			}
-		} catch (Exception e) {
-			LOGGER.error("Maintenance failed", e);
-		}
+			return "Removed " + blobs + " orphaned blobs, " + temporary + " temporary files, " + sessions + " expired sessions, " + ociBlobs + " unreferenced OCI blobs, "
+				+ audit + " expired audit entries and the statistics of " + statistics + " deleted files";
+		}).description("Removes orphaned blobs, temporary files, expired sessions, expired audit entries and the download statistics of deleted files")
+			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
+			.build();
 	}
 	
 	@NonNull
@@ -154,6 +168,7 @@ public class Application {
 		var accountHandler = new AccountHandler(services);
 		var auditAdminHandler = new AuditAdminHandler(services);
 		var webhookAdminHandler = new WebhookAdminHandler(services);
+		var settingsAdminHandler = new SettingsAdminHandler(services);
 		var dispatcher = new RepositoryDispatcher(services);
 		
 		return Javalin.create(config -> {
@@ -324,6 +339,8 @@ public class Application {
 			config.routes.get("/api/repositories/{name}/packages", repositoryAdminHandler::packages);
 			config.routes.delete("/api/repositories/{name}/packages", repositoryAdminHandler::deletePackage);
 			config.routes.get("/api/repositories/{name}/files", repositoryAdminHandler::files);
+			config.routes.get("/api/repositories/{name}/settings", repositoryAdminHandler::settings);
+			config.routes.patch("/api/repositories/{name}/settings", repositoryAdminHandler::updateSettings);
 			config.routes.get("/api/repositories/{name}/packages/<package>", browseHandler::pkg);
 			config.routes.get("/api/repositories/{name}/tree", browseHandler::tree);
 			config.routes.get("/api/summary", browseHandler::summary);
@@ -350,6 +367,10 @@ public class Application {
 			config.routes.delete("/api/webhooks/{id}", webhookAdminHandler::delete);
 			config.routes.post("/api/webhooks/{id}/test", webhookAdminHandler::test);
 			config.routes.get("/api/webhooks/{id}/deliveries", webhookAdminHandler::deliveries);
+			config.routes.get("/api/settings", settingsAdminHandler::list);
+			config.routes.patch("/api/settings", settingsAdminHandler::update);
+			config.routes.get("/api/jobs", settingsAdminHandler::jobs);
+			config.routes.post("/api/jobs/{name}/run", settingsAdminHandler::run);
 			
 			// OCI distribution api, Docker only supports it at the root of the host
 			for (HandlerType method : REPOSITORY_METHODS) {
@@ -370,15 +391,17 @@ public class Application {
 	/**
 	 * A running server with its resources.<br>
 	 */
-	public record Server(@NonNull Javalin app, @NonNull DatabaseProvider databaseProvider, @NonNull Services services, @NonNull ScheduledExecutorService maintenance) {
+	public record Server(@NonNull Javalin app, @NonNull DatabaseProvider databaseProvider, @NonNull Services services) {
 		
 		public int port() {
 			return this.app.port();
 		}
 		
 		public void stop() {
-			this.maintenance.shutdownNow();
+			this.services.scheduler().close();
 			this.app.stop();
+			// Downloads counted since the last flush would otherwise be lost
+			this.services.downloads().flush();
 			this.services.webhooks().close();
 			try {
 				this.databaseProvider.close();

@@ -19,15 +19,17 @@ public record RepositoryResponse(
 	@NonNull String kind,
 	@Nullable RemoteInfo remote,
 	@NonNull List<String> members,
-	@Nullable String access
+	@Nullable String access,
+	@Nullable Long maxSize
 ) {
 	
 	/**
 	 * @param access The effective access level of the caller (READ, WRITE or DELETE), null for an anonymous reader of a public repository
+	 * @param maxSize The storage quota in bytes, null for no limit
 	 */
 	@NonNull
-	public static RepositoryResponse of(@NonNull RepositoryEntity entity, @NonNull String url, @NonNull String kind, @Nullable RemoteInfo remote, @NonNull List<String> members, @Nullable String access) {
-		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), entity.createdAt(), url, kind, remote, members, access);
+	public static RepositoryResponse of(@NonNull RepositoryEntity entity, @NonNull String url, @NonNull String kind, @Nullable RemoteInfo remote, @NonNull List<String> members, @Nullable String access, @Nullable Long maxSize) {
+		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), entity.createdAt(), url, kind, remote, members, access, maxSize);
 	}
 	
 	/**

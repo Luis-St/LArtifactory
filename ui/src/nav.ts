@@ -29,6 +29,7 @@ export const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 			{id: 'permissions', label: 'Permissions', icon: 'permissions', admin: true},
 			{id: 'webhooks', label: 'Webhooks', icon: 'webhooks', admin: true},
 			{id: 'audit', label: 'Audit log', icon: 'audit', admin: true},
+			{id: 'settings', label: 'Settings', icon: 'settings', admin: true},
 		],
 	},
 	{

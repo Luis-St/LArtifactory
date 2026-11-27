@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type FileEntry, type Health, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type Repository, type SearchResult, sortRepositories, type Summary, type Token, type Tree, type User, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type FileEntry, type Health, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type Summary, type Token, type Tree, type User, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -193,6 +193,9 @@ export const api = {
 		members?: string[];
 	}) => request<Repository>('PATCH', `/api/repositories/${enc(name)}`, body),
 	deleteRepository: (name: string) => request<void>('DELETE', `/api/repositories/${enc(name)}`),
+	repositorySettings: (name: string) => request<Setting[]>('GET', `/api/repositories/${enc(name)}/settings`),
+	// A null value resets a setting to its default, e.g. removes the storage quota
+	updateRepositorySettings: (name: string, changes: Record<string, SettingValue>) => request<Setting[]>('PATCH', `/api/repositories/${enc(name)}/settings`, changes),
 	packages: (name: string, page: PageRequest, q?: string) => requestPage<Package>(`/api/repositories/${enc(name)}/packages`, {q, offset: page.offset, limit: page.limit}),
 	pkg: (name: string, pkg: string) => request<PackageDetail>('GET', `/api/repositories/${enc(name)}/packages/${enc(pkg)}`),
 	tree: (name: string, prefix: string) => request<Tree>('GET', `/api/repositories/${enc(name)}/tree${query({prefix})}`),
@@ -226,6 +229,12 @@ export const api = {
 	deleteWebhook: (id: string) => request<void>('DELETE', `/api/webhooks/${enc(id)}`),
 	testWebhook: (id: string) => request<WebhookDelivery>('POST', `/api/webhooks/${enc(id)}/test`),
 	webhookDeliveries: (id: string) => request<WebhookDelivery[]>('GET', `/api/webhooks/${enc(id)}/deliveries`),
+	
+	settings: () => request<Setting[]>('GET', '/api/settings'),
+	// A null value resets a setting to its default
+	updateSettings: (changes: Record<string, SettingValue>) => request<Setting[]>('PATCH', '/api/settings', changes),
+	jobs: () => request<Job[]>('GET', '/api/jobs'),
+	runJob: (name: string) => request<Job>('POST', `/api/jobs/${enc(name)}/run`),
 };
 
 /**

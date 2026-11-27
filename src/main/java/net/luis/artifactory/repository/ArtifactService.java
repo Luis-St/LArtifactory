@@ -6,6 +6,8 @@ import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.settings.RepositorySettingsService;
+import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.storage.BlobStore;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.utils.function.throwable.ThrowableFunction;
@@ -37,16 +39,26 @@ public class ArtifactService {
 	 * Marks a range header that is valid but can not be satisfied, answered with 416.<br>
 	 */
 	private static final long[] UNSATISFIABLE = new long[0];
+	/**
+	 * The maximum size of the files of a repository in bytes, unset for no limit.<br>
+	 */
+	public static final Setting<Long> MAX_SIZE = Setting.number("storage.max-size", "Storage", "Storage quota",
+		"Maximum size of all files of the repository, including the cached files of a remote repository, empty for no limit", null, 1, Long.MAX_VALUE, "bytes");
 	private final SqlDatabase database;
 	private final BlobStore blobStore;
 	private final WebhookService webhooks;
 	private final AuditService audit;
+	private final RepositorySettingsService repositorySettings;
+	private final DownloadStatisticsService downloads;
 	
-	public ArtifactService(@NonNull SqlDatabase database, @NonNull BlobStore blobStore, @NonNull WebhookService webhooks, @NonNull AuditService audit) {
+	public ArtifactService(@NonNull SqlDatabase database, @NonNull BlobStore blobStore, @NonNull WebhookService webhooks, @NonNull AuditService audit, @NonNull RepositorySettingsService repositorySettings, @NonNull DownloadStatisticsService downloads) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.blobStore = Objects.requireNonNull(blobStore, "Blob store must not be null");
 		this.webhooks = Objects.requireNonNull(webhooks, "Webhook service must not be null");
 		this.audit = Objects.requireNonNull(audit, "Audit service must not be null");
+		this.repositorySettings = Objects.requireNonNull(repositorySettings, "Repository settings must not be null");
+		this.downloads = Objects.requireNonNull(downloads, "Download statistics must not be null");
+		repositorySettings.register(MAX_SIZE);
 	}
 	
 	@Nullable
@@ -69,6 +81,11 @@ public class ArtifactService {
 	@NonNull
 	private static List<FileEntity> listByVersion(@NonNull SqlProvider sql, @NonNull String repository, @NonNull String packageName, @NonNull String version) throws SqlException {
 		return sql.from(FILES).select().where(versionCondition(repository, packageName, version)).fetch();
+	}
+	
+	private static long usedSize(@NonNull SqlProvider sql, @NonNull String repository) throws SqlException {
+		Long size = sql.from(FILES).select(Sql.sum(FILE_SIZE)).where(Sql.equalTo(FILE_REPOSITORY, repository)).fetchOneOrNull();
+		return size == null ? 0 : size;
 	}
 	
 	@NonNull
@@ -167,6 +184,45 @@ public class ArtifactService {
 	@NonNull
 	public BlobStore blobStore() {
 		return this.blobStore;
+	}
+	
+	/**
+	 * The total size of the files of a repository, what its storage quota is compared with.<br>
+	 */
+	public long usedSize(@NonNull String repository) throws SqlException {
+		return usedSize(this.database, repository);
+	}
+	
+	/**
+	 * Rejects a file of the given size that does not fit into the storage quota of the repository, the file stored at the path (if any) is replaced by it.<br>
+	 * Used to reject an upload by its {@code Content-Length} before the body is read, {@link #put} checks the quota again with the real size.<br>
+	 *
+	 * @param size The size of the file, a negative size (unknown) is not checked
+	 * @throws HttpError 507 if the quota would be exceeded
+	 */
+	public void requireQuota(@NonNull String repository, @Nullable String path, long size) throws SqlException {
+		if (size < 0 || this.repositorySettings.get(repository, MAX_SIZE) == null) {
+			return;
+		}
+		FileEntity replaced = path == null ? null : get(this.database, repository, path);
+		this.requireQuota(this.database, repository, size, replaced == null ? 0 : replaced.size());
+	}
+	
+	/**
+	 * Rejects a file that would make the files of the repository exceed its storage quota.<br>
+	 *
+	 * @param replaced The size of the file the new file replaces, 0 if it replaces none
+	 * @throws HttpError 507 if the quota would be exceeded
+	 */
+	private void requireQuota(@NonNull SqlProvider sql, @NonNull String repository, long size, long replaced) throws SqlException {
+		Long maxSize = this.repositorySettings.get(repository, MAX_SIZE);
+		if (maxSize == null) {
+			return;
+		}
+		long used = usedSize(sql, repository);
+		if (used - replaced + size > maxSize) {
+			throw HttpError.insufficientStorage(maxSize, used);
+		}
 	}
 	
 	/**
@@ -315,6 +371,8 @@ public class ArtifactService {
 	private FileEntity put(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata, @Nullable String createdBy, boolean notify, boolean replace) throws SqlException {
 		FileEntity file = new FileEntity(repository, path, packageName, version, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, metadata, Instant.now(), createdBy);
 		FileEntity previous = replace ? get(work.sql(), repository, path) : null;
+		// Checked in the transaction of the insert with the real size, the size a client declares may be missing or wrong
+		this.requireQuota(work.sql(), repository, blob.size(), previous == null ? 0 : previous.size());
 		// Only the file read here is replaced: a file a concurrent upload committed after this read is not deleted,
 		// the insert then fails with a unique violation instead of silently overwriting an immutable path
 		if (previous != null) {
@@ -400,9 +458,22 @@ public class ArtifactService {
 	}
 	
 	/**
-	 * Writes the file to the response, supports HEAD and range requests.<br>
+	 * Writes the file to the response and counts the download, supports HEAD and range requests.<br>
+	 * A HEAD request, a revalidation answered with 304 and a range that does not start at the beginning of the file are not counted.<br>
 	 */
 	public void serve(@NonNull Context ctx, @NonNull FileEntity file, @NonNull String contentType) throws IOException {
+		this.serve(ctx, file, contentType, true);
+	}
+	
+	/**
+	 * Writes a blob that is not recorded as a file of the repository, e.g. an upstream file of a remote repository that was not cached
+	 * because it would exceed the storage quota. It is not counted as a download, statistics are kept for stored files only.<br>
+	 */
+	public void serveUncounted(@NonNull Context ctx, @NonNull FileEntity file) throws IOException {
+		this.serve(ctx, file, file.contentType(), false);
+	}
+	
+	private void serve(@NonNull Context ctx, @NonNull FileEntity file, @NonNull String contentType, boolean count) throws IOException {
 		if (!this.blobStore.exists(file.sha256())) {
 			throw HttpError.notFound("Content of " + file.path() + " is missing from storage");
 		}
@@ -434,6 +505,10 @@ public class ArtifactService {
 			ctx.header("Content-Range", "bytes */" + file.size());
 			ctx.result("");
 			return;
+		}
+		// A resumed or parallel download fetches several ranges, only the range at the start of the file counts as a download
+		if (count && (range == null || range[0] == 0)) {
+			this.downloads.record(file);
 		}
 		if (range != null) {
 			long length = range[1] - range[0] + 1;

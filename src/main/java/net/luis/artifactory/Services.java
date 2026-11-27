@@ -4,6 +4,9 @@ import net.luis.artifactory.auth.*;
 import net.luis.artifactory.config.ServerConfig;
 import net.luis.artifactory.http.BodyReader;
 import net.luis.artifactory.repository.*;
+import net.luis.artifactory.scheduler.JobScheduler;
+import net.luis.artifactory.settings.RepositorySettingsService;
+import net.luis.artifactory.settings.SettingsService;
 import net.luis.utils.io.database.SqlDatabase;
 import org.jspecify.annotations.NonNull;
 
@@ -22,6 +25,10 @@ public record Services(
 	@NonNull AuditService audit,
 	@NonNull WebhookService webhooks,
 	@NonNull ProxyService proxy,
+	@NonNull SettingsService settings,
+	@NonNull RepositorySettingsService repositorySettings,
+	@NonNull JobScheduler scheduler,
+	@NonNull DownloadStatisticsService downloads,
 	@NonNull SqlDatabase database
 ) {
 	
@@ -38,6 +45,10 @@ public record Services(
 		Objects.requireNonNull(audit, "Audit service must not be null");
 		Objects.requireNonNull(webhooks, "Webhook service must not be null");
 		Objects.requireNonNull(proxy, "Proxy service must not be null");
+		Objects.requireNonNull(settings, "Settings service must not be null");
+		Objects.requireNonNull(repositorySettings, "Repository settings service must not be null");
+		Objects.requireNonNull(scheduler, "Job scheduler must not be null");
+		Objects.requireNonNull(downloads, "Download statistics service must not be null");
 		Objects.requireNonNull(database, "Database must not be null");
 	}
 }

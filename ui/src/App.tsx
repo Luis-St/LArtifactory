@@ -12,6 +12,7 @@ import {VersionDetail} from './pages/VersionDetail';
 import {Permissions} from './pages/Permissions';
 import {Repositories} from './pages/Repositories';
 import {RepositoryDetail} from './pages/RepositoryDetail';
+import {Settings} from './pages/Settings';
 import {Tokens} from './pages/Tokens';
 import {Users} from './pages/Users';
 import {Webhooks} from './pages/Webhooks';
@@ -80,6 +81,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			break;
 		case 'audit':
 			page = admin ? <Audit/> : null;
+			break;
+		case 'settings':
+			page = admin ? <Settings/> : null;
 			break;
 		case 'account':
 			page = principal ? <Account/> : null;

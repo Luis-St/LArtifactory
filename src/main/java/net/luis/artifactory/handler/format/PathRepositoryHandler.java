@@ -255,11 +255,15 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 			}
 			return remote != null && this.streamRemote(ctx, remote, path);
 		}
-		FileEntity file = this.cachedRemote(repository, remote, path);
+		RemoteFile file = this.cachedRemote(repository, remote, path);
 		if (file == null) {
 			return false;
 		}
-		this.services.artifacts().serve(ctx, file);
+		if (file.cached()) {
+			this.services.artifacts().serve(ctx, file.file());
+		} else {
+			this.services.artifacts().serveUncounted(ctx, file.file());
+		}
 		return true;
 	}
 	
@@ -267,30 +271,39 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 * Returns the cached copy of a file of a remote repository with caching enabled, fetching it from the upstream if it is not cached yet.<br>
 	 * A {@linkplain #isVolatile volatile} path is fetched again once its copy is older than the configured time to live,
 	 * the stale copy is kept and served if the upstream does not answer.<br>
+	 * A fetched file that would exceed the storage quota of the repository is not cached but still returned,
+	 * because a build should not fail only because the cache is full. Its blob is removed by the maintenance job.<br>
 	 *
-	 * @return The cached file, null if it is neither cached nor available upstream
+	 * @return The cached or fetched file, null if it is neither cached nor available upstream
 	 */
 	@Nullable
-	private FileEntity cachedRemote(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path) throws Exception {
+	private RemoteFile cachedRemote(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path) throws Exception {
 		FileEntity cached = this.services.artifacts().get(repository.name(), path);
 		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
 		if (cached != null && (!this.isVolatile(path) || cached.createdAt().plus(ttl).isAfter(Instant.now()))) {
-			return cached;
+			return new RemoteFile(cached, true);
 		}
 		ProxyService.Response response = this.services.proxy().open(remote, path);
 		if (response == null) {
-			return cached;
+			return cached == null ? null : new RemoteFile(cached, true);
 		}
 		StoredBlob blob;
 		try (response) {
 			blob = this.services.artifacts().upload(response.body());
 		} catch (IOException | HttpError e) {
 			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
-			return cached;
+			return cached == null ? null : new RemoteFile(cached, true);
 		}
 		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : contentType(path);
 		try {
-			return this.services.artifacts().putCached(repository.name(), path, blob, contentType);
+			return new RemoteFile(this.services.artifacts().putCached(repository.name(), path, blob, contentType), true);
+		} catch (HttpError e) {
+			if (e.status() != 507) {
+				throw e;
+			}
+			LOGGER.info("Not caching {} in {}, the storage quota of the repository is exhausted", path, repository.name());
+			FileEntity fetched = fakeFile(repository, blob);
+			return new RemoteFile(new FileEntity(repository.name(), path, null, null, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, fetched.createdAt(), null), false);
 		} catch (SqlException e) {
 			if (!SqlErrors.isUniqueViolation(e)) {
 				throw e;
@@ -300,7 +313,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 			if (concurrent == null) {
 				throw e;
 			}
-			return concurrent;
+			return new RemoteFile(concurrent, true);
 		}
 	}
 	
@@ -342,11 +355,11 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		}
 		InputStream input;
 		if (remote.cacheEnabled()) {
-			FileEntity file = this.cachedRemote(repository, remote, path);
-			if (file == null || file.size() > limit) {
+			RemoteFile file = this.cachedRemote(repository, remote, path);
+			if (file == null || file.file().size() > limit) {
 				return null;
 			}
-			input = this.services.artifacts().blobStore().open(file.sha256());
+			input = this.services.artifacts().blobStore().open(file.file().sha256());
 		} else {
 			ProxyService.Response response = this.services.proxy().open(remote, path);
 			if (response == null) {
@@ -475,6 +488,8 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 			}
 		}
 		
+		// A declared size beyond the storage quota is rejected before the body is read, the stored size is checked again when the file is recorded
+		this.services.artifacts().requireQuota(repository.name(), path, ctx.req().getContentLengthLong());
 		StoredBlob blob;
 		try (InputStream input = ctx.bodyInputStream()) {
 			blob = this.services.artifacts().upload(input);
@@ -598,4 +613,11 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 * Called inside the transaction of a delete, after the files were deleted.<br>
 	 */
 	protected void afterDelete(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull List<FileEntity> deleted) throws SqlException {}
+	
+	/**
+	 * A file of a remote repository, cached or fetched without caching it.<br>
+	 *
+	 * @param cached Whether the file is stored in the repository, a file that is not stored has no download statistics
+	 */
+	private record RemoteFile(@NonNull FileEntity file, boolean cached) {}
 }

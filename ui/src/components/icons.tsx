@@ -2,7 +2,7 @@ import type {ReactNode} from 'react';
 
 export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
-	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off';
+	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play';
 
 const PATHS: Record<IconName, ReactNode> = {
 	overview: <>
@@ -155,6 +155,12 @@ const PATHS: Record<IconName, ReactNode> = {
 		<circle cx="12" cy="8" r="4"/>
 		<path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>
 	</>,
+	settings: <>
+		<circle cx="12" cy="12" r="3"/>
+		<path d="M12 2.5v2.2M12 19.3v2.2M4.7 4.7l1.6 1.6M17.7 17.7l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.7 19.3l1.6-1.6M17.7 6.3l1.6-1.6"/>
+		<circle cx="12" cy="12" r="6.5"/>
+	</>,
+	play: <path d="M7 5v14l11-7z"/>,
 };
 
 export function Icon({name, size = 18}: { name: IconName; size?: number }) {

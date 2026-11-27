@@ -2,19 +2,20 @@ import {type FormEvent, type ReactNode, useEffect, useMemo, useState} from 'reac
 import {api, deleteFile, downloadFile} from '../api';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, errorText, Field, PageHeader, SearchField, SnippetTabs, Spinner, Stat, Stats, Tabs, Toggle, TYPE_INFO, TypeBadge} from '../components/ui';
-import {compareVersions, fileName, formatBytes, formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
+import {compareVersions, fileName, formatBytes, formatDate, formatDownloads, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
 import {latestLabel} from '../inventory';
 import {href, navigate, versionHref} from '../router';
 import {useSession} from '../session';
 import {ociImage, setupSnippets} from '../setup';
-import {ACCESS_LEVELS, type AccessLevel, canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Repository} from '../types';
+import {ACCESS_LEVELS, type AccessLevel, canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Repository, type Setting} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
+import {groupSettings, QuotaMeter, SettingsCard} from '../components/settings';
 
 type Tab = 'packages' | 'files' | 'setup' | 'settings' | 'access';
-type BrowserColumn = 'name' | 'size' | 'uploaded';
+type BrowserColumn = 'name' | 'size' | 'downloads' | 'uploaded';
 
 /**
  * The url a client is configured with, it differs from the repository url for formats with an index document.
@@ -85,7 +86,7 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 				{!isGeneric && <Stat label="Packages" value={stats ? formatNumber(stats.packages) : '…'}/>}
 				{!isGeneric && <Stat label="Versions" value={stats ? formatNumber(stats.versions) : '…'}/>}
 				<Stat label="Files" value={stats ? formatNumber(stats.files) : '…'}/>
-				<Stat label="Storage" value={stats ? formatBytes(stats.size) : '…'}/>
+				<Stat label="Storage" value={stats ? formatBytes(stats.size) : '…'} hint={repo.maxSize !== null ? `${stats ? `${Math.round((stats.size / repo.maxSize) * 100)} % of ` : ''}${formatBytes(repo.maxSize)} quota` : undefined}/>
 				<Stat label="Access" value={repo.publicRead ? 'Public' : 'Private'} hint={repo.allowRedeploy ? 'Redeploy allowed' : 'Releases immutable'}/>
 			</Stats>
 			
@@ -95,7 +96,7 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 				{tab === 'packages' && <PackageList repository={repo} selected={params.get('package')} onChanged={changed}/>}
 				{tab === 'files' && <FileBrowser repository={repo} onChanged={changed}/>}
 				{tab === 'setup' && <Setup repository={repo}/>}
-				{tab === 'settings' && admin && <Settings repository={repo} onSaved={repository.reload}/>}
+				{tab === 'settings' && admin && <Settings repository={repo} used={stats?.size} onSaved={repository.reload}/>}
 				{tab === 'access' && admin && <RepositoryAccess repository={repo}/>}
 			</div>
 		</>
@@ -186,7 +187,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 				<span className="name strong package-name">{pkg.name}</span>
 				{latest && <Badge tone="accent">{latest}</Badge>}
 				<span className="package-meta muted small">
-					{pkg.versions.length} {pkg.versions.length === 1 ? 'version' : 'versions'}{detail.data ? ` · ${formatBytes(files.reduce((sum, file) => sum + file.size, 0))}` : ''}
+					{pkg.versions.length} {pkg.versions.length === 1 ? 'version' : 'versions'}{detail.data ? ` · ${formatBytes(files.reduce((sum, file) => sum + file.size, 0))}` : ''} · {formatDownloads(pkg.downloads)}
 				</span>
 			</button>
 			{open && (
@@ -197,6 +198,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 							<th>{oci ? 'Manifest' : 'Version'}</th>
 							<th>Published</th>
 							<th>By</th>
+							<th className="num">Downloads</th>
 							<th>Files</th>
 							<th/>
 						</tr>
@@ -215,6 +217,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 									</td>
 									<td className="muted shrink" title={formatDate(version.createdAt)}>{formatRelative(version.createdAt)}</td>
 									<td className="muted shrink">{version.createdBy ?? '—'}</td>
+									<td className="num shrink" title={version.lastDownloadedAt ? `Last downloaded ${formatDate(version.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(version.downloads)}</td>
 									<td>
 										<div className="file-chips">
 											{versionFiles.map(file => (
@@ -330,11 +333,13 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 	const folderSort = useSort<Folder, BrowserColumn>(folders, {
 		name: folder => folder.name,
 		size: folder => folder.stats?.size,
+		downloads: () => null,
 		uploaded: () => null,
 	});
 	const fileSort = useSort<FileEntry, BrowserColumn>(entries, {
 		name: file => file.path,
 		size: file => file.size,
+		downloads: file => file.downloads,
 		uploaded: file => file.createdAt,
 	});
 	const sort = fileSort.sort;
@@ -381,6 +386,7 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 					<tr>
 						<SortHeader id="name" sort={sort} onSort={toggle}>Name</SortHeader>
 						<SortHeader id="size" sort={sort} onSort={toggle} className="num">Size</SortHeader>
+						<SortHeader id="downloads" sort={sort} onSort={toggle} className="num">Downloads</SortHeader>
 						<SortHeader id="uploaded" sort={sort} onSort={toggle}>Uploaded</SortHeader>
 						<th/>
 					</tr>
@@ -388,13 +394,14 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 					<tbody>
 					{prefix !== root && (
 						<tr className="clickable" onClick={() => openFolder(root + crumbs.slice(0, -1).join('/') + (crumbs.length > 1 ? '/' : ''))}>
-							<td colSpan={4}><span className="entry-name muted"><span className="entry-icon"><Icon name="arrow-left" size={16}/></span>Parent folder</span></td>
+							<td colSpan={5}><span className="entry-name muted"><span className="entry-icon"><Icon name="arrow-left" size={16}/></span>Parent folder</span></td>
 						</tr>
 					)}
 					{folderSort.sorted.map(folder => (
 						<tr key={folder.name} className="clickable" onClick={() => openFolder(prefix + folder.name + '/')}>
 							<td><span className="entry-name"><span className="entry-icon entry-icon-folder"><Icon name="folder" size={16}/></span><span className="name">{folder.name}</span></span></td>
 							<td className="num muted">{folder.stats ? formatBytes(folder.stats.size) : ''}</td>
+							<td/>
 							<td className="muted nowrap">{folder.stats ? `${folder.stats.count} ${folder.stats.count === 1 ? 'file' : 'files'}` : 'Folder'}</td>
 							<td/>
 						</tr>
@@ -403,6 +410,7 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 						<tr key={file.path} className={`clickable${selected?.path === file.path ? ' selected' : ''}`} onClick={() => setSelected(selected?.path === file.path ? null : file)}>
 							<td><span className="entry-name"><span className="entry-icon"><Icon name="file" size={16}/></span><span className="name break">{file.path.substring(prefix.length)}</span></span></td>
 							<td className="num">{formatBytes(file.size)}</td>
+							<td className="num" title={file.lastDownloadedAt ? `Last downloaded ${formatDate(file.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(file.downloads)}</td>
 							<td className="muted nowrap" title={formatDate(file.createdAt)}>{file.createdBy ? `${file.createdBy} · ` : ''}{formatRelative(file.createdAt)}</td>
 							<td className="actions">
 								<Button small variant="ghost" className="btn-icon" title="Download" aria-label={`Download ${file.path}`} onClick={event => {
@@ -441,6 +449,8 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 						</>}
 						<dt>Uploaded</dt>
 						<dd>{formatDate(selected.createdAt)}{selected.createdBy ? ` by ${selected.createdBy}` : ''}</dd>
+						<dt>Downloads</dt>
+						<dd>{formatNumber(selected.downloads)}{selected.lastDownloadedAt ? `, last ${formatRelative(selected.lastDownloadedAt)}` : ''}</dd>
 						<dt>SHA-256</dt>
 						<dd className="hash"><code>{selected.sha256}</code><CopyButton value={selected.sha256} iconOnly label="Copy SHA-256"/></dd>
 						<dt>SHA-1</dt>
@@ -505,7 +515,7 @@ function Setup({repository}: { repository: Repository }) {
 	);
 }
 
-function Settings({repository, onSaved}: { repository: Repository; onSaved: () => void }) {
+function Settings({repository, used, onSaved}: { repository: Repository; used: number | undefined; onSaved: () => void }) {
 	const {notify} = useSession();
 	const [description, setDescription] = useState(repository.description ?? '');
 	const [publicRead, setPublicRead] = useState(repository.publicRead);
@@ -534,6 +544,7 @@ function Settings({repository, onSaved}: { repository: Repository; onSaved: () =
 		<div className="stack">
 			{repository.kind === 'REMOTE' && repository.remote && <RemoteSettings repository={repository} remote={repository.remote} onSaved={onSaved}/>}
 			{repository.kind === 'VIRTUAL' && <MemberSettings repository={repository} onSaved={onSaved}/>}
+			<RepositorySettings repository={repository} used={used} onSaved={onSaved}/>
 			<Card title="General">
 				<form className="form" onSubmit={save}>
 					<Field label="Name"><input value={repository.name} disabled/></Field>
@@ -569,6 +580,41 @@ function Settings({repository, onSaved}: { repository: Repository; onSaved: () =
 	);
 }
 
+/**
+ * The settings of the repository, the storage quota and the settings of the jobs per repository that are enabled for the instance.
+ */
+function RepositorySettings({repository, used, onSaved}: { repository: Repository; used: number | undefined; onSaved: () => void }) {
+	const {notify} = useSession();
+	const settings = useAsync(() => api.repositorySettings(repository.name), [repository.name]);
+	const [current, setCurrent] = useState<Setting[]>();
+	useEffect(() => setCurrent(settings.data), [settings.data]);
+	
+	if (settings.error) {
+		return <ErrorBox error={settings.error} onRetry={settings.reload}/>;
+	}
+	if (!current) {
+		return <Spinner rows={2}/>;
+	}
+	return (
+		<>
+			{groupSettings(current).map(([group, entries]) => (
+				<SettingsCard key={group} title={group} settings={entries} onSave={async changes => {
+					setCurrent(await api.updateRepositorySettings(repository.name, changes));
+					notify(`${group} settings saved`);
+					onSaved();
+				}}>
+					{entries.some(setting => setting.key === 'storage.max-size') && (
+						<>
+							<QuotaMeter used={used} max={repository.maxSize}/>
+							<p className="muted small">An upload beyond the quota is rejected with 507 Insufficient Storage.{repository.kind === 'REMOTE' ? ' A remote file beyond the quota is served from the upstream without caching it.' : ''}</p>
+						</>
+					)}
+				</SettingsCard>
+			))}
+		</>
+	);
+}
+
 function RemoteSettings({repository, remote, onSaved}: { repository: Repository; remote: NonNullable<Repository['remote']>; onSaved: () => void }) {
 	const {notify} = useSession();
 	const [url, setUrl] = useState(remote.url);
@@ -579,14 +625,12 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 	const [error, setError] = useState<string>();
 	const dirty = url !== remote.url || cacheEnabled !== remote.cacheEnabled || username !== (remote.username ?? '') || password !== '';
 	
-	const save = async (event: FormEvent) => {
-		event.preventDefault();
+	const send = async (changes: { username: string; password?: string }, message: string) => {
 		setBusy(true);
 		setError(undefined);
 		try {
-			// An empty password field keeps the stored password, an empty user removes the upstream credentials
-			await api.updateRepository(repository.name, {remote: {url: url.trim(), cacheEnabled, username: username.trim(), password: password || undefined}});
-			notify('Upstream settings saved');
+			await api.updateRepository(repository.name, {remote: {url: url.trim(), cacheEnabled, ...changes}});
+			notify(message);
 			setPassword('');
 			onSaved();
 		} catch (e) {
@@ -595,6 +639,17 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 			setBusy(false);
 		}
 	};
+	// An empty password field keeps the stored password, an empty user removes the upstream credentials
+	const save = (event: FormEvent) => {
+		event.preventDefault();
+		return send({username: username.trim(), password: password || undefined}, 'Upstream settings saved');
+	};
+	const removeCredentials = () => {
+		setUsername('');
+		return send({username: ''}, 'Upstream credentials removed');
+	};
+	// An empty password removes the stored one and keeps the user
+	const removePassword = () => send({username: remote.username ?? '', password: ''}, 'Upstream password removed');
 	
 	return (
 		<Card title="Remote (proxy)">
@@ -603,8 +658,16 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 				<Field label="Upstream URL"><input value={url} onChange={event => setUrl(event.target.value)} required maxLength={1024}/></Field>
 				<Field label="Upstream username" hint="Leave empty for an anonymous upstream"><input value={username} onChange={event => setUsername(event.target.value)} autoComplete="off"/></Field>
 				<Field label="Upstream password" hint={remote.hasPassword ? 'A password is stored, leave empty to keep it' : 'Optional'}>
-					<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" disabled={!username.trim()}/>
+					<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" disabled={!username.trim()}
+						   placeholder={remote.hasPassword ? '••••••••' : undefined}/>
 				</Field>
+				{(remote.username || remote.hasPassword) && (
+					<div className="inline-form">
+						<Button small variant="ghost" className="danger-text" disabled={busy} onClick={removeCredentials}>Remove credentials</Button>
+						{remote.username && remote.hasPassword && <Button small variant="ghost" className="danger-text" disabled={busy} onClick={removePassword}>Remove password only</Button>}
+						<span className="muted small">Removing takes effect right away.</span>
+					</div>
+				)}
 				<Toggle checked={cacheEnabled} onChange={setCacheEnabled} label="Cache artifacts" description="Store fetched artifacts locally on first download"/>
 				{error && <ErrorBox error={error}/>}
 				<div><Button variant="primary" type="submit" disabled={busy || !dirty || !url.trim()}>{busy ? 'Saving…' : 'Save upstream'}</Button></div>

@@ -3599,3 +3599,52 @@ input[aria-invalid='true'] {
 	letter-spacing: 0.08em;
 	text-align: center;
 }
+
+/* Settings */
+
+.input-number {
+	width: 160px;
+}
+
+.field .setting-inline .select {
+	width: auto;
+	min-width: 90px;
+}
+
+.quota {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.job + .job {
+	margin-top: 14px;
+	padding-top: 14px;
+	border-top: 1px solid var(--border);
+}
+
+.job-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 16px;
+	flex-wrap: wrap;
+}
+
+.job-head > div:first-child {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.job-controls {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	flex-wrap: wrap;
+	margin-top: 10px;
+}
+
+.job-run {
+	margin-top: 10px;
+}

@@ -12,8 +12,8 @@ import {Select} from '../components/Select';
 import {SortHeader, useServerSort} from '../components/sort';
 import {Pagination, useServerPaging} from '../components/paging';
 
-type Column = 'name' | 'repository' | 'versions' | 'size' | 'updated';
-type FileColumn = 'path' | 'repository' | 'size' | 'uploaded';
+type Column = 'name' | 'repository' | 'versions' | 'size' | 'downloads' | 'updated';
+type FileColumn = 'path' | 'repository' | 'size' | 'downloads' | 'uploaded';
 
 /**
  * Keeps the search text and the value sent to the server apart, so typing only sends a request once it pauses.
@@ -116,6 +116,7 @@ function PackageTable({type, query, repository, empty}: { type: RepositoryType |
 					<SortHeader id="repository" sort={sort} onSort={toggle}>Repository</SortHeader>
 					<SortHeader id="versions" sort={sort} onSort={toggle} className="num">Versions</SortHeader>
 					<SortHeader id="size" sort={sort} onSort={toggle} className="num">Size</SortHeader>
+					<SortHeader id="downloads" sort={sort} onSort={toggle} className="num">Downloads</SortHeader>
 					<SortHeader id="updated" sort={sort} onSort={toggle}>Updated</SortHeader>
 				</tr>
 				</thead>
@@ -141,6 +142,7 @@ function PackageTable({type, query, repository, empty}: { type: RepositoryType |
 								{yanked > 0 && <span className="muted small"> ({yanked} {entry.type === 'nuget' ? 'unlisted' : 'yanked'})</span>}
 							</td>
 							<td className="num">{formatBytes(entry.size)}</td>
+							<td className="num" title={entry.lastDownloadedAt ? `Last downloaded ${formatRelative(entry.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(entry.downloads)}</td>
 							<td className="muted nowrap" title={entry.versions.map(version => version.version).sort(compareVersions).join(', ')}>{formatRelative(entry.updatedAt ?? undefined)}</td>
 						</tr>
 					);
@@ -178,6 +180,7 @@ function GenericFiles({query, repository}: { query: string; repository: string }
 					<SortHeader id="path" sort={sort} onSort={toggle}>Path</SortHeader>
 					<SortHeader id="repository" sort={sort} onSort={toggle}>Repository</SortHeader>
 					<SortHeader id="size" sort={sort} onSort={toggle} className="num">Size</SortHeader>
+					<SortHeader id="downloads" sort={sort} onSort={toggle} className="num">Downloads</SortHeader>
 					<SortHeader id="uploaded" sort={sort} onSort={toggle}>Uploaded</SortHeader>
 					<th/>
 				</tr>
@@ -188,6 +191,7 @@ function GenericFiles({query, repository}: { query: string; repository: string }
 						<td className="name break">{file.path}</td>
 						<td className="nowrap"><a className="link" href={`${href('repositories', file.repository)}?tab=files`}>{file.repository}</a></td>
 						<td className="num">{formatBytes(file.size)}</td>
+						<td className="num" title={file.lastDownloadedAt ? `Last downloaded ${formatRelative(file.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(file.downloads)}</td>
 						<td className="muted nowrap" title={file.createdAt}>{file.createdBy ? `${file.createdBy} · ` : ''}{formatRelative(file.createdAt)}</td>
 						<td className="actions">
 							<Button small variant="ghost" className="btn-icon" title="Download" aria-label={`Download ${file.path}`}

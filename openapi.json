@@ -467,14 +467,14 @@
         }, {
           "name" : "sort",
           "in" : "query",
-          "description" : "path, repository, size or uploaded (default)",
+          "description" : "path, repository, size, downloads or uploaded (default)",
           "schema" : {
             "type" : "string"
           }
         }, {
           "name" : "dir",
           "in" : "query",
-          "description" : "asc or desc, default desc for uploaded and size",
+          "description" : "asc or desc, default desc for uploaded, size and downloads",
           "schema" : {
             "type" : "string"
           }
@@ -512,6 +512,76 @@
                 "schema" : {
                   "type" : "integer",
                   "format" : "int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs" : {
+      "get" : {
+        "tags" : [ "Settings" ],
+        "summary" : "List the scheduled jobs with their schedule and last run (admin)",
+        "operationId" : "listJobs",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/JobResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{name}/run" : {
+      "post" : {
+        "tags" : [ "Settings" ],
+        "summary" : "Run a job now, whether it is enabled or not (admin)",
+        "description" : "The run happens in the background, the response is the job with the run in progress",
+        "operationId" : "runJob",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "202" : {
+            "description" : "Accepted",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/JobResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -577,14 +647,14 @@
         }, {
           "name" : "sort",
           "in" : "query",
-          "description" : "name, repository, versions, size or updated (default)",
+          "description" : "name, repository, versions, size, downloads or updated (default)",
           "schema" : {
             "type" : "string"
           }
         }, {
           "name" : "dir",
           "in" : "query",
-          "description" : "asc or desc, default desc for updated, versions and size",
+          "description" : "asc or desc, default desc for updated, versions, size and downloads",
           "schema" : {
             "type" : "string"
           }
@@ -1171,6 +1241,108 @@
         }
       }
     },
+    "/api/repositories/{name}/settings" : {
+      "get" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "List the settings of a repository with their values (admin)",
+        "description" : "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance",
+        "operationId" : "listRepositorySettings",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/SettingResponse"
+                  }
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "Change settings of a repository (admin)",
+        "description" : "The body is a json object of the new values by setting key, null resets a setting to its default value, e.g. {\"storage.max-size\": null} removes the storage quota",
+        "operationId" : "updateRepositorySettings",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "object",
+                "additionalProperties" : {
+                  "type" : "object"
+                }
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/SettingResponse"
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/repositories/{name}/tree" : {
       "get" : {
         "tags" : [ "Repositories" ],
@@ -1376,6 +1548,71 @@
           },
           "429" : {
             "description" : "A code was sent moments ago"
+          }
+        }
+      }
+    },
+    "/api/settings" : {
+      "get" : {
+        "tags" : [ "Settings" ],
+        "summary" : "List the runtime settings of the instance with their values (admin)",
+        "operationId" : "listSettings",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/SettingResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "Settings" ],
+        "summary" : "Change runtime settings of the instance (admin)",
+        "description" : "The body is a json object of the new values by setting key, null resets a setting to its default value",
+        "operationId" : "updateSettings",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "object",
+                "additionalProperties" : {
+                  "type" : "object"
+                }
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/SettingResponse"
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2288,9 +2525,17 @@
           },
           "createdBy" : {
             "type" : "string"
+          },
+          "downloads" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastDownloadedAt" : {
+            "type" : "string",
+            "format" : "date-time"
           }
         },
-        "required" : [ "size" ]
+        "required" : [ "size", "downloads" ]
       },
       "HealthResponse" : {
         "type" : "object",
@@ -2306,6 +2551,74 @@
           }
         },
         "required" : [ "apiDocs" ]
+      },
+      "JobResponse" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "label" : {
+            "type" : "string"
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "enabled" : {
+            "type" : "boolean"
+          },
+          "intervalMinutes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "enabledSetting" : {
+            "type" : "string"
+          },
+          "intervalSetting" : {
+            "type" : "string"
+          },
+          "perRepository" : {
+            "type" : "boolean"
+          },
+          "runningSince" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "nextRunAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "lastRun" : {
+            "$ref" : "#/components/schemas/Run"
+          }
+        },
+        "required" : [ "enabled", "intervalMinutes", "perRepository" ]
+      },
+      "Run" : {
+        "type" : "object",
+        "properties" : {
+          "startedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "success" : {
+            "type" : "boolean"
+          },
+          "summary" : {
+            "type" : "string"
+          },
+          "error" : {
+            "type" : "string"
+          },
+          "trigger" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "success" ]
       },
       "LivenessResponse" : {
         "type" : "object",
@@ -2363,8 +2676,17 @@
             "items" : {
               "$ref" : "#/components/schemas/FileResponse"
             }
+          },
+          "downloads" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastDownloadedAt" : {
+            "type" : "string",
+            "format" : "date-time"
           }
-        }
+        },
+        "required" : [ "downloads" ]
       },
       "PackageResponse" : {
         "type" : "object",
@@ -2383,8 +2705,17 @@
             "additionalProperties" : {
               "type" : "string"
             }
+          },
+          "downloads" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastDownloadedAt" : {
+            "type" : "string",
+            "format" : "date-time"
           }
-        }
+        },
+        "required" : [ "downloads" ]
       },
       "VersionResponse" : {
         "type" : "object",
@@ -2401,9 +2732,17 @@
           },
           "createdBy" : {
             "type" : "string"
+          },
+          "downloads" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastDownloadedAt" : {
+            "type" : "string",
+            "format" : "date-time"
           }
         },
-        "required" : [ "yanked" ]
+        "required" : [ "yanked", "downloads" ]
       },
       "PackageSummaryResponse" : {
         "type" : "object",
@@ -2440,9 +2779,17 @@
           "updatedAt" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "downloads" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastDownloadedAt" : {
+            "type" : "string",
+            "format" : "date-time"
           }
         },
-        "required" : [ "files", "size" ]
+        "required" : [ "files", "size", "downloads" ]
       },
       "PasswordResetResponse" : {
         "type" : "object",
@@ -2538,6 +2885,10 @@
           },
           "access" : {
             "type" : "string"
+          },
+          "maxSize" : {
+            "type" : "integer",
+            "format" : "int64"
           }
         },
         "required" : [ "publicRead", "allowRedeploy" ]
@@ -2588,6 +2939,64 @@
             "format" : "date-time"
           }
         }
+      },
+      "SettingResponse" : {
+        "type" : "object",
+        "properties" : {
+          "key" : {
+            "type" : "string"
+          },
+          "group" : {
+            "type" : "string"
+          },
+          "label" : {
+            "type" : "string"
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "unit" : {
+            "type" : "string"
+          },
+          "min" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "max" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "choices" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "maxLength" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "defaultValue" : {
+            "type" : "object"
+          },
+          "value" : {
+            "type" : "object"
+          },
+          "changed" : {
+            "type" : "boolean"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedBy" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "changed" ]
       },
       "SummaryResponse" : {
         "type" : "object",

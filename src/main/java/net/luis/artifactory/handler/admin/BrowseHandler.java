@@ -6,16 +6,18 @@ import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.database.Conditions;
+import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.database.entity.PackageVersionEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.response.*;
 import net.luis.artifactory.http.HttpError;
-import net.luis.artifactory.repository.RepositoryClass;
-import net.luis.artifactory.repository.RepositoryType;
+import net.luis.artifactory.repository.*;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.condition.SqlCondition;
 import net.luis.utils.io.database.exception.SqlException;
+import net.luis.utils.io.database.expression.SqlExpression;
 import net.luis.utils.io.database.query.row.SqlRow4;
+import net.luis.utils.io.database.type.SqlTypes;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -85,8 +87,13 @@ public class BrowseHandler {
 		return list.subList((int) offset, (int) Math.min(list.size(), offset + limit));
 	}
 	
-	private static PackageResponse.@NonNull VersionResponse version(@NonNull PackageVersionEntity entity) {
-		return new PackageResponse.VersionResponse(entity.version(), entity.yanked(), entity.createdAt(), entity.createdBy());
+	/**
+	 * Builds the responses of files with their download statistics, loaded with one query per repository.<br>
+	 */
+	@NonNull
+	static List<FileResponse> fileResponses(@NonNull Services services, @NonNull List<FileEntity> files) throws SqlException {
+		Map<DownloadStatisticsService.Key, DownloadStats> downloads = services.downloads().files(files);
+		return files.stream().map(file -> FileResponse.of(file, downloads.getOrDefault(new DownloadStatisticsService.Key(file.repository(), file.path()), DownloadStats.NONE))).toList();
 	}
 	
 	/**
@@ -195,8 +202,8 @@ public class BrowseHandler {
 			@OpenApiParam(name = "type", description = "Only packages of repositories of this type"),
 			@OpenApiParam(name = "repository", description = "Only packages of this repository"),
 			@OpenApiParam(name = "q", description = "Filter packages by name"),
-			@OpenApiParam(name = "sort", description = "name, repository, versions, size or updated (default)"),
-			@OpenApiParam(name = "dir", description = "asc or desc, default desc for updated, versions and size"),
+			@OpenApiParam(name = "sort", description = "name, repository, versions, size, downloads or updated (default)"),
+			@OpenApiParam(name = "dir", description = "asc or desc, default desc for updated, versions, size and downloads"),
 			@OpenApiParam(name = "offset", type = Integer.class),
 			@OpenApiParam(name = "limit", type = Integer.class, description = "Default " + DEFAULT_LIMIT + ", at most " + MAX_LIMIT)
 		},
@@ -211,7 +218,7 @@ public class BrowseHandler {
 		Map<String, RepositoryEntity> stored = this.stored(this.readable(principal, text(ctx, "type"), text(ctx, "repository")));
 		String query = text(ctx, "q");
 		String sort = text(ctx, "sort").isEmpty() ? "updated" : text(ctx, "sort");
-		boolean descending = descending(ctx, Set.of("updated", "versions", "size").contains(sort));
+		boolean descending = descending(ctx, Set.of("updated", "versions", "size", "downloads").contains(sort));
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_LIMIT, MAX_LIMIT);
 		if (stored.isEmpty()) {
@@ -234,13 +241,16 @@ public class BrowseHandler {
 			sizes.put(row.first() + "\n" + row.second(), new long[] { number(row.third()), number(row.fourth()) });
 		}
 		Function<SqlRow4<String, String, Long, Instant>, long[]> sizeOf = row -> sizes.getOrDefault(row.first() + "\n" + row.second(), new long[2]);
+		Map<DownloadStatisticsService.Key, DownloadStats> downloads = this.services.downloads().packages(names);
+		Function<SqlRow4<String, String, Long, Instant>, DownloadStats> downloadsOf = row -> downloads.getOrDefault(new DownloadStatisticsService.Key(row.first(), row.second()), DownloadStats.NONE);
 		Comparator<SqlRow4<String, String, Long, Instant>> comparator = switch (sort) {
 			case "name" -> Comparator.comparing(row -> row.second().toLowerCase(Locale.ROOT));
 			case "repository" -> Comparator.comparing(SqlRow4::first);
 			case "versions" -> Comparator.comparingLong(row -> number(row.third()));
 			case "size" -> Comparator.comparingLong(row -> sizeOf.apply(row)[1]);
+			case "downloads" -> Comparator.comparingLong(row -> downloadsOf.apply(row).count());
 			case "updated" -> Comparator.comparing(SqlRow4::fourth, Comparator.nullsFirst(Comparator.naturalOrder()));
-			default -> throw HttpError.badRequest("Query parameter sort must be name, repository, versions, size or updated");
+			default -> throw HttpError.badRequest("Query parameter sort must be name, repository, versions, size, downloads or updated");
 		};
 		comparator = comparator.thenComparing(SqlRow4::second).thenComparing(SqlRow4::first);
 		List<SqlRow4<String, String, Long, Instant>> sorted = new ArrayList<>(groups);
@@ -251,16 +261,20 @@ public class BrowseHandler {
 		page.forEach(row -> byRepository.computeIfAbsent(row.first(), _ -> new ArrayList<>()).add(row.second()));
 		Map<String, Map<String, List<PackageVersionEntity>>> versions = new HashMap<>();
 		Map<String, Map<String, Map<String, String>>> tags = new HashMap<>();
+		Map<String, Map<String, Map<String, DownloadStats>>> versionDownloads = new HashMap<>();
 		for (Map.Entry<String, List<String>> entry : byRepository.entrySet()) {
 			versions.put(entry.getKey(), this.services.packages().versions(entry.getKey(), entry.getValue()));
 			tags.put(entry.getKey(), this.services.packages().tags(entry.getKey(), entry.getValue()));
+			versionDownloads.put(entry.getKey(), this.services.downloads().versions(entry.getKey(), entry.getValue()));
 		}
 		List<PackageSummaryResponse> result = new ArrayList<>();
 		for (var row : page) {
 			long[] size = sizeOf.apply(row);
+			DownloadStats total = downloadsOf.apply(row);
+			Map<String, DownloadStats> byVersion = versionDownloads.get(row.first()).getOrDefault(row.second(), Map.of());
 			result.add(new PackageSummaryResponse(row.first(), stored.get(row.first()).type(), row.second(),
-				versions.get(row.first()).getOrDefault(row.second(), List.of()).stream().map(BrowseHandler::version).toList(),
-				tags.get(row.first()).getOrDefault(row.second(), Map.of()), size[0], size[1], row.fourth()));
+				versions.get(row.first()).getOrDefault(row.second(), List.of()).stream().map(version -> PackageResponse.VersionResponse.of(version, byVersion.getOrDefault(version.version(), DownloadStats.NONE))).toList(),
+				tags.get(row.first()).getOrDefault(row.second(), Map.of()), size[0], size[1], row.fourth(), total.count(), total.lastDownloadedAt()));
 		}
 		ctx.header(RepositoryAdminHandler.TOTAL_COUNT_HEADER, String.valueOf(sorted.size()));
 		ctx.json(result);
@@ -276,8 +290,8 @@ public class BrowseHandler {
 			@OpenApiParam(name = "type", description = "Only files of repositories of this type"),
 			@OpenApiParam(name = "repository", description = "Only files of this repository"),
 			@OpenApiParam(name = "q", description = "Filter files by path"),
-			@OpenApiParam(name = "sort", description = "path, repository, size or uploaded (default)"),
-			@OpenApiParam(name = "dir", description = "asc or desc, default desc for uploaded and size"),
+			@OpenApiParam(name = "sort", description = "path, repository, size, downloads or uploaded (default)"),
+			@OpenApiParam(name = "dir", description = "asc or desc, default desc for uploaded, size and downloads"),
 			@OpenApiParam(name = "offset", type = Integer.class),
 			@OpenApiParam(name = "limit", type = Integer.class, description = "Default " + DEFAULT_LIMIT + ", at most " + MAX_LIMIT)
 		},
@@ -292,7 +306,7 @@ public class BrowseHandler {
 		Map<String, RepositoryEntity> stored = this.stored(this.readable(principal, text(ctx, "type"), text(ctx, "repository")));
 		String query = text(ctx, "q");
 		String sort = text(ctx, "sort").isEmpty() ? "uploaded" : text(ctx, "sort");
-		boolean descending = descending(ctx, Set.of("uploaded", "size").contains(sort));
+		boolean descending = descending(ctx, Set.of("uploaded", "size", "downloads").contains(sort));
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_LIMIT, MAX_LIMIT);
 		if (stored.isEmpty()) {
@@ -304,21 +318,25 @@ public class BrowseHandler {
 		if (!query.isEmpty()) {
 			condition = SqlCondition.allOf(condition, Conditions.containsIgnoreCase(FILE_PATH, query));
 		}
-		var column = switch (sort) {
+		SqlExpression<?> column = switch (sort) {
 			case "path" -> FILE_PATH;
 			case "repository" -> FILE_REPOSITORY;
 			case "size" -> FILE_SIZE;
+			// Files that were never downloaded have no statistics row and count as 0
+			case "downloads" -> Sql.coalesce(DOWNLOAD_COUNT, Sql.of(0L, SqlTypes.LONG));
 			case "uploaded" -> FILE_CREATED_AT;
-			default -> throw HttpError.badRequest("Query parameter sort must be path, repository, size or uploaded");
+			default -> throw HttpError.badRequest("Query parameter sort must be path, repository, size, downloads or uploaded");
 		};
-		var select = this.services.database().from(FILES).select().where(condition)
-			.orderBy(descending ? column.descending() : column.ascending(), FILE_REPOSITORY.ascending(), FILE_PATH.ascending())
-			.limit(limit);
+		var select = this.services.database().from(FILES).select();
+		if ("downloads".equals(sort)) {
+			select = select.leftJoin(DOWNLOAD_STATS, SqlCondition.allOf(Sql.equalTo(DOWNLOAD_REPOSITORY, FILE_REPOSITORY), Sql.equalTo(DOWNLOAD_PATH, FILE_PATH)));
+		}
+		select = select.where(condition).orderBy(descending ? column.descending() : column.ascending(), FILE_REPOSITORY.ascending(), FILE_PATH.ascending()).limit(limit);
 		if (offset > 0) {
 			select = select.offset(offset);
 		}
 		ctx.header(RepositoryAdminHandler.TOTAL_COUNT_HEADER, String.valueOf(this.services.database().from(FILES).select().where(condition).count()));
-		ctx.json(select.fetch().stream().map(FileResponse::of).toList());
+		ctx.json(fileResponses(this.services, select.fetch()));
 	}
 	
 	@OpenApi(
@@ -370,8 +388,11 @@ public class BrowseHandler {
 		if (versions.isEmpty()) {
 			throw HttpError.notFound("No such package: " + name);
 		}
-		List<FileResponse> files = this.services.artifacts().listByPackage(repository.name(), name).stream().map(FileResponse::of).toList();
-		ctx.json(new PackageDetailResponse(name, versions.stream().map(BrowseHandler::version).toList(), this.services.packages().tags(repository.name(), name), files));
+		List<FileResponse> files = fileResponses(this.services, this.services.artifacts().listByPackage(repository.name(), name));
+		Map<String, DownloadStats> downloads = this.services.downloads().versions(repository.name(), List.of(name)).getOrDefault(name, Map.of());
+		DownloadStats total = DownloadStatisticsService.total(downloads);
+		ctx.json(new PackageDetailResponse(name, versions.stream().map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE))).toList(),
+			this.services.packages().tags(repository.name(), name), files, total.count(), total.lastDownloadedAt()));
 	}
 	
 	@OpenApi(
@@ -392,7 +413,7 @@ public class BrowseHandler {
 		}
 		var listing = this.services.artifacts().listDirectory(repository.name(), prefix);
 		List<String> folders = listing.directories().stream().map(folder -> folder.endsWith("/") ? folder.substring(0, folder.length() - 1) : folder).toList();
-		ctx.json(new TreeResponse(prefix, folders, listing.files().stream().map(FileResponse::of).toList()));
+		ctx.json(new TreeResponse(prefix, folders, fileResponses(this.services, listing.files())));
 	}
 	
 	@OpenApi(

@@ -38,9 +38,9 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_SMTP_USERNAME`                |                                                | SMTP user, no authentication without it                                                    |
 | `ARTIFACTORY_SMTP_PASSWORD`                |                                                | SMTP password                                                                              |
 | `ARTIFACTORY_SMTP_FROM`                    | required with `ARTIFACTORY_SMTP_HOST`          | Sender, an address or `Name <address>`                                                     |
-| `ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES` | `60`                                           | Interval of the cleanup of orphaned blobs, temporary files and expired sessions            |
+| `ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES` | `60`                                           | Default interval of the maintenance job, see [Runtime settings](#runtime-settings)         |
 | `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`  | `30`                                           | Age after which a remote repository fetches Maven metadata and snapshots again, `0` always |
-| `ARTIFACTORY_AUDIT_RETENTION_DAYS`         | `365`                                          | Age after which audit log entries are deleted by the maintenance task, `0` keeps them      |
+| `ARTIFACTORY_AUDIT_RETENTION_DAYS`         | `365`                                          | Age after which audit log entries are deleted by the maintenance job, `0` keeps them       |
 | `ARTIFACTORY_DB_URL`                       | `jdbc:postgresql://localhost:5432/artifactory` | JDBC url                                                                                   |
 | `ARTIFACTORY_DB_USERNAME`                  | required (`artifactory` in the image)          | Database user                                                                              |
 | `ARTIFACTORY_DB_PASSWORD`                  | required                                       | Database password                                                                          |
@@ -61,18 +61,54 @@ The database schema is created on startup and later schema changes are applied a
 Files are stored content addressed (sha256) below `ARTIFACTORY_STORAGE_PATH`.
 A blob that no file references any more is deleted once it is older than one hour,
 because an upload stores its blob before the file is committed to the database and a younger blob may still be in use.
-The maintenance task removes such blobs, temporary files older than a day, expired sessions and audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS`.
+The maintenance job removes such blobs, temporary files older than a day, expired sessions,
+audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` and the download statistics of deleted files.
 The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
 because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
 A database dump is therefore as sensitive as these credentials and has to be protected accordingly.
 `GET /health` responds with `503` while the database is unreachable, so load balancers and orchestrators can detect it.
 For production deployments, set a strong `ARTIFACTORY_ADMIN_PASSWORD` (user passwords created through the API must be at least 12 characters), a dedicated `ARTIFACTORY_DB_PASSWORD`, and leave `ARTIFACTORY_ENABLE_API_DOCS` disabled. Uploaded
 artifacts are always served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff` so they can not execute in the browser.
+
+### Runtime settings
+Environment variables configure what the server needs to start, runtime settings are feature toggles and parameters that administrators change while it runs.
+They are stored in the database and changed on the settings page of the web ui or with `PATCH /api/settings`,
+whose body is a json object of the new values by key, for example `{"downloads.statistics": false}`.
+A change applies right away without a restart and is recorded in the audit log with the old and the new value.
+`null` resets a setting to its default, and a value equal to the default is stored as the default,
+so a setting that follows an environment variable keeps following it when the variable changes.
+All values of a request are validated before any is written, a request with one invalid value changes nothing.
+
+| Setting                     | Default                                    | Description                                                                        |
+|-----------------------------|--------------------------------------------|------------------------------------------------------------------------------------|
+| `downloads.statistics`      | `true`                                     | Count the downloads of every file, see [Download statistics](#download-statistics) |
+| `jobs.maintenance.enabled`  | `true`                                     | Run the maintenance job                                                            |
+| `jobs.maintenance.interval` | `ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES` | Minutes between the end of a maintenance run and the start of the next one         |
+
+Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
+
+| Setting            | Default  | Description                                                                      |
+|--------------------|----------|----------------------------------------------------------------------------------|
+| `storage.max-size` | no limit | Storage quota in bytes, see [Storage quotas](#storage-quotas), `null` removes it |
+
+### Scheduled jobs
+Recurring work runs as jobs of a scheduler, each job has the settings `jobs.{name}.enabled` and `jobs.{name}.interval` in minutes.
+The next run starts one interval after the previous run ended, so a slow run never overlaps the next one,
+and a run that is due while the same job still runs is skipped.
+The last run of every job is stored with its start, end, result, summary or error and what started it,
+so the schedule continues after a restart instead of running every job on startup.
+The first run after a start is due one interval after the stored last run, but at the earliest one minute after the start, so the jobs do not slow down the startup.
+The settings page lists the jobs with their last and next run, and `POST /api/jobs/{name}/run` (or "Run now") starts a run right away, even of a disabled job,
+because an administrator may want to run a job by hand without scheduling it.
+Two jobs run at the same time at most, because the jobs are housekeeping and should not compete with the requests for the database.
+A job can also be configured per repository, its settings then appear in the settings tab of each repository while the job is enabled for the instance,
+because a repository setting of a disabled job would have no effect.
+The stored repository settings of a job are kept while it is disabled and apply again once it is enabled.
 ## Web UI
 The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview of the stored artifacts per repository type,
-lets you browse packages, versions and files, and covers the configuration of repositories, users, permissions and tokens,
+lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, permissions and tokens,
 including copy-ready client setup snippets for every repository.
-Administrators also get the audit log and can manage webhooks.
+Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs and can manage webhooks.
 Users sign in with their password or an access token, and without signing in the ui can be browsed as a guest, which shows the public repositories only.
 Signing in creates a session (`POST /api/session`) and only the session token is kept in the browser, never the password or the access token.
 With "keep me signed in" the session is kept in `localStorage`, otherwise in `sessionStorage`, and signing out revokes it on the server.
@@ -143,8 +179,27 @@ A public virtual repository with a private member therefore serves that member t
 because otherwise one toggle on the virtual repository would publish the private repository to everyone.
 A cached file of a remote repository can be deleted with `DELETE` and the `DELETE` level, for example to drop a wrong artifact.
 It is fetched from the upstream again on the next request.
-The upstream settings and the members can be changed with `PATCH /api/repositories/{name}`,
+The upstream settings and the members can be changed in the settings tab of the repository or with `PATCH /api/repositories/{name}`,
 omitted fields of `remote` keep their stored value and an empty `username` removes the upstream credentials.
+An empty `password` removes only the stored password and keeps the user, the web ui sends no password at all to keep it,
+because a password is never returned and the field therefore starts empty.
+
+### Storage quotas
+A repository can have a storage quota, the setting `storage.max-size` in bytes, which limits the total size of its files.
+The size is the sum of the file sizes, as shown in the web ui, even where identical content is stored once,
+because the deduplication is an implementation detail of the storage and a quota should not depend on what other repositories contain.
+An upload that would exceed the quota is rejected with `507 Insufficient Storage` and nothing is stored.
+`507` is used instead of `413 Payload Too Large`, because the request itself is acceptable and the same upload succeeds once space was freed or the quota was raised,
+while `413` tells a client that this request is too large and already answers uploads beyond `ARTIFACTORY_MAX_UPLOAD_SIZE_MB`.
+An upload with a `Content-Length` beyond the quota is rejected before its body is read,
+and the real size is checked again in the transaction that records the file, because a declared size can be missing or wrong.
+A redeploy only counts the difference to the file it replaces.
+Concurrent uploads are checked independently, so several uploads that each fit can together exceed the quota by the size of the uploads in flight.
+A row lock per repository would make this exact, but it would serialize all uploads to a repository, which matters more than a briefly exceeded quota.
+The cached files of a remote repository count towards its quota.
+A fetched file that does not fit any more is served from the upstream without caching it, instead of failing the request,
+because the quota should limit the storage of the cache and not break builds that resolve through it.
+Such a file is fetched again on every request until space was freed or the quota was raised.
 
 
 ### Client configuration
@@ -237,7 +292,7 @@ A manifest is stored as version `sha256:{digest}` of the package `{image}` and t
 which makes images, versions and tags show up in the web ui like the packages of the other types.
 Tags are immutable like releases, moving an existing tag to another manifest returns `409 Conflict` unless the repository allows redeploys.
 This is stricter than Docker Hub, but a moved tag silently changes what a deployment pulls, so it is opt-in per repository like every other redeploy.
-Deleting a manifest removes its tags, its layers stay until the maintenance task removes blobs no manifest references once they are older than a day.
+Deleting a manifest removes its tags, its layers stay until the maintenance job removes blobs no manifest references once they are older than a day.
 The age protects a push in progress, which uploads all blobs before its manifest.
 Chunked uploads are kept in memory and in a temporary file, an upload interrupted by a restart of the server has to be started again.
 A blob that a manifest still references can not be deleted (`409`), because the image would be broken while its manifest is still served.
@@ -393,6 +448,7 @@ set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
 | `GET` `POST`           | `/api/repositories`                           | List / create repositories                                                                |
 | `GET` `PATCH` `DELETE` | `/api/repositories/{name}`                    | Get / update / delete a repository                                                        |
 | `GET` `DELETE`         | `/api/repositories/{name}/packages`           | List packages and versions (`?q=&offset=&limit=`) / delete a package version              |
+| `GET` `PATCH`          | `/api/repositories/{name}/settings`           | List / change the settings of a repository, e.g. the storage quota (admin)                |
 | `GET`                  | `/api/repositories/{name}/files`              | List files (`?prefix=&offset=&limit=`)                                                    |
 | `GET`                  | `/api/repositories/{name}/packages/{package}` | One package with its versions, tags and files                                             |
 | `GET`                  | `/api/repositories/{name}/tree`               | Direct content of a folder (`?prefix=`)                                                   |
@@ -412,6 +468,9 @@ set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
 | `GET` `PATCH` `DELETE` | `/api/webhooks/{id}`                          | Get / update / delete a webhook (admin)                                                   |
 | `POST`                 | `/api/webhooks/{id}/test`                     | Send a test ping and return the delivery result (admin)                                   |
 | `GET`                  | `/api/webhooks/{id}/deliveries`               | List recent delivery attempts of a webhook (admin)                                        |
+| `GET` `PATCH`          | `/api/settings`                               | List / change the runtime settings of the instance (admin)                                |
+| `GET`                  | `/api/jobs`                                   | List the scheduled jobs with their schedule and last run (admin)                          |
+| `POST`                 | `/api/jobs/{name}/run`                        | Start a run of a job now, `202` while it runs, `409` if it is already running (admin)     |
 
 Users changing their own password also send `currentPassword`,
 so a stolen web ui session alone can not be used to take over the account.
@@ -434,12 +493,29 @@ curl -u ci:a-long-password -X POST https://repo.example.com/api/tokens -H 'Conte
 	-d '{"name": "github actions", "level": "WRITE"}'
 ```
 
+### Download statistics
+
+Every download of a stored file is counted, and the time of the last download is kept.
+The counts of a version and of a package are the sums of their files.
+They are returned as `downloads` and `lastDownloadedAt` by the package, file and tree endpoints of the browse api,
+and `/api/packages` and `/api/files` sort by them with `sort=downloads`.
+A download is a `GET` that returns the file or a range starting at its first byte,
+because `HEAD`, a revalidation answered with `304 Not Modified` and the further ranges of a resumed or parallel download transfer no new copy.
+Generated content such as Maven metadata, checksums and package indexes is not counted, and neither is a file of a remote repository that is streamed without caching it,
+because only stored files have statistics.
+A file of a virtual repository is counted at the member that stores it.
+Downloads are counted in memory and written in one batch every 10 seconds and when the server stops,
+because a database write per download would make every download wait for the database and contend on the row of a popular file.
+The counts therefore appear with a delay of up to 10 seconds, and the downloads of the last seconds before a crash of the server are lost, which is acceptable for statistics.
+A redeployed file keeps the count of its path, the statistics of deleted files are removed by the maintenance job.
+The setting `downloads.statistics` turns the counting off, the stored counts are kept.
+
 ### Audit log
 
-The audit log records administrative actions (repositories, users, permissions, tokens, webhooks and package deletions),
+The audit log records administrative actions (repositories, users, permissions, tokens, webhooks, settings, jobs started by hand and package deletions),
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
-Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance task.
+Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.
 
 ### Webhooks
 

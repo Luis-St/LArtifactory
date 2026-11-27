@@ -8,7 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A package of the cross repository package list with its versions, tags and the size of its files.<br>
+ * A package of the cross repository package list with its versions, tags, the size of its files and their downloads.<br>
+ *
+ * @param lastDownloadedAt When a file of the package was downloaded last, null if none was downloaded
  */
 public record PackageSummaryResponse(
 	@NonNull String repository,
@@ -18,5 +20,7 @@ public record PackageSummaryResponse(
 	@NonNull Map<String, String> tags,
 	long files,
 	long size,
-	@Nullable Instant updatedAt
+	@Nullable Instant updatedAt,
+	long downloads,
+	@Nullable Instant lastDownloadedAt
 ) {}

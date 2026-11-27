@@ -16,6 +16,10 @@ export function formatNumber(value: number): string {
 	return value.toLocaleString();
 }
 
+export function formatDownloads(count: number): string {
+	return `${formatNumber(count)} ${count === 1 ? 'download' : 'downloads'}`;
+}
+
 export function formatDate(value: string | null | undefined): string {
 	if (!value) {
 		return '—';

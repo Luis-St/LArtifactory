@@ -124,6 +124,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 				<Stat label="Published by" value={entry.createdBy ?? '—'}/>
 				<Stat label="Files" value={files.data ? formatNumber(versionFiles.length) : '…'}/>
 				<Stat label="Size" value={files.data ? formatBytes(size) : '…'}/>
+				<Stat label="Downloads" value={formatNumber(entry.downloads)} hint={entry.lastDownloadedAt ? `Last ${formatRelative(entry.lastDownloadedAt)}` : 'Never downloaded'}/>
 				<Stat label="Status" value={entry.yanked ? yankedLabel : isLatest ? 'Latest' : 'Available'}
 					  hint={entry.yanked ? 'Not resolved for new installs' : isLatest ? (pkg.versions.length === 1 ? 'Only version' : `Newest of ${pkg.versions.length} versions`) : `${index} newer ${index === 1 ? 'version' : 'versions'}`}/>
 			</Stats>
@@ -157,6 +158,8 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 						<dd>{formatDate(entry.createdAt)}</dd>
 						<dt>By</dt>
 						<dd>{entry.createdBy ?? '—'}</dd>
+						<dt>Last download</dt>
+						<dd>{entry.lastDownloadedAt ? formatDate(entry.lastDownloadedAt) : 'Never'}</dd>
 						{tags.length > 0 && <>
 							<dt>Tags</dt>
 							<dd className="cell-inline">{tags.map(tag => <Badge key={tag} tone="accent">{tag}</Badge>)}</dd>

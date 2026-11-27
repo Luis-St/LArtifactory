@@ -12,6 +12,8 @@ import net.luis.artifactory.dto.response.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.*;
+import net.luis.artifactory.settings.Setting;
+import net.luis.artifactory.settings.SettingChange;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -123,7 +125,8 @@ public class RepositoryAdminHandler {
 			members = this.services.repositories().virtualMembers(repository.name()).stream().map(net.luis.artifactory.database.entity.VirtualMemberEntity::member).toList();
 		}
 		AccessLevel level = principal == null ? null : this.services.auth().effectiveLevel(principal, repository.name());
-		return RepositoryResponse.of(repository, this.repositoryUrl(ctx, repository), kind.name(), remote, members, level == null ? null : level.name());
+		Long maxSize = this.services.repositorySettings().get(repository.name(), ArtifactService.MAX_SIZE);
+		return RepositoryResponse.of(repository, this.repositoryUrl(ctx, repository), kind.name(), remote, members, level == null ? null : level.name(), maxSize);
 	}
 	
 	/**
@@ -310,12 +313,15 @@ public class RepositoryAdminHandler {
 		List<String> names = this.services.packages().packageNames(repository.name(), query, offset, limit);
 		Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), names);
 		Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.name(), names);
+		Map<String, Map<String, DownloadStats>> downloadsByName = this.services.downloads().versions(repository.name(), names);
 		List<PackageResponse> result = new ArrayList<>();
 		for (String packageName : names) {
+			Map<String, DownloadStats> downloads = downloadsByName.getOrDefault(packageName, Map.of());
 			List<PackageResponse.VersionResponse> versions = versionsByName.getOrDefault(packageName, List.of()).stream()
-				.map(version -> new PackageResponse.VersionResponse(version.version(), version.yanked(), version.createdAt(), version.createdBy()))
+				.map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE)))
 				.toList();
-			result.add(new PackageResponse(packageName, versions, tagsByName.getOrDefault(packageName, Map.of())));
+			DownloadStats total = DownloadStatisticsService.total(downloads);
+			result.add(new PackageResponse(packageName, versions, tagsByName.getOrDefault(packageName, Map.of()), total.count(), total.lastDownloadedAt()));
 		}
 		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(this.services.packages().countPackages(repository.name(), query)));
 		ctx.json(result);
@@ -394,7 +400,61 @@ public class RepositoryAdminHandler {
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_FILE_LIMIT, MAX_FILE_LIMIT);
 		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(this.services.artifacts().count(repository.name(), prefix)));
-		ctx.json(this.services.artifacts().list(repository.name(), prefix, offset, limit).stream().map(FileResponse::of).toList());
+		ctx.json(BrowseHandler.fileResponses(this.services, this.services.artifacts().list(repository.name(), prefix, offset, limit)));
+	}
+	
+	@NonNull
+	private List<SettingResponse> settingResponses(@NonNull RepositoryEntity repository) throws Exception {
+		Map<String, RepositorySettingEntity> stored = this.services.repositorySettings().stored(repository.name());
+		List<SettingResponse> result = new ArrayList<>();
+		for (Setting<?> setting : this.services.repositorySettings().available()) {
+			RepositorySettingEntity entity = stored.get(setting.key());
+			result.add(entity == null ? SettingResponse.of(setting, null, null, null) : SettingResponse.of(setting, entity.value(), entity.updatedAt(), entity.updatedBy()));
+		}
+		return result;
+	}
+	
+	@OpenApi(
+		summary = "List the settings of a repository with their values (admin)",
+		description = "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance",
+		operationId = "listRepositorySettings",
+		path = "/api/repositories/{name}/settings",
+		methods = HttpMethod.GET,
+		tags = "Repositories",
+		pathParams = @OpenApiParam(name = "name", required = true),
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = SettingResponse[].class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void settings(@NonNull Context ctx) throws Exception {
+		this.services.auth().requireAdmin(ctx);
+		ctx.json(this.settingResponses(this.require(ctx)));
+	}
+	
+	@OpenApi(
+		summary = "Change settings of a repository (admin)",
+		description = "The body is a json object of the new values by setting key, null resets a setting to its default value, e.g. {\"storage.max-size\": null} removes the storage quota",
+		operationId = "updateRepositorySettings",
+		path = "/api/repositories/{name}/settings",
+		methods = HttpMethod.PATCH,
+		tags = "Repositories",
+		pathParams = @OpenApiParam(name = "name", required = true),
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = Map.class)),
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = SettingResponse[].class)),
+			@OpenApiResponse(status = "400", content = @OpenApiContent(from = ErrorResponse.class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void updateSettings(@NonNull Context ctx) throws Exception {
+		Principal principal = this.services.auth().requireAdmin(ctx);
+		RepositoryEntity repository = this.require(ctx);
+		List<SettingChange> changes = this.services.repositorySettings().update(repository.name(), SettingsAdminHandler.changes(ctx), principal.username());
+		if (!changes.isEmpty()) {
+			this.services.audit().record(principal.username(), AuditService.REPOSITORY_SETTINGS_UPDATE, repository.name(), SettingChange.keys(changes), Requests.clientIp(ctx, this.services.config()), SettingChange.describe(changes));
+		}
+		ctx.json(this.settingResponses(repository));
 	}
 	
 	private void validateMembers(@NonNull List<String> members, @NonNull RepositoryType type) throws Exception {

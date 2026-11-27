@@ -745,6 +745,167 @@ class ApplicationIntegrationTest {
 		assertEquals("DELETE", Json.parse(this.send("GET", "/api/repositories/files", basic("admin", ADMIN_PASSWORD), null).body()).get("access").asString());
 	}
 	
+	@Test
+	void settingsAreChangedByAdministratorsAndAudited() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(403, this.send("GET", "/api/settings", basic("dev", "developer-pass-1"), null).statusCode());
+		JsonNode settings = Json.parse(this.send("GET", "/api/settings", admin, null).body());
+		Map<String, JsonNode> byKey = new HashMap<>();
+		settings.forEach(setting -> byKey.put(setting.get("key").asString(), setting));
+		assertTrue(byKey.containsKey("downloads.statistics"), byKey.keySet().toString());
+		assertEquals(60, byKey.get("jobs.maintenance.interval").get("defaultValue").asLong(), "the interval defaults to the environment variable");
+		assertEquals("minutes", byKey.get("jobs.maintenance.interval").get("unit").asString());
+		
+		assertEquals(400, this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.interval\":0}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.interval\":\"often\"}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/settings", admin, "{\"no.such.setting\":true}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.interval\":30,\"no.such.setting\":true}").statusCode());
+		assertEquals(60, this.setting(admin, "jobs.maintenance.interval").get("value").asLong(), "a rejected change changes nothing");
+		
+		HttpResponse<String> changed = this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.interval\":30}");
+		assertEquals(200, changed.statusCode(), changed.body());
+		JsonNode interval = this.setting(admin, "jobs.maintenance.interval");
+		assertEquals(30, interval.get("value").asLong());
+		assertTrue(interval.get("changed").asBoolean());
+		assertEquals("admin", interval.get("updatedBy").asString());
+		assertEquals(30, this.job(admin, "maintenance").get("intervalMinutes").asLong(), "the job uses the changed interval");
+		JsonNode audit = Json.parse(this.send("GET", "/api/audit?action=settings.update", admin, null).body());
+		assertEquals("jobs.maintenance.interval: default -> 30", audit.get(0).get("detail").asString());
+		
+		assertEquals(200, this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.interval\":null}").statusCode());
+		assertFalse(this.setting(admin, "jobs.maintenance.interval").get("changed").asBoolean(), "null resets a setting to its default");
+	}
+	
+	@Test
+	void jobsRunOnDemandAndRecordTheirLastRun() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(403, this.send("GET", "/api/jobs", basic("dev", "developer-pass-1"), null).statusCode());
+		JsonNode job = this.job(admin, "maintenance");
+		assertTrue(job.get("enabled").asBoolean());
+		assertFalse(job.get("nextRunAt").isNull(), "an enabled job is scheduled");
+		assertEquals(404, this.send("POST", "/api/jobs/no-such-job/run", admin, null).statusCode());
+		assertEquals(403, this.send("POST", "/api/jobs/maintenance/run", basic("dev", "developer-pass-1"), null).statusCode());
+		
+		assertEquals(200, this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.enabled\":false}").statusCode());
+		assertTrue(this.job(admin, "maintenance").get("nextRunAt").isNull(), "a disabled job is not scheduled");
+		HttpResponse<String> started = this.send("POST", "/api/jobs/maintenance/run", admin, null);
+		assertEquals(202, started.statusCode(), started.body());
+		JsonNode run = null;
+		for (int attempt = 0; attempt < 100 && run == null; attempt++) {
+			JsonNode current = this.job(admin, "maintenance");
+			if (current.get("runningSince").isNull() && !current.get("lastRun").isNull() && "admin".equals(current.get("lastRun").get("trigger").asString())) {
+				run = current.get("lastRun");
+			} else {
+				Thread.sleep(100);
+			}
+		}
+		assertNotNull(run, "the job did not finish");
+		assertTrue(run.get("success").asBoolean(), run.toString());
+		assertTrue(run.get("summary").asString().startsWith("Removed "), run.toString());
+		assertEquals(200, this.send("PATCH", "/api/settings", admin, "{\"jobs.maintenance.enabled\":true}").statusCode());
+		assertFalse(this.job(admin, "maintenance").get("nextRunAt").isNull());
+	}
+	
+	@Test
+	void storageQuotaRejectsUploadsBeyondIt() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota\",\"type\":\"generic\"}").statusCode());
+		assertEquals(403, this.send("GET", "/api/repositories/quota/settings", basic("dev", "developer-pass-1"), null).statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"storage.max-size\":0}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"jobs.maintenance.enabled\":false}").statusCode(), "maintenance is no job per repository");
+		HttpResponse<String> limited = this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"storage.max-size\":10}");
+		assertEquals(200, limited.statusCode(), limited.body());
+		assertEquals(10, Json.parse(this.send("GET", "/api/repositories/quota", admin, null).body()).get("maxSize").asLong());
+		
+		assertEquals(201, this.send("PUT", "/generic/quota/a.txt", admin, "123456").statusCode());
+		HttpResponse<String> rejected = this.send("PUT", "/generic/quota/b.txt", admin, "123456");
+		assertEquals(507, rejected.statusCode(), rejected.body());
+		assertEquals(404, this.send("GET", "/generic/quota/b.txt", admin, null).statusCode(), "a rejected upload stores nothing");
+		assertEquals(201, this.send("PUT", "/generic/quota/c.txt", admin, "1234").statusCode(), "an upload that fits exactly is accepted");
+		JsonNode audit = Json.parse(this.send("GET", "/api/audit?action=repository.settings.update&repository=quota", admin, null).body());
+		assertEquals("storage.max-size: default -> 10", audit.get(0).get("detail").asString());
+		
+		assertEquals(200, this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"storage.max-size\":null}").statusCode());
+		assertTrue(Json.parse(this.send("GET", "/api/repositories/quota", admin, null).body()).get("maxSize").isNull());
+		assertEquals(201, this.send("PUT", "/generic/quota/b.txt", admin, "123456").statusCode(), "without a quota the upload is accepted");
+	}
+	
+	@Test
+	void remoteRepositoryServesWithoutCachingBeyondTheQuota() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota-upstream\",\"type\":\"generic\",\"publicRead\":true}").statusCode());
+		assertEquals(201, this.send("PUT", "/generic/quota-upstream/big.txt", admin, "0123456789").statusCode());
+		assertEquals(201, this.send("PUT", "/generic/quota-upstream/small.txt", admin, "01").statusCode());
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota-remote\",\"type\":\"generic\",\"remote\":{\"url\":\"" + this.base + "/generic/quota-upstream\",\"cacheEnabled\":true}}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/quota-remote/settings", admin, "{\"storage.max-size\":5}").statusCode());
+		
+		assertEquals("01", this.send("GET", "/generic/quota-remote/small.txt", admin, null).body());
+		assertEquals("0123456789", this.send("GET", "/generic/quota-remote/big.txt", admin, null).body(), "a file beyond the quota is served from the upstream");
+		JsonNode cached = Json.parse(this.send("GET", "/api/repositories/quota-remote/tree", admin, null).body()).get("files");
+		assertEquals(1, cached.size(), cached.toString());
+		assertEquals("small.txt", cached.get(0).get("path").asString(), "only the file that fits is cached");
+	}
+	
+	@Test
+	void downloadsAreCountedPerFileVersionAndPackage() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"counted\",\"type\":\"generic\"}").statusCode());
+		assertEquals(201, this.send("PUT", "/generic/counted/popular.txt", admin, "popular").statusCode());
+		assertEquals(201, this.send("PUT", "/generic/counted/rare.txt", admin, "rare").statusCode());
+		assertEquals(200, this.send("GET", "/generic/counted/popular.txt", admin, null).statusCode());
+		assertEquals(200, this.send("GET", "/generic/counted/popular.txt", admin, null).statusCode());
+		assertEquals(200, this.send("HEAD", "/generic/counted/popular.txt", admin, null).statusCode());
+		assertEquals(206, this.sendHeaders("GET", "/generic/counted/popular.txt", Map.of("Authorization", admin, "Range", "bytes=2-")).statusCode());
+		assertEquals(201, this.send("PUT", "/npm/npm/counted-package", admin, npmPublishBody("counted-package", "1.0.0")).statusCode());
+		assertEquals(200, this.send("GET", "/npm/npm/counted-package/-/counted-package-1.0.0.tgz", admin, null).statusCode());
+		this.server.services().downloads().flush();
+		
+		JsonNode files = Json.parse(this.send("GET", "/api/repositories/counted/tree", admin, null).body()).get("files");
+		Map<String, JsonNode> byPath = new HashMap<>();
+		files.forEach(file -> byPath.put(file.get("path").asString(), file));
+		assertEquals(2, byPath.get("popular.txt").get("downloads").asLong(), "HEAD and a range in the middle of the file are no downloads");
+		assertFalse(byPath.get("popular.txt").get("lastDownloadedAt").isNull());
+		assertEquals(0, byPath.get("rare.txt").get("downloads").asLong());
+		assertTrue(byPath.get("rare.txt").get("lastDownloadedAt").isNull());
+		JsonNode sorted = Json.parse(this.send("GET", "/api/files?repository=counted&sort=downloads", admin, null).body());
+		assertEquals("popular.txt", sorted.get(0).get("path").asString());
+		assertEquals("rare.txt", Json.parse(this.send("GET", "/api/files?repository=counted&sort=downloads&dir=asc", admin, null).body()).get(0).get("path").asString());
+		
+		JsonNode pkg = Json.parse(this.send("GET", "/api/repositories/npm/packages/counted-package", admin, null).body());
+		assertEquals(1, pkg.get("downloads").asLong());
+		assertEquals(1, pkg.get("versions").get(0).get("downloads").asLong());
+		assertEquals(1, pkg.get("files").get(0).get("downloads").asLong());
+		JsonNode packages = Json.parse(this.send("GET", "/api/packages?type=npm&q=counted-package&sort=downloads", admin, null).body());
+		assertEquals(1, packages.get(0).get("downloads").asLong());
+		JsonNode listed = Json.parse(this.send("GET", "/api/repositories/npm/packages?q=counted-package", admin, null).body());
+		assertEquals(1, listed.get(0).get("downloads").asLong());
+		
+		assertEquals(200, this.send("PATCH", "/api/settings", admin, "{\"downloads.statistics\":false}").statusCode());
+		assertEquals(200, this.send("GET", "/generic/counted/rare.txt", admin, null).statusCode());
+		this.server.services().downloads().flush();
+		assertEquals(200, this.send("PATCH", "/api/settings", admin, "{\"downloads.statistics\":null}").statusCode());
+		JsonNode rare = Json.parse(this.send("GET", "/api/files?repository=counted&q=rare", admin, null).body()).get(0);
+		assertEquals(0, rare.get("downloads").asLong(), "disabled statistics count nothing");
+	}
+	
+	private JsonNode setting(String authorization, String key) throws Exception {
+		for (JsonNode setting : Json.parse(this.send("GET", "/api/settings", authorization, null).body())) {
+			if (key.equals(setting.get("key").asString())) {
+				return setting;
+			}
+		}
+		throw new AssertionError("No setting " + key);
+	}
+	
+	private JsonNode job(String authorization, String name) throws Exception {
+		for (JsonNode job : Json.parse(this.send("GET", "/api/jobs", authorization, null).body())) {
+			if (name.equals(job.get("name").asString())) {
+				return job;
+			}
+		}
+		throw new AssertionError("No job " + name);
+	}
+	
 	private HttpResponse<String> sendHeaders(String method, String path, Map<String, String> headers) throws IOException, InterruptedException {
 		HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(this.base + path)).method(method, HttpRequest.BodyPublishers.noBody());
 		headers.forEach(builder::header);

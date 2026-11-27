@@ -139,7 +139,47 @@ public final class Migrations {
 				.column(SECURITY_RECOVERY_CODES, SqlTypes.TEXT)
 				.primaryKey(SECURITY_USERNAME)
 			);
-		}, (builder, _) -> builder.dropTable(USER_SECURITY))
+		}, (builder, _) -> builder.dropTable(USER_SECURITY)),
+		migration(Version.of(2, 1, 0), "Instance and repository settings, job runs and download statistics", (builder, _) -> {
+			builder.createTable(INSTANCE_SETTINGS, table -> table
+				.column(SETTING_KEY, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(SETTING_VALUE, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(SETTING_UPDATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(SETTING_UPDATED_BY, SqlTypes.STRING.configure(SqlParameter.length(128)))
+				.primaryKey(SETTING_KEY)
+			);
+			builder.createTable(REPOSITORY_SETTINGS, table -> table
+				.column(REPOSITORY_SETTING_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(REPOSITORY_SETTING_KEY, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(REPOSITORY_SETTING_VALUE, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(REPOSITORY_SETTING_UPDATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(REPOSITORY_SETTING_UPDATED_BY, SqlTypes.STRING.configure(SqlParameter.length(128)))
+				.primaryKey(REPOSITORY_SETTING_REPOSITORY, REPOSITORY_SETTING_KEY)
+			);
+			builder.createTable(JOB_RUNS, table -> table
+				.column(JOB_RUN_JOB, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(JOB_RUN_STARTED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(JOB_RUN_FINISHED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(JOB_RUN_SUCCESS, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(JOB_RUN_SUMMARY, SqlTypes.TEXT)
+				.column(JOB_RUN_ERROR, SqlTypes.TEXT)
+				.column(JOB_RUN_TRIGGER, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(JOB_RUN_JOB)
+			);
+			// A separate table instead of columns of files, a file row is replaced on a redeploy and the baseline creates files with all of its current columns
+			builder.createTable(DOWNLOAD_STATS, table -> table
+				.column(DOWNLOAD_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(DOWNLOAD_PATH, SqlTypes.STRING.configure(SqlParameter.length(1024)), SqlMigrationColumnBuilder::notNull)
+				.column(DOWNLOAD_COUNT, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(DOWNLOAD_LAST_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(DOWNLOAD_REPOSITORY, DOWNLOAD_PATH)
+			);
+		}, (builder, _) -> {
+			builder.dropTable(DOWNLOAD_STATS);
+			builder.dropTable(JOB_RUNS);
+			builder.dropTable(REPOSITORY_SETTINGS);
+			builder.dropTable(INSTANCE_SETTINGS);
+		})
 	);
 	
 	private Migrations() {}

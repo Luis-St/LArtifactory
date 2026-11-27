@@ -76,22 +76,30 @@ export interface Repository {
 	members: string[];
 	/** The effective access level of the caller, null for an anonymous reader of a public repository. */
 	access: AccessLevel | null;
+	/** The storage quota in bytes, null for no limit. */
+	maxSize: number | null;
 }
 
-export interface PackageVersion {
+/** How often a file, or summed up the files of a version or a package, was downloaded. */
+export interface Downloads {
+	downloads: number;
+	lastDownloadedAt: string | null;
+}
+
+export interface PackageVersion extends Downloads {
 	version: string;
 	yanked: boolean;
 	createdAt: string;
 	createdBy: string | null;
 }
 
-export interface Package {
+export interface Package extends Downloads {
 	name: string;
 	versions: PackageVersion[];
 	tags: Record<string, string>;
 }
 
-export interface FileEntry {
+export interface FileEntry extends Downloads {
 	repository: string;
 	path: string;
 	packageName: string | null;
@@ -195,7 +203,7 @@ export interface Token {
 	token: string | null;
 }
 
-export interface PackageDetail {
+export interface PackageDetail extends Downloads {
 	name: string;
 	versions: PackageVersion[];
 	tags: Record<string, string>;
@@ -203,7 +211,7 @@ export interface PackageDetail {
 }
 
 /** A package of the cross repository package list, sorted and paged by the server. */
-export interface PackageSummary {
+export interface PackageSummary extends Downloads {
 	repository: string;
 	type: RepositoryType;
 	name: string;
@@ -259,6 +267,55 @@ export interface Summary {
 	repositories: RepositorySummary[];
 	recent: RecentVersion[];
 	activity: ActivityBucket[];
+}
+
+export type SettingValue = boolean | number | string | null;
+
+/** A runtime setting of the instance or of a repository with what is needed to edit it. */
+export interface Setting {
+	key: string;
+	group: string;
+	label: string;
+	description: string;
+	type: 'boolean' | 'number' | 'choice' | 'text';
+	/** The unit of a number, e.g. bytes or minutes, empty for a plain number. */
+	unit: string | null;
+	min: number | null;
+	max: number | null;
+	choices: string[] | null;
+	maxLength: number | null;
+	defaultValue: SettingValue;
+	value: SettingValue;
+	/** Whether the value was changed from the default. */
+	changed: boolean;
+	updatedAt: string | null;
+	updatedBy: string | null;
+}
+
+export interface JobRun {
+	startedAt: string;
+	finishedAt: string;
+	success: boolean;
+	summary: string | null;
+	error: string | null;
+	/** schedule or the name of the administrator that started the run. */
+	trigger: string;
+}
+
+export interface Job {
+	name: string;
+	label: string;
+	description: string;
+	enabled: boolean;
+	intervalMinutes: number;
+	/** The instance settings that enable the job and hold its interval. */
+	enabledSetting: string;
+	intervalSetting: string;
+	/** Whether the job is enabled and configured per repository in the repository settings. */
+	perRepository: boolean;
+	runningSince: string | null;
+	nextRunAt: string | null;
+	lastRun: JobRun | null;
 }
 
 /** One page of a list the server sorts and pages, total is the number of all matching rows. */
