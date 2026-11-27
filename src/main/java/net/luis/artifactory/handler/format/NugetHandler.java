@@ -5,6 +5,7 @@ import io.javalin.http.UploadedFile;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
@@ -305,15 +306,15 @@ public class NugetHandler extends FormatHandler {
 			this.serviceIndex(ctx, repository);
 			return;
 		}
-		this.authorize(ctx, repository, AccessLevel.READ);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 		
 		if (segments.size() == 3 && "v3-flatcontainer".equals(segments.getFirst()) && "index.json".equals(segments.get(2))) {
-			this.versionList(ctx, repository, segments.get(1).toLowerCase(Locale.ROOT));
+			this.versionList(ctx, repository, this.readableId(access, segments.get(1)));
 		} else if (segments.size() == 4 && "v3-flatcontainer".equals(segments.getFirst())) {
-			this.flatFile(ctx, repository, segments.get(1).toLowerCase(Locale.ROOT), segments.get(2).toLowerCase(Locale.ROOT), segments.get(3).toLowerCase(Locale.ROOT));
+			this.flatFile(ctx, repository, this.readableId(access, segments.get(1)), segments.get(2).toLowerCase(Locale.ROOT), segments.get(3).toLowerCase(Locale.ROOT));
 		} else if (segments.size() == 4 && "v3".equals(segments.getFirst()) && List.of(REGISTRATION, REGISTRATION_SEMVER2).contains(segments.get(1))) {
 			boolean semVer2 = REGISTRATION_SEMVER2.equals(segments.get(1));
-			String id = segments.get(2).toLowerCase(Locale.ROOT);
+			String id = this.readableId(access, segments.get(2));
 			String file = segments.get(3).toLowerCase(Locale.ROOT);
 			if ("index.json".equals(file)) {
 				this.registrationIndex(ctx, repository, id, semVer2);
@@ -324,14 +325,28 @@ public class NugetHandler extends FormatHandler {
 			}
 		} else if (segments.size() == 4 && segments.subList(0, 2).equals(List.of("v3", "catalog")) && segments.get(3).toLowerCase(Locale.ROOT).endsWith(".json")) {
 			String file = segments.get(3).toLowerCase(Locale.ROOT);
-			this.catalogEntry(ctx, repository, segments.get(2).toLowerCase(Locale.ROOT), file.substring(0, file.length() - 5));
+			this.catalogEntry(ctx, repository, this.readableId(access, segments.get(2)), file.substring(0, file.length() - 5));
 		} else if (segments.equals(List.of("v3", "query"))) {
-			this.search(ctx, repository);
+			this.search(ctx, repository, access);
 		} else if (segments.equals(List.of("v3", "autocomplete"))) {
-			this.autocomplete(ctx, repository);
+			this.autocomplete(ctx, repository, access);
 		} else {
 			throw HttpError.notFound();
 		}
+	}
+	
+	/**
+	 * Returns the lower case id of a package the caller may read.<br>
+	 *
+	 * @throws HttpError 403 if the caller may not read the package
+	 */
+	@NonNull
+	private String readableId(@NonNull RepositoryAccess access, @NonNull String id) {
+		String lowerId = id.toLowerCase(Locale.ROOT);
+		if (!access.allows(AccessLevel.READ, lowerId)) {
+			throw access.forbidden(AccessLevel.READ, lowerId);
+		}
+		return lowerId;
 	}
 	
 	private void serviceIndex(@NonNull Context ctx, @NonNull RepositoryEntity repository) {
@@ -472,7 +487,10 @@ public class NugetHandler extends FormatHandler {
 		return entry;
 	}
 	
-	private void search(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
+	/**
+	 * Searches the packages the caller may read, the others are neither found nor counted.<br>
+	 */
+	private void search(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryAccess access) throws Exception {
 		String query = Objects.requireNonNullElse(ctx.queryParam("q"), "").toLowerCase(Locale.ROOT).strip();
 		int skip = parseInt(ctx.queryParam("skip"), 0);
 		int take = Math.min(parseInt(ctx.queryParam("take"), 20), MAX_TAKE);
@@ -485,7 +503,7 @@ public class NugetHandler extends FormatHandler {
 		// Versions are loaded for a batch of packages at a time, only the requested page is kept in memory
 		List<ObjectNode> results = new ArrayList<>();
 		int totalHits = 0;
-		List<String> names = this.services.packages().packageNames(repository.name());
+		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> access.allows(AccessLevel.READ, name)).toList();
 		Map<String, List<PackageVersionEntity>> versionsByName = Map.of();
 		for (int index = 0; index < names.size(); index++) {
 			if (index % SEARCH_BATCH_SIZE == 0) {
@@ -549,7 +567,7 @@ public class NugetHandler extends FormatHandler {
 	/**
 	 * Lists package ids or the versions of a package, unlisted versions are never listed and prerelease and SemVer 2.0.0 versions only on request.<br>
 	 */
-	private void autocomplete(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
+	private void autocomplete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryAccess access) throws Exception {
 		String query = Objects.requireNonNullElse(ctx.queryParam("q"), "").toLowerCase(Locale.ROOT);
 		String id = ctx.queryParam("id");
 		boolean prerelease = Boolean.parseBoolean(ctx.queryParam("prerelease"));
@@ -561,7 +579,7 @@ public class NugetHandler extends FormatHandler {
 		ObjectNode root = Json.object();
 		ArrayNode data = root.putArray("data");
 		if (id != null) {
-			this.sortedVersions(repository, id.toLowerCase(Locale.ROOT)).stream()
+			this.sortedVersions(repository, this.readableId(access, id)).stream()
 				.filter(visible)
 				.forEach(version -> data.add(Json.text(Json.parseObject(version.metadata()), "version", version.version())));
 			root.put("totalHits", data.size());
@@ -571,7 +589,7 @@ public class NugetHandler extends FormatHandler {
 		
 		int skip = parseInt(ctx.queryParam("skip"), 0);
 		int take = Math.min(parseInt(ctx.queryParam("take"), 20), MAX_TAKE);
-		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> name.contains(query)).toList();
+		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> name.contains(query) && access.allows(AccessLevel.READ, name)).toList();
 		int totalHits = 0;
 		for (int index = 0; index < names.size(); index += SEARCH_BATCH_SIZE) {
 			Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), names.subList(index, Math.min(names.size(), index + SEARCH_BATCH_SIZE)));
@@ -590,7 +608,8 @@ public class NugetHandler extends FormatHandler {
 	}
 	
 	private void push(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
+		Principal principal = access.principal();
 		
 		StoredBlob blob;
 		if (ctx.isMultipartFormData()) {
@@ -616,6 +635,11 @@ public class NugetHandler extends FormatHandler {
 		}
 		
 		String lowerId = nuspec.id().toLowerCase(Locale.ROOT);
+		// The id is only known from the package, so a push of a package the caller may not publish is rejected after the upload
+		if (!access.allows(AccessLevel.WRITE, lowerId)) {
+			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
+			throw access.forbidden(AccessLevel.WRITE, lowerId);
+		}
 		String version = normalize(nuspec.version());
 		String lowerVersion = version.toLowerCase(Locale.ROOT);
 		ObjectNode metadata = nuspec.metadata();
@@ -645,8 +669,8 @@ public class NugetHandler extends FormatHandler {
 	}
 	
 	private void setListed(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String id, @NonNull String version, boolean listed) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.WRITE);
 		String lowerId = id.toLowerCase(Locale.ROOT);
+		this.authorize(ctx, repository, AccessLevel.WRITE, lowerId);
 		String lowerVersion = normalize(version).toLowerCase(Locale.ROOT);
 		PackageVersionEntity entity = this.services.packages().get(repository.name(), lowerId, lowerVersion);
 		if (entity == null) {

@@ -8,11 +8,12 @@ import {latestLabel} from '../inventory';
 import {href, navigate, versionHref} from '../router';
 import {useSession} from '../session';
 import {ociImage, setupSnippets} from '../setup';
-import {ACCESS_LEVELS, type AccessLevel, canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Repository, type Setting} from '../types';
+import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Permission, type Repository, type Setting} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
 import {groupSettings, QuotaMeter, SettingsCard} from '../components/settings';
+import {GrantForm, SubjectBadge} from '../components/grants';
 
 type Tab = 'packages' | 'files' | 'setup' | 'settings' | 'access';
 type BrowserColumn = 'name' | 'size' | 'downloads' | 'uploaded';
@@ -89,6 +90,12 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 				<Stat label="Storage" value={stats ? formatBytes(stats.size) : '…'} hint={repo.maxSize !== null ? `${stats ? `${Math.round((stats.size / repo.maxSize) * 100)} % of ` : ''}${formatBytes(repo.maxSize)} quota` : undefined}/>
 				<Stat label="Access" value={repo.publicRead ? 'Public' : 'Private'} hint={repo.allowRedeploy ? 'Redeploy allowed' : 'Releases immutable'}/>
 			</Stats>
+			{repo.restricted && (
+				<p className="muted small">
+					Your {repo.access} access is restricted to some {repo.type === 'maven' || repo.type === 'generic' ? 'paths' : 'packages'} of this repository,
+					the lists and counts only contain what you can read.
+				</p>
+			)}
 			
 			<Tabs tabs={tabs} active={tab} onChange={setTab}/>
 			
@@ -741,28 +748,11 @@ function RepositoryAccess({repository}: { repository: Repository }) {
 	const {notify} = useSession();
 	const permissions = useAsync(() => Promise.all([api.permissions({repository: repository.name}), api.permissions({repository: '*'})]), [repository.name]);
 	const users = useAsync(() => api.users(), []);
-	const [username, setUsername] = useState('');
-	const [level, setLevel] = useState<AccessLevel>('READ');
-	const [busy, setBusy] = useState(false);
 	
-	const grant = async (event: FormEvent) => {
-		event.preventDefault();
-		setBusy(true);
+	const revoke = async (permission: Permission) => {
 		try {
-			await api.setPermission({repository: repository.name, username, level});
-			notify(`Granted ${level} to ${username}`);
-			setUsername('');
-			permissions.reload();
-		} catch (e) {
-			notify(errorText(e), 'error');
-		} finally {
-			setBusy(false);
-		}
-	};
-	const revoke = async (user: string) => {
-		try {
-			await api.deletePermission(repository.name, user);
-			notify(`Revoked access of ${user}`);
+			await api.deletePermission(permission);
+			notify(`Revoked access of ${permission.group ? `group ${permission.group}` : permission.username}${permission.pattern ? ` (${permission.pattern})` : ''}`);
 			permissions.reload();
 		} catch (e) {
 			notify(errorText(e), 'error');
@@ -771,17 +761,12 @@ function RepositoryAccess({repository}: { repository: Repository }) {
 	
 	const [direct, global] = permissions.data ?? [[], []];
 	const admins = (users.data ?? []).filter(user => user.admin);
+	const key = (permission: Permission) => `${permission.group ? 'group' : 'user'}:${permission.group ?? permission.username}/${permission.pattern ?? ''}`;
 	
 	return (
 		<div className="stack">
 			<Card title="Grant access">
-				<form className="inline-form" onSubmit={grant}>
-					<Select label="User" placeholder="Select user…" value={username} onChange={setUsername}
-							options={(users.data ?? []).filter(user => !user.admin).map(user => ({value: user.username, label: user.username}))}/>
-					<Select<AccessLevel> label="Level" value={level} onChange={setLevel} options={ACCESS_LEVELS.map(entry => ({value: entry, label: entry}))}/>
-					<Button variant="primary" type="submit" disabled={busy || !username}>Grant</Button>
-				</form>
-				<p className="muted small">READ downloads, WRITE publishes, tags and yanks, DELETE removes artifacts. Each level includes the lower ones.</p>
+				<GrantForm repository={repository} onGranted={permissions.reload}/>
 			</Card>
 			<Card title="Who has access">
 				{permissions.error && <ErrorBox error={permissions.error} onRetry={permissions.reload}/>}
@@ -789,7 +774,8 @@ function RepositoryAccess({repository}: { repository: Repository }) {
 					<table className="table table-compact">
 						<thead>
 						<tr>
-							<th>User</th>
+							<th>User or group</th>
+							<th>Pattern</th>
 							<th>Level</th>
 							<th>Source</th>
 							<th/>
@@ -798,33 +784,38 @@ function RepositoryAccess({repository}: { repository: Repository }) {
 						<tbody>
 						{repository.publicRead && <tr>
 							<td className="muted">Anonymous</td>
+							<td className="muted">Whole repository</td>
 							<td><Badge tone="success">READ</Badge></td>
 							<td className="muted">Public repository</td>
 							<td/>
 						</tr>}
 						{admins.map(user => <tr key={`admin-${user.username}`}>
 							<td>{user.username}</td>
+							<td className="muted">Whole repository</td>
 							<td><Badge tone="accent">ALL</Badge></td>
 							<td className="muted">Administrator</td>
 							<td/>
 						</tr>)}
-						{global.map(permission => <tr key={`global-${permission.username}`}>
-							<td>{permission.username}</td>
+						{global.map(permission => <tr key={`global-${key(permission)}`}>
+							<td><SubjectBadge permission={permission}/></td>
+							<td>{permission.pattern ? <code>{permission.pattern}</code> : <span className="muted">Whole repository</span>}</td>
 							<td><Badge>{permission.level}</Badge></td>
 							<td className="muted">All repositories (*)</td>
 							<td/>
 						</tr>)}
 						{direct.map(permission => (
-							<tr key={permission.username}>
-								<td>{permission.username}</td>
+							<tr key={key(permission)}>
+								<td><SubjectBadge permission={permission}/></td>
+								<td>{permission.pattern ? <code>{permission.pattern}</code> : <span className="muted">Whole repository</span>}</td>
 								<td><Badge>{permission.level}</Badge></td>
 								<td className="muted">This repository</td>
-								<td className="actions"><Button small variant="ghost" className="danger-text" onClick={() => revoke(permission.username)}>Revoke</Button></td>
+								<td className="actions"><Button small variant="ghost" className="danger-text" onClick={() => revoke(permission)}>Revoke</Button></td>
 							</tr>
 						))}
 						</tbody>
 					</table>
 				)}
+				<p className="muted small">Members of a group have the level of the group, a user has the highest level of its own grants and those of its groups.</p>
 			</Card>
 		</div>
 	);

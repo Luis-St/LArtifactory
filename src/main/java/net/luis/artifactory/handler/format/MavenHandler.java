@@ -2,6 +2,8 @@ package net.luis.artifactory.handler.format;
 
 import io.javalin.http.Context;
 import net.luis.artifactory.Services;
+import net.luis.artifactory.auth.AccessLevel;
+import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
@@ -88,11 +90,12 @@ public class MavenHandler extends PathRepositoryHandler {
 	}
 	
 	@Override
-	protected boolean serveComputed(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
+	protected boolean serveComputed(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull String path) throws Exception {
+		RepositoryEntity repository = access.repository();
 		String checksum = checksumExtension(path);
 		String metadataPath = checksum == null ? path : stripExtension(path);
 		if (fileName(metadataPath).equals(METADATA)) {
-			String xml = this.generateMetadata(repository, metadataPath);
+			String xml = this.generateMetadata(access, metadataPath);
 			if (xml == null) {
 				return false;
 			}
@@ -101,7 +104,7 @@ public class MavenHandler extends PathRepositoryHandler {
 		}
 		
 		FileEntity resolved = this.resolveNonUniqueSnapshot(repository, metadataPath);
-		if (resolved != null) {
+		if (resolved != null && access.allowsFile(AccessLevel.READ, resolved)) {
 			if (checksum != null) {
 				text(ctx, 200, digest(resolved, checksum));
 			} else {
@@ -117,18 +120,19 @@ public class MavenHandler extends PathRepositoryHandler {
 	 * Local members contribute their generated metadata, remote members the metadata of their upstream.<br>
 	 */
 	@Override
-	protected boolean serveMerged(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<RepositoryEntity> members, @NonNull String path) throws Exception {
+	protected boolean serveMerged(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<RepositoryAccess> members, @NonNull String path) throws Exception {
 		String metadataPath = checksumExtension(path) == null ? path : stripExtension(path);
 		if (!fileName(metadataPath).equals(METADATA)) {
 			return false;
 		}
 		List<String> documents = new ArrayList<>();
-		for (RepositoryEntity member : members) {
+		for (RepositoryAccess member : members) {
 			String xml;
-			if (this.services.repositories().classOf(member.name()) == net.luis.artifactory.repository.RepositoryClass.LOCAL) {
+			if (this.services.repositories().classOf(member.repository().name()) == net.luis.artifactory.repository.RepositoryClass.LOCAL) {
 				xml = this.generateMetadata(member, metadataPath);
 			} else {
-				byte[] data = this.readRemote(member, metadataPath, MAX_REMOTE_METADATA_SIZE);
+				// The metadata of an upstream is served as it is, the caller may read its path
+				byte[] data = this.readRemote(member.repository(), metadataPath, MAX_REMOTE_METADATA_SIZE);
 				xml = data == null ? null : new String(data, StandardCharsets.UTF_8);
 			}
 			if (xml != null) {
@@ -156,8 +160,12 @@ public class MavenHandler extends PathRepositoryHandler {
 		return true;
 	}
 	
+	/**
+	 * Generates the metadata of a folder from the stored files, the versions and plugins only of the files the access allows to read.<br>
+	 */
 	@Nullable
-	private String generateMetadata(@NonNull RepositoryEntity repository, @NonNull String metadataPath) throws Exception {
+	private String generateMetadata(@NonNull RepositoryAccess access, @NonNull String metadataPath) throws Exception {
+		RepositoryEntity repository = access.repository();
 		int slash = metadataPath.lastIndexOf('/');
 		if (slash < 0) {
 			return null;
@@ -166,14 +174,14 @@ public class MavenHandler extends PathRepositoryHandler {
 		String[] segments = directory.split("/");
 		
 		if (segments.length >= 3 && segments[segments.length - 1].endsWith("-SNAPSHOT")) {
-			String snapshot = this.generateSnapshotMetadata(repository, directory, segments);
+			String snapshot = this.generateSnapshotMetadata(access, directory, segments);
 			if (snapshot != null) {
 				return snapshot;
 			}
 		}
 		// A directory can be an artifact and a group (with plugins) at the same time, both parts go into one file
-		MavenMetadata versions = segments.length >= 2 ? this.generateVersionsMetadata(repository, segments) : null;
-		List<MavenMetadata.Plugin> plugins = this.generatePlugins(repository, String.join(".", segments));
+		MavenMetadata versions = segments.length >= 2 ? this.generateVersionsMetadata(access, segments) : null;
+		List<MavenMetadata.Plugin> plugins = this.generatePlugins(access, String.join(".", segments));
 		if (versions == null && plugins.isEmpty()) {
 			return null;
 		}
@@ -189,7 +197,8 @@ public class MavenHandler extends PathRepositoryHandler {
 	 * Lists the Maven plugins of a group with their prefix, read from the plugin descriptor of the newest version of each plugin.<br>
 	 */
 	@NonNull
-	private List<MavenMetadata.Plugin> generatePlugins(@NonNull RepositoryEntity repository, @NonNull String groupId) throws Exception {
+	private List<MavenMetadata.Plugin> generatePlugins(@NonNull RepositoryAccess access, @NonNull String groupId) throws Exception {
+		RepositoryEntity repository = access.repository();
 		List<MavenMetadata.Plugin> plugins = new ArrayList<>();
 		for (String packageName : this.services.packages().packageNames(repository.name())) {
 			int colon = packageName.lastIndexOf(':');
@@ -197,7 +206,7 @@ public class MavenHandler extends PathRepositoryHandler {
 				continue;
 			}
 			this.services.artifacts().listByPackage(repository.name(), packageName).stream()
-				.filter(file -> file.metadata() != null && file.version() != null)
+				.filter(file -> file.metadata() != null && file.version() != null && access.allowsFile(AccessLevel.READ, file))
 				.filter(file -> Json.text(Json.parseObject(file.metadata()), "goalPrefix") != null)
 				.max(Comparator.comparing(FileEntity::version, Versions.MAVEN))
 				.ifPresent(file -> {
@@ -210,10 +219,12 @@ public class MavenHandler extends PathRepositoryHandler {
 	}
 	
 	@Nullable
-	private MavenMetadata generateVersionsMetadata(@NonNull RepositoryEntity repository, String @NonNull [] segments) throws Exception {
+	private MavenMetadata generateVersionsMetadata(@NonNull RepositoryAccess access, String @NonNull [] segments) throws Exception {
 		String artifactId = segments[segments.length - 1];
 		String groupId = String.join(".", Arrays.copyOf(segments, segments.length - 1));
-		List<FileEntity> files = this.services.artifacts().listByPackage(repository.name(), groupId + ":" + artifactId);
+		List<FileEntity> files = this.services.artifacts().listByPackage(access.repository().name(), groupId + ":" + artifactId).stream()
+			.filter(file -> access.allowsFile(AccessLevel.READ, file))
+			.toList();
 		if (files.isEmpty()) {
 			return null;
 		}
@@ -249,18 +260,19 @@ public class MavenHandler extends PathRepositoryHandler {
 	}
 	
 	@Nullable
-	private String generateSnapshotMetadata(@NonNull RepositoryEntity repository, @NonNull String directory, String @NonNull [] segments) throws Exception {
+	private String generateSnapshotMetadata(@NonNull RepositoryAccess access, @NonNull String directory, String @NonNull [] segments) throws Exception {
+		RepositoryEntity repository = access.repository();
 		String version = segments[segments.length - 1];
 		String artifactId = segments[segments.length - 2];
 		String groupId = String.join(".", Arrays.copyOf(segments, segments.length - 2));
 		String baseVersion = version.substring(0, version.length() - "-SNAPSHOT".length());
 		
-		List<FileEntity> all = this.services.artifacts().list(repository.name(), directory + "/");
+		List<FileEntity> all = this.services.artifacts().list(repository.name(), directory + "/").stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 		if (all.isEmpty()) {
 			return null;
 		}
 		Instant lastUpdated = all.stream().map(FileEntity::createdAt).max(Comparator.naturalOrder()).orElse(Instant.now());
-		List<SnapshotFile> files = this.snapshotFiles(repository, directory, artifactId, baseVersion);
+		List<SnapshotFile> files = this.snapshotFiles(repository, directory, artifactId, baseVersion).stream().filter(file -> access.allowsFile(AccessLevel.READ, file.file())).toList();
 		
 		StringBuilder xml = new StringBuilder();
 		xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<metadata modelVersion=\"1.1.0\">\n");

@@ -5,6 +5,7 @@ import io.javalin.http.UploadedFile;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
@@ -180,7 +181,7 @@ public class PypiHandler extends FormatHandler {
 		if (!"GET".equals(method) && !"HEAD".equals(method)) {
 			throw HttpError.methodNotAllowed();
 		}
-		this.authorize(ctx, repository, AccessLevel.READ);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 		
 		if (segments.isEmpty()) {
 			ctx.redirect(this.repositoryUrl(ctx, repository) + "/simple/");
@@ -189,7 +190,7 @@ public class PypiHandler extends FormatHandler {
 				ctx.redirect(this.repositoryUrl(ctx, repository) + "/simple/");
 				return;
 			}
-			this.projectList(ctx, repository);
+			this.projectList(ctx, repository, access);
 		} else if ("simple".equals(segments.getFirst()) && segments.size() == 2) {
 			String name = segments.get(1);
 			String normalized = normalize(name);
@@ -197,22 +198,29 @@ public class PypiHandler extends FormatHandler {
 				ctx.redirect(this.repositoryUrl(ctx, repository) + "/simple/" + normalized + "/", io.javalin.http.HttpStatus.MOVED_PERMANENTLY);
 				return;
 			}
+			this.authorize(ctx, repository, AccessLevel.READ, normalized);
 			this.projectPage(ctx, repository, normalized);
 		} else if ("packages".equals(segments.getFirst()) && segments.size() == 2) {
 			FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + segments.get(1));
 			if (file == null) {
 				throw HttpError.notFound();
 			}
+			// Files of all projects share one directory, the project of the file decides
+			access.requireFound(AccessLevel.READ, file.packageName(), HttpError::notFound);
 			this.services.artifacts().serve(ctx, file, "application/octet-stream");
 		} else if ("pypi".equals(segments.getFirst()) && segments.size() == 3 && "json".equals(segments.get(2))) {
+			this.authorize(ctx, repository, AccessLevel.READ, normalize(segments.get(1)));
 			this.projectJson(ctx, repository, normalize(segments.get(1)));
 		} else {
 			throw HttpError.notFound();
 		}
 	}
 	
-	private void projectList(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
-		List<String> projects = this.services.packages().packageNames(repository.name());
+	/**
+	 * Lists the projects of the simple api, a caller restricted to some projects only finds those.<br>
+	 */
+	private void projectList(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryAccess access) throws Exception {
+		List<String> projects = this.services.packages().packageNames(repository.name()).stream().filter(project -> access.allows(AccessLevel.READ, project)).toList();
 		String type = responseType(ctx);
 		if (JSON_TYPE.equals(type)) {
 			ObjectNode root = Json.object();
@@ -343,7 +351,8 @@ public class PypiHandler extends FormatHandler {
 	}
 	
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
+		Principal principal = access.principal();
 		if (!ctx.isMultipartFormData()) {
 			throw HttpError.badRequest("Expected multipart/form-data upload");
 		}
@@ -367,6 +376,9 @@ public class PypiHandler extends FormatHandler {
 		}
 		
 		String normalized = normalize(name);
+		if (!access.allows(AccessLevel.WRITE, normalized)) {
+			throw access.forbidden(AccessLevel.WRITE, normalized);
+		}
 		// Files of all projects share one directory, so a file must belong to the uploaded project and version,
 		// otherwise an upload could claim (or with redeploys overwrite) the file name of another project
 		if (!matchesProject(fileName, name, declaredVersion)) {

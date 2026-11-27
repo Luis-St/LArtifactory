@@ -106,7 +106,7 @@ because a repository setting of a disabled job would have no effect.
 The stored repository settings of a job are kept while it is disabled and apply again once it is enabled.
 ## Web UI
 The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview of the stored artifacts per repository type,
-lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, permissions and tokens,
+lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, groups, permissions and tokens,
 including copy-ready client setup snippets for every repository.
 Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs and can manage webhooks.
 Users sign in with their password or an access token, and without signing in the ui can be browsed as a guest, which shows the public repositories only.
@@ -367,7 +367,8 @@ set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
   to an IP allowlist (`allowedIps`, a comma or whitespace separated list of IPs or CIDR ranges) and to a per minute
   request rate limit (`rateLimitPerMinute`); the server records when and from which IP each token was last used.
 - Access levels per repository: `READ` (download), `WRITE` (publish, tags, yank, unlist) and `DELETE` (delete, unpublish).
-  Permissions are granted per repository or for all repositories with `*`. Administrators have full access.
+  Permissions are granted to users or [groups](#groups-and-patterns) per repository or for all repositories with `*`,
+  optionally restricted to a pattern of packages or paths. Administrators have full access.
 - Administration and token management require the user password (basic auth) or a web ui session created with it.
   Tokens, including an admin's token, and sessions created with a token grant repository access only.
   They can not administer users, permissions or repositories and can not create, list or revoke tokens,
@@ -385,6 +386,76 @@ set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
 - User names are unique without regard to case, because look-alike names such as `Admin` and `admin` mislead in permission lists.
 - The last administrator can not lose the administrator privileges, so the server can not be locked out of its own management.
 - Repositories are private by default, `publicRead` allows anonymous downloads.
+
+### Groups and patterns
+A group bundles users, a permission granted to a group applies to each of its members.
+The level of a user in a repository is the highest level of its own grants and of the grants of its groups,
+because grants only add access and a user that is also granted access on its own should never lose it by joining a group.
+Groups are managed by administrators on the groups page of the web ui or with `/api/groups`,
+the users page shows the groups of every user and where its access to each repository comes from (`GET /api/users/{username}/access`).
+Group names follow the rules of user names and are unique without regard to case, for the same reason as user names.
+A rename moves the members and the permissions of a group, and deleting a group deletes its permissions, its members keep their own.
+Every change of a group, its members and the permissions is recorded in the audit log.
+A group never grants administration, administration stays a flag of the user,
+because a membership change would otherwise make an administrator without the user list showing it
+and the protection of the last administrator would have to follow every group.
+A token or a token session caps the level from a group the same way as the level from an own grant.
+
+A grant can be restricted to a pattern, it then only applies to the packages or paths the pattern matches, a grant without pattern covers the whole repository.
+Grants with different patterns are separate grants, granting again with the same pattern replaces the level of that grant.
+The permissions of an existing installation become grants of their user on the whole repository on the first start of this version, so an update changes no access.
+`*` matches any characters except `/`, `**` any characters including `/` and `?` one character except `/`, `a/**` also matches `a` itself and `a/**/b` also `a/b`.
+The pattern is matched against the package name where the format has package names, so a grant covers a package with all of its versions, files and tags,
+and against the path of a file in the path based Maven and generic repositories, which also covers remote and virtual repositories and generated files.
+Names are compared the way the format compares them, so `Acme_*` and `acme-*` are the same PyPI pattern.
+
+| Type      | Matched against                                         | Examples                                             |
+|-----------|---------------------------------------------------------|------------------------------------------------------|
+| `maven`   | the path of a file, a pattern without `/` is a group id | `com.example`, `com.example:lib-*`, `com/example/**` |
+| `generic` | the path of a file                                      | `team-a/**`, `releases/*.zip`                        |
+| `pypi`    | the project name in its PEP 503 form                    | `acme-*`                                             |
+| `npm`     | the package name in lower case, a scope is part of it   | `@scope/*`, `acme-*`                                 |
+| `nuget`   | the package id in lower case                            | `Acme.*`                                             |
+| `cargo`   | the crate name in lower case with `_` equal to `-`      | `acme-*`                                             |
+| `oci`     | the image name below the repository                     | `team/*`, `team/**`                                  |
+| `debian`  | the package name of the control file                    | `libacme*`                                           |
+
+A Maven pattern without `/` is a group id with an optional `:artifactId` and covers everything below the folder of the group,
+because a group id is how Maven users name their artifacts and the path form is still available for everything else.
+`com.example` and `com.example.*` both cover `com/example/**`, `com.example:lib-*` covers the artifacts starting with `lib-`.
+A checksum sidecar of Maven has the path of the file it belongs to, so `**/*.jar` also covers `lib-1.0.jar.sha1`.
+Package based types match names instead of paths, because their urls and files contain the package in different places per format,
+while the package name is what users of the format think in and what every request names.
+
+A request that names a package or a path is denied with `403` if no grant covers it, whether it exists or not, so the answer does not reveal what exists.
+A request that only names a file, such as a PyPI or Debian download, is answered with `404` if the caller may not read the package of the file,
+because a `403` would confirm that a file of that name exists.
+A list only contains what the caller may read and its counts only count that, which covers the web ui, `/api/summary`, `/api/packages`, `/api/files`, `/api/search`,
+the package, file and folder lists of a repository and the searches and indexes of the formats.
+A Maven package or version is listed if a pattern can match a file in its folder, its files are checked one by one,
+because a path pattern can cover a single version or even a single file of a package.
+The content of a repository that the caller can only read in part is filtered in memory,
+so such a list loads all files of the repository, which is acceptable for the size of a team repository but slower than the database paging of a complete repository.
+
+The generated indexes behave as follows when the caller may only read a part of a repository:
+
+- `maven-metadata.xml` is served if the pattern covers its path and lists only the versions and plugins of readable files,
+  so a build resolves the versions it may download and does not fail on the others.
+- npm packuments, the simple api of PyPI, the flat container and registrations of NuGet and the sparse index of Cargo exist per package
+  and are served for the packages the caller may read, the PyPI project list, the npm, NuGet and Cargo searches and the OCI catalogs only list those.
+- OCI blobs are shared by all images of a repository, a caller restricted to some images reads a blob only if a manifest of the named image references it
+  and gets no cross image mount, because a blob of another image would otherwise be readable by its digest and a mount would reveal that it exists.
+- The Debian indexes below `dists/` need read access to the whole repository, a pattern grant downloads, uploads and deletes the packages of the pool only.
+  The indexes are signed, shared by all callers and served by hash, so a filtered index per caller would need a signature and a by-hash history per set of grants,
+  and apt caches between client and server would mix them up.
+  Packages for different audiences belong into separate Debian repositories instead.
+
+A public repository stays readable as a whole for everyone, a pattern grant on it restricts writes and deletes only.
+A virtual repository serves a path only from members that allow the caller to read it, so a pattern on a member also applies through the virtual repository.
+A download ticket of the web ui is checked like any other request when it is used.
+A folder delete in a path based repository deletes the files of the folder the caller may delete and keeps the others,
+so the result does not depend on files the caller can not even see, and `DELETE /api/repositories/{name}/packages` deletes a package or version only if the caller may delete all of its files.
+`GET /api/repositories` returns the highest level of the caller in `access` and `restricted: true` if that level applies to patterns only.
 
 ### Passwords, two-factor authentication and recovery
 
@@ -460,7 +531,11 @@ set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
 | `GET` `POST`           | `/api/users`                                  | List / create users                                                                       |
 | `PATCH` `DELETE`       | `/api/users/{username}`                       | Update (password, admin, revokeTokens) / delete a user                                    |
 | `DELETE`               | `/api/users/{username}/mfa`                   | Turn off two-factor authentication of a user (admin)                                      |
-| `GET` `PUT` `DELETE`   | `/api/permissions`                            | List / grant / revoke permissions                                                         |
+| `GET`                  | `/api/users/{username}/access`                | Effective access per repository and the grants it comes from (admin)                      |
+| `GET` `POST`           | `/api/groups`                                 | List / create groups with their members (admin)                                           |
+| `GET` `PATCH` `DELETE` | `/api/groups/{name}`                          | Get / rename or describe / delete a group (admin)                                         |
+| `PUT` `DELETE`         | `/api/groups/{name}/members/{username}`       | Add / remove a member of a group (admin)                                                  |
+| `GET` `PUT` `DELETE`   | `/api/permissions`                            | List / grant / revoke grants of users and groups, optionally with a `pattern`             |
 | `GET` `POST`           | `/api/tokens`                                 | List / create tokens                                                                      |
 | `DELETE`               | `/api/tokens/{id}`                            | Revoke a token                                                                            |
 | `GET`                  | `/api/audit`                                  | List audit log entries (admin, `?repository=&actor=&action=&from=&to=&limit=&offset=`)    |
@@ -489,6 +564,10 @@ curl -u admin:password -X POST https://repo.example.com/api/users -H 'Content-Ty
 	-d '{"username": "ci", "password": "a-long-password"}'
 curl -u admin:password -X PUT https://repo.example.com/api/permissions -H 'Content-Type: application/json' \
 	-d '{"repository": "*", "username": "ci", "level": "WRITE"}'
+curl -u admin:password -X POST https://repo.example.com/api/groups -H 'Content-Type: application/json' \
+	-d '{"name": "team-a", "description": "Team A", "members": ["ci"]}'
+curl -u admin:password -X PUT https://repo.example.com/api/permissions -H 'Content-Type: application/json' \
+	-d '{"repository": "npm-local", "group": "team-a", "pattern": "@team-a/*", "level": "WRITE"}'
 curl -u ci:a-long-password -X POST https://repo.example.com/api/tokens -H 'Content-Type: application/json' \
 	-d '{"name": "github actions", "level": "WRITE"}'
 ```
@@ -512,7 +591,7 @@ The setting `downloads.statistics` turns the counting off, the stored counts are
 
 ### Audit log
 
-The audit log records administrative actions (repositories, users, permissions, tokens, webhooks, settings, jobs started by hand and package deletions),
+The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, jobs started by hand and package deletions),
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
 Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.

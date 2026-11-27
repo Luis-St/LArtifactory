@@ -74,8 +74,10 @@ export interface Repository {
 	kind: RepositoryClass;
 	remote: RemoteInfo | null;
 	members: string[];
-	/** The effective access level of the caller, null for an anonymous reader of a public repository. */
+	/** The highest access level of the caller, null for an anonymous reader of a public repository. */
 	access: AccessLevel | null;
+	/** Whether the access level only applies to the packages or paths matching the patterns of the grants of the caller. */
+	restricted: boolean;
 	/** The storage quota in bytes, null for no limit. */
 	maxSize: number | null;
 }
@@ -119,6 +121,15 @@ export interface User {
 	createdAt: string;
 	email: string | null;
 	mfaEnabled: boolean;
+	/** The groups the user is a member of. */
+	groups: string[];
+}
+
+export interface Group {
+	name: string;
+	description: string | null;
+	createdAt: string;
+	members: string[];
 }
 
 /** Second factors that complete a sign in. */
@@ -148,11 +159,44 @@ export interface PasswordResetInfo {
 	totpRequired: boolean;
 }
 
+/** A grant of a user or a group, exactly one of both is set. */
 export interface Permission {
 	repository: string;
-	username: string;
+	username: string | null;
+	group: string | null;
+	/** The packages or paths the grant is restricted to, null for the whole repository. */
+	pattern: string | null;
 	level: AccessLevel;
 }
+
+/** The effective access of a user per repository and the grants it comes from. */
+export interface UserAccess {
+	username: string;
+	admin: boolean;
+	groups: string[];
+	repositories: {
+		repository: string;
+		type: RepositoryType;
+		/** The level on the whole repository, null if the user only has levels restricted to patterns. */
+		level: AccessLevel | null;
+		publicRead: boolean;
+		grants: Permission[];
+	}[];
+}
+
+/**
+ * How a grant restricted to a pattern is matched in a repository of the type, shown next to the pattern field.
+ */
+export const PATTERN_HINTS: Record<RepositoryType, { subject: string; example: string }> = {
+	maven: {subject: 'the path of a file, or a group id with an optional :artifactId', example: 'com.example, com.example:lib-*, com/example/**'},
+	generic: {subject: 'the path of a file', example: 'team-a/**, releases/*.zip'},
+	pypi: {subject: 'the normalized project name', example: 'acme-*'},
+	npm: {subject: 'the package name', example: '@scope/*, acme-*'},
+	nuget: {subject: 'the package id, without case', example: 'Acme.*'},
+	cargo: {subject: 'the crate name, - and _ are equal', example: 'acme-*'},
+	oci: {subject: 'the image name below the repository', example: 'team/*, team/**'},
+	debian: {subject: 'the package name', example: 'libacme*'},
+};
 
 export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'repository.created', 'repository.deleted'] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];

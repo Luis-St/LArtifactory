@@ -62,6 +62,10 @@ public final class Tables {
 	public static final SqlColumn<RepositoryKindEntity, String> KIND_REPOSITORY = REPOSITORY_KINDS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), RepositoryKindEntity::repository, col -> col.primaryKey().notNull());
 	public static final SqlColumn<RepositoryKindEntity, String> KIND_KIND = REPOSITORY_KINDS.column("kind", SqlTypes.STRING.configure(SqlParameter.length(16)), RepositoryKindEntity::kind, SqlColumnBuilder::notNull);
 	
+	/**
+	 * The permissions of users before groups and patterns, they are moved into {@link #GRANTS} by the migration 2.2.1.<br>
+	 * The table stays part of the baseline, the earlier migrations create an index on it.<br>
+	 */
 	public static final SqlTable<PermissionEntity> PERMISSIONS = SqlTable.create(PermissionEntity.class, "permissions");
 	public static final SqlColumn<PermissionEntity, String> PERMISSION_REPOSITORY = PERMISSIONS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), PermissionEntity::repository, col -> col.primaryKey().notNull());
 	public static final SqlColumn<PermissionEntity, String> PERMISSION_USERNAME = PERMISSIONS.column("username", SqlTypes.STRING.configure(SqlParameter.length(128)), PermissionEntity::username, col -> col.primaryKey().notNull());
@@ -173,6 +177,24 @@ public final class Tables {
 	public static final SqlColumn<DownloadStatsEntity, Long> DOWNLOAD_COUNT = DOWNLOAD_STATS.column("download_count", SqlTypes.LONG, DownloadStatsEntity::count, SqlColumnBuilder::notNull);
 	public static final SqlColumn<DownloadStatsEntity, Instant> DOWNLOAD_LAST_AT = DOWNLOAD_STATS.column("last_downloaded_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), DownloadStatsEntity::lastDownloadedAt, SqlColumnBuilder::notNull);
 	public static final SqlCompositePrimaryKey<DownloadStatsEntity> DOWNLOAD_PK = DOWNLOAD_STATS.compositePrimaryKey(DOWNLOAD_REPOSITORY, DOWNLOAD_PATH);
+	
+	public static final SqlTable<GroupEntity> GROUPS = SqlTable.create(GroupEntity.class, "user_groups");
+	public static final SqlColumn<GroupEntity, String> GROUP_NAME = GROUPS.column("name", SqlTypes.STRING.configure(SqlParameter.length(128)), GroupEntity::name, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GroupEntity, String> GROUP_DESCRIPTION = GROUPS.column("description", SqlTypes.TEXT, GroupEntity::description);
+	public static final SqlColumn<GroupEntity, Instant> GROUP_CREATED_AT = GROUPS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), GroupEntity::createdAt, SqlColumnBuilder::notNull);
+	
+	public static final SqlTable<GroupMemberEntity> GROUP_MEMBERS = SqlTable.create(GroupMemberEntity.class, "group_members");
+	public static final SqlColumn<GroupMemberEntity, String> MEMBER_GROUP = GROUP_MEMBERS.column("group_name", SqlTypes.STRING.configure(SqlParameter.length(128)), GroupMemberEntity::group, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GroupMemberEntity, String> MEMBER_USERNAME = GROUP_MEMBERS.column("username", SqlTypes.STRING.configure(SqlParameter.length(128)), GroupMemberEntity::username, col -> col.primaryKey().notNull());
+	public static final SqlCompositePrimaryKey<GroupMemberEntity> MEMBER_PK = GROUP_MEMBERS.compositePrimaryKey(MEMBER_GROUP, MEMBER_USERNAME);
+	
+	public static final SqlTable<GrantEntity> GRANTS = SqlTable.create(GrantEntity.class, "access_grants");
+	public static final SqlColumn<GrantEntity, String> GRANT_REPOSITORY = GRANTS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), GrantEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GrantEntity, String> GRANT_SUBJECT_TYPE = GRANTS.column("subject_type", SqlTypes.STRING.configure(SqlParameter.length(16)), GrantEntity::subjectType, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GrantEntity, String> GRANT_SUBJECT = GRANTS.column("subject", SqlTypes.STRING.configure(SqlParameter.length(128)), GrantEntity::subject, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GrantEntity, String> GRANT_PATTERN = GRANTS.column("pattern", SqlTypes.STRING.configure(SqlParameter.length(256)), GrantEntity::pattern, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GrantEntity, String> GRANT_LEVEL = GRANTS.column("level", SqlTypes.STRING.configure(SqlParameter.length(16)), GrantEntity::level, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<GrantEntity> GRANT_PK = GRANTS.compositePrimaryKey(GRANT_REPOSITORY, GRANT_SUBJECT_TYPE, GRANT_SUBJECT, GRANT_PATTERN);
 	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>

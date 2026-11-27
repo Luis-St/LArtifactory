@@ -23,7 +23,10 @@ import java.util.regex.Pattern;
  */
 public class UserAdminHandler {
 	
-	private static final Pattern USERNAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}");
+	/**
+	 * Names of users and groups, a colon or a slash never occurs so the audit target {@code group:{name}} can not be confused with a user.<br>
+	 */
+	static final Pattern NAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}");
 	
 	private final Services services;
 	
@@ -200,7 +203,9 @@ public class UserAdminHandler {
 	public void listUsers(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
 		Map<String, UserSecurityEntity> security = this.services.users().allSecurity();
-		ctx.json(this.services.users().list().stream().map(user -> UserResponse.of(user, security.get(user.username()))).toList());
+		Map<String, List<String>> groups = new HashMap<>();
+		this.services.groups().members().forEach((group, members) -> members.forEach(member -> groups.computeIfAbsent(member, _ -> new ArrayList<>()).add(group)));
+		ctx.json(this.services.users().list().stream().map(user -> UserResponse.of(user, security.get(user.username()), groups.getOrDefault(user.username(), List.of()))).toList());
 	}
 	
 	@OpenApi(
@@ -218,7 +223,7 @@ public class UserAdminHandler {
 	public void createUser(@NonNull Context ctx) throws Exception {
 		Principal admin = this.services.auth().requireAdmin(ctx);
 		CreateUserRequest request = ctx.bodyAsClass(CreateUserRequest.class);
-		if (request.username() == null || !USERNAME.matcher(request.username()).matches() || "__token__".equals(request.username())) {
+		if (request.username() == null || !NAME.matcher(request.username()).matches() || "__token__".equals(request.username())) {
 			throw HttpError.badRequest("Invalid username");
 		}
 		validatePassword(request.password());
@@ -228,7 +233,7 @@ public class UserAdminHandler {
 		}
 		UserEntity user = this.services.users().create(request.username(), request.password(), Boolean.TRUE.equals(request.admin()));
 		this.services.audit().record(admin.username(), AuditService.USER_CREATE, null, user.username(), Requests.clientIp(ctx, this.services.config()), user.admin() ? "admin" : null);
-		ctx.status(201).json(UserResponse.of(user, null));
+		ctx.status(201).json(UserResponse.of(user, null, List.of()));
 	}
 	
 	@OpenApi(
@@ -283,11 +288,11 @@ public class UserAdminHandler {
 			detail.append(detail.isEmpty() ? "" : ", ").append("tokens revoked");
 		}
 		this.services.audit().record(principal.username(), AuditService.USER_UPDATE, null, username, Requests.clientIp(ctx, this.services.config()), detail.isEmpty() ? null : detail.toString());
-		ctx.json(UserResponse.of(Objects.requireNonNull(this.services.users().get(username)), this.services.users().security(username)));
+		ctx.json(UserResponse.of(Objects.requireNonNull(this.services.users().get(username)), this.services.users().security(username), this.services.groups().groupsOf(username)));
 	}
 	
 	@OpenApi(
-		summary = "Delete a user with its tokens and permissions",
+		summary = "Delete a user with its tokens, permissions and group memberships",
 		operationId = "deleteUser",
 		path = "/api/users/{username}",
 		methods = HttpMethod.DELETE,
@@ -311,60 +316,133 @@ public class UserAdminHandler {
 	}
 	
 	@OpenApi(
+		summary = "Show the effective access of a user per repository and the grants of the user and its groups it comes from",
+		operationId = "getUserAccess",
+		path = "/api/users/{username}/access",
+		methods = HttpMethod.GET,
+		tags = "Users",
+		pathParams = @OpenApiParam(name = "username", required = true),
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = UserAccessResponse.class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void userAccess(@NonNull Context ctx) throws Exception {
+		this.services.auth().requireAdmin(ctx);
+		String username = ctx.pathParam("username");
+		UserEntity user = this.services.users().get(username);
+		if (user == null) {
+			throw HttpError.notFound("No such user: " + username);
+		}
+		List<String> groups = this.services.groups().groupsOf(username);
+		List<UserAccessResponse.RepositoryLevel> repositories = new ArrayList<>();
+		if (!user.admin()) {
+			List<GrantEntity> grants = this.services.permissions().grantsOf(username);
+			// The access of a password login, a token of the user is capped at the level of the token
+			AccessResolver resolver = this.services.auth().resolver(new Principal(username, false, null));
+			for (RepositoryEntity repository : this.services.repositories().list()) {
+				List<PermissionResponse> applying = grants.stream()
+					.filter(grant -> grant.repository().equals(repository.name()) || "*".equals(grant.repository()))
+					.sorted(Comparator.comparing(GrantEntity::pattern).thenComparing(GrantEntity::subjectType, Comparator.reverseOrder()).thenComparing(GrantEntity::subject))
+					.map(PermissionResponse::of).toList();
+				if (applying.isEmpty() && !repository.publicRead()) {
+					continue;
+				}
+				AccessLevel level = resolver.access(repository).level();
+				repositories.add(new UserAccessResponse.RepositoryLevel(repository.name(), repository.type(), level == null ? null : level.name(), repository.publicRead(), applying));
+			}
+		}
+		ctx.json(new UserAccessResponse(username, user.admin(), groups, repositories));
+	}
+	
+	@OpenApi(
 		summary = "List permissions",
+		description = "username lists the grants of the user, group those of the group, without both the grants of all users and groups are listed",
 		operationId = "listPermissions",
 		path = "/api/permissions",
 		methods = HttpMethod.GET,
 		tags = "Permissions",
 		queryParams = {
 			@OpenApiParam(name = "repository"),
-			@OpenApiParam(name = "username")
+			@OpenApiParam(name = "username"),
+			@OpenApiParam(name = "group")
 		},
 		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = PermissionResponse[].class))
 	)
 	public void listPermissions(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		ctx.json(this.services.users().listPermissions(ctx.queryParam("repository"), ctx.queryParam("username")).stream()
-			.map(permission -> new PermissionResponse(permission.repository(), permission.username(), permission.level()))
-			.toList());
+		String username = ctx.queryParam("username");
+		String group = ctx.queryParam("group");
+		if (username != null && group != null) {
+			throw HttpError.badRequest("Only one of username and group can be given");
+		}
+		String subjectType = username != null ? GrantEntity.USER : group != null ? GrantEntity.GROUP : null;
+		ctx.json(this.services.permissions().list(ctx.queryParam("repository"), subjectType, username != null ? username : group).stream().map(PermissionResponse::of).toList());
 	}
 	
 	@OpenApi(
-		summary = "Grant a user an access level (READ, WRITE, DELETE) on a repository, use '*' for all repositories",
+		summary = "Grant a user or a group an access level (READ, WRITE, DELETE) on a repository, use '*' for all repositories",
+		description = "pattern restricts the grant to the matching packages (npm, PyPI, NuGet, Cargo, OCI, Debian) or paths (Maven, generic), granting again replaces the level of the grant with the same pattern",
 		operationId = "setPermission",
 		path = "/api/permissions",
 		methods = HttpMethod.PUT,
 		tags = "Permissions",
 		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = PermissionRequest.class)),
-		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = PermissionResponse.class))
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = PermissionResponse.class)),
+			@OpenApiResponse(status = "400", content = @OpenApiContent(from = ErrorResponse.class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
+		}
 	)
 	public void setPermission(@NonNull Context ctx) throws Exception {
 		Principal admin = this.services.auth().requireAdmin(ctx);
 		PermissionRequest request = ctx.bodyAsClass(PermissionRequest.class);
 		AccessLevel level = AccessLevel.parse(request.level());
-		if (request.repository() == null || request.username() == null || level == null) {
-			throw HttpError.badRequest("repository, username and level (READ, WRITE, DELETE) are required");
+		if (request.repository() == null || level == null || (request.username() == null) == (request.group() == null)) {
+			throw HttpError.badRequest("repository, level (READ, WRITE, DELETE) and either username or group are required");
+		}
+		String pattern;
+		try {
+			pattern = AccessPattern.validate(request.pattern());
+		} catch (IllegalArgumentException e) {
+			throw HttpError.badRequest(e.getMessage());
 		}
 		if (!"*".equals(request.repository()) && this.services.repositories().get(request.repository()) == null) {
 			throw HttpError.notFound("No such repository: " + request.repository());
 		}
-		if (this.services.users().get(request.username()) == null) {
-			throw HttpError.notFound("No such user: " + request.username());
+		String subjectType = request.username() != null ? GrantEntity.USER : GrantEntity.GROUP;
+		String subject = Objects.requireNonNullElse(request.username(), request.group());
+		if (GrantEntity.USER.equals(subjectType) && this.services.users().get(subject) == null) {
+			throw HttpError.notFound("No such user: " + subject);
 		}
-		this.services.users().setPermission(request.repository(), request.username(), level);
-		this.services.audit().record(admin.username(), AuditService.PERMISSION_SET, request.repository(), request.username(), Requests.clientIp(ctx, this.services.config()), level.name());
-		ctx.json(new PermissionResponse(request.repository(), request.username(), level.name()));
+		if (GrantEntity.GROUP.equals(subjectType) && this.services.groups().get(subject) == null) {
+			throw HttpError.notFound("No such group: " + subject);
+		}
+		this.services.permissions().set(request.repository(), subjectType, subject, pattern, level);
+		this.services.audit().record(admin.username(), AuditService.PERMISSION_SET, request.repository(), auditTarget(subjectType, subject), Requests.clientIp(ctx, this.services.config()),
+			pattern.isEmpty() ? level.name() : "level=" + level.name() + ", pattern=" + pattern);
+		ctx.json(PermissionResponse.of(new GrantEntity(request.repository(), subjectType, subject, pattern, level.name())));
+	}
+	
+	/**
+	 * The audit target of a grant, the user name for a user and {@code group:{name}} for a group.<br>
+	 */
+	@NonNull
+	static String auditTarget(@NonNull String subjectType, @NonNull String subject) {
+		return GrantEntity.GROUP.equals(subjectType) ? "group:" + subject : subject;
 	}
 	
 	@OpenApi(
-		summary = "Revoke the permission of a user on a repository",
+		summary = "Revoke a permission of a user or a group on a repository",
 		operationId = "deletePermission",
 		path = "/api/permissions",
 		methods = HttpMethod.DELETE,
 		tags = "Permissions",
 		queryParams = {
 			@OpenApiParam(name = "repository", required = true),
-			@OpenApiParam(name = "username", required = true)
+			@OpenApiParam(name = "username", description = "The user of the grant, either username or group is required"),
+			@OpenApiParam(name = "group", description = "The group of the grant"),
+			@OpenApiParam(name = "pattern", description = "The pattern of the grant, missing for the grant on the whole repository")
 		},
 		responses = @OpenApiResponse(status = "204")
 	)
@@ -372,13 +450,18 @@ public class UserAdminHandler {
 		Principal admin = this.services.auth().requireAdmin(ctx);
 		String repository = ctx.queryParam("repository");
 		String username = ctx.queryParam("username");
-		if (repository == null || username == null) {
-			throw HttpError.badRequest("repository and username are required");
+		String group = ctx.queryParam("group");
+		if (repository == null || (username == null) == (group == null)) {
+			throw HttpError.badRequest("repository and either username or group are required");
 		}
-		if (this.services.users().removePermission(repository, username) == 0) {
+		String pattern = Objects.requireNonNullElse(ctx.queryParam("pattern"), "").strip();
+		String subjectType = username != null ? GrantEntity.USER : GrantEntity.GROUP;
+		String subject = Objects.requireNonNullElse(username, group);
+		if (this.services.permissions().remove(repository, subjectType, subject, pattern) == 0) {
 			throw HttpError.notFound("No such permission");
 		}
-		this.services.audit().record(admin.username(), AuditService.PERMISSION_DELETE, repository, username, Requests.clientIp(ctx, this.services.config()), null);
+		this.services.audit().record(admin.username(), AuditService.PERMISSION_DELETE, repository, auditTarget(subjectType, subject), Requests.clientIp(ctx, this.services.config()),
+			pattern.isEmpty() ? null : "pattern=" + pattern);
 		ctx.status(204);
 	}
 	

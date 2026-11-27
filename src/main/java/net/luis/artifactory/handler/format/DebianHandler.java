@@ -4,6 +4,7 @@ import io.javalin.http.Context;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.FileEntity;
@@ -173,7 +174,7 @@ public class DebianHandler extends FormatHandler {
 		if (!"GET".equals(method) && !"HEAD".equals(method)) {
 			throw HttpError.methodNotAllowed();
 		}
-		this.authorize(ctx, repository, AccessLevel.READ);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 		
 		if (segments.equals(List.of("public.key"))) {
 			byte[] key = this.signingKey().armoredPublicKey().getBytes(StandardCharsets.US_ASCII);
@@ -183,8 +184,14 @@ public class DebianHandler extends FormatHandler {
 			if (file == null) {
 				throw HttpError.notFound();
 			}
+			access.requireFound(AccessLevel.READ, file.packageName(), HttpError::notFound);
 			this.services.artifacts().serve(ctx, file, CONTENT_TYPE);
 		} else if (segments.size() >= 3 && "dists".equals(segments.getFirst())) {
+			// The signed indexes list every package of a distribution, they are shared by all callers and served by hash,
+			// so a caller restricted to some packages can not read them, it downloads its packages from the pool directly
+			if (!access.allows(AccessLevel.READ)) {
+				throw HttpError.forbidden("The indexes of repository " + repository.name() + " require read access to the whole repository");
+			}
 			this.index(ctx, repository, segments.get(1), segments.subList(2, segments.size()));
 		} else {
 			throw HttpError.notFound();
@@ -441,7 +448,8 @@ public class DebianHandler extends FormatHandler {
 	}
 	
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<String> segments) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
+		Principal principal = access.principal();
 		String distribution = requireName("distribution", segments.get(1));
 		String component = requireName("component", segments.get(2));
 		
@@ -455,6 +463,10 @@ public class DebianHandler extends FormatHandler {
 				control = DebianPackage.readControl(input);
 			}
 			String packageName = required(control, "Package", PACKAGE);
+			// The package is only known from its control file, a package the caller may not publish is rejected after the upload
+			if (!access.allows(AccessLevel.WRITE, packageName)) {
+				throw access.forbidden(AccessLevel.WRITE, packageName);
+			}
 			String version = required(control, "Version", VERSION);
 			String architecture = required(control, "Architecture", ARCHITECTURE);
 			String path = poolPath(distribution, component, packageName, version, architecture);
@@ -551,7 +563,7 @@ public class DebianHandler extends FormatHandler {
 	}
 	
 	private void delete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.DELETE);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.DELETE);
 		boolean deleted;
 		synchronized (this.repositoryLocks.computeIfAbsent(repository.name(), _ -> new Object())) {
 			deleted = this.services.artifacts().transaction(work -> {
@@ -559,6 +571,7 @@ public class DebianHandler extends FormatHandler {
 				if (file == null) {
 					return false;
 				}
+				access.requireFound(AccessLevel.DELETE, file.packageName(), HttpError::notFound);
 				this.services.artifacts().delete(work, repository.name(), path);
 				this.deleteVersionWithoutFiles(work, repository, file);
 				return true;

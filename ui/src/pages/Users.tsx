@@ -1,7 +1,8 @@
 import {type FormEvent, useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
-import {Avatar, Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, SearchField, Spinner, Toggle} from '../components/ui';
+import {Avatar, Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, SearchField, Spinner, Toggle, TypeBadge} from '../components/ui';
+import {grantLabel} from '../components/grants';
 import {formatDate} from '../format';
 import {useAsync} from '../hooks';
 import {href, navigate} from '../router';
@@ -18,6 +19,8 @@ export function Users() {
 	const [editing, setEditing] = useState<User | null>(null);
 	const [deleting, setDeleting] = useState<User | null>(null);
 	const [resettingMfa, setResettingMfa] = useState<User | null>(null);
+	const [groupsOf, setGroupsOf] = useState<User | null>(null);
+	const [accessOf, setAccessOf] = useState<User | null>(null);
 	const [expanded, setExpanded] = useState<Set<string>>(new Set());
 	const toggleExpanded = (username: string) => setExpanded(current => {
 		const next = new Set(current);
@@ -39,9 +42,10 @@ export function Users() {
 	
 	const query = search.trim().toLowerCase();
 	const rows = [...(users.data ?? [])].filter(user => !query || user.username.toLowerCase().includes(query)).sort((a, b) => a.username.localeCompare(b.username));
-	const {sorted, sort, toggle} = useSort<User, 'user' | 'role' | 'permissions' | 'created'>(rows, {
+	const {sorted, sort, toggle} = useSort<User, 'user' | 'role' | 'groups' | 'permissions' | 'created'>(rows, {
 		user: user => user.username,
 		role: user => (user.admin ? 0 : 1),
+		groups: user => user.groups.length,
 		permissions: user => (user.admin ? Infinity : (permissions.data ?? []).filter(permission => permission.username === user.username).length),
 		created: user => user.createdAt,
 	});
@@ -64,6 +68,7 @@ export function Users() {
 						<tr>
 							<SortHeader id="user" sort={sort} onSort={toggle}>User</SortHeader>
 							<SortHeader id="role" sort={sort} onSort={toggle}>Role</SortHeader>
+							<SortHeader id="groups" sort={sort} onSort={toggle}>Groups</SortHeader>
 							<SortHeader id="permissions" sort={sort} onSort={toggle}>Permissions</SortHeader>
 							<SortHeader id="created" sort={sort} onSort={toggle}>Created</SortHeader>
 							<th/>
@@ -87,13 +92,18 @@ export function Users() {
 									</td>
 									<td className="shrink">{user.admin ? <Badge tone="accent">Administrator</Badge> : <Badge>User</Badge>}</td>
 									<td>
-										{user.admin ? <span className="muted">Full access</span> : granted.length === 0 ? <span className="faint">No access</span> : (
+										{user.groups.length === 0 ? <span className="faint">None</span> : (
+											<span className="permission-badges">
+												{user.groups.map(group => <a key={group} href={`${href('permissions')}?group=${encodeURIComponent(group)}`} title="Permissions of the group"><Badge>{group}</Badge></a>)}
+											</span>
+										)}
+									</td>
+									<td>
+										{user.admin ? <span className="muted">Full access</span> : granted.length === 0 ? <span className="faint">{user.groups.length === 0 ? 'No access' : 'Only from groups'}</span> : (
 											<span className="permission-badges">
 												{(expanded.has(user.username) ? granted : granted.slice(0, 3)).map(permission => (
-													<a key={permission.repository} href={`${href('permissions')}?username=${encodeURIComponent(user.username)}`} title="Manage permissions">
-														<Badge tone={levelTone(permission.level)}>
-															{permission.repository === '*' ? 'All repositories' : permission.repository} · {permission.level}
-														</Badge>
+													<a key={`${permission.repository}/${permission.pattern ?? ''}`} href={`${href('permissions')}?username=${encodeURIComponent(user.username)}`} title="Manage permissions">
+														<Badge tone={levelTone(permission.level)}>{grantLabel(permission)}</Badge>
 													</a>
 												))}
 												{granted.length > 3 && (
@@ -109,6 +119,8 @@ export function Users() {
 										<Menu label={`Actions for ${user.username}`} items={[
 											{label: self ? 'Change password' : 'Set password', icon: 'tokens', onSelect: () => setEditing(user)},
 											{label: 'Manage permissions', icon: 'permissions', onSelect: () => navigate(`${href('permissions')}?username=${encodeURIComponent(user.username)}`), hidden: user.admin},
+											{label: 'Manage groups', icon: 'groups', onSelect: () => setGroupsOf(user)},
+											{label: 'Show effective access', icon: 'eye', onSelect: () => setAccessOf(user), hidden: user.admin},
 											{label: user.admin ? 'Revoke administrator' : 'Make administrator', icon: 'users', onSelect: () => toggleAdmin(user), hidden: self},
 											{label: 'Reset two-factor', icon: 'permissions', onSelect: () => setResettingMfa(user), hidden: self || !user.mfaEnabled},
 											{label: 'Delete user', icon: 'trash', onSelect: () => setDeleting(user), danger: true, hidden: self},
@@ -127,6 +139,11 @@ export function Users() {
 				users.reload();
 			}}/>}
 			{editing && <PasswordDialog username={editing.username} onClose={() => setEditing(null)}/>}
+			{groupsOf && <UserGroupsDialog user={groupsOf} onClose={() => {
+				setGroupsOf(null);
+				users.reload();
+			}}/>}
+			{accessOf && <AccessDialog username={accessOf.username} onClose={() => setAccessOf(null)}/>}
 			{resettingMfa && (
 				<ConfirmDialog
 					title="Reset two-factor authentication"
@@ -143,7 +160,7 @@ export function Users() {
 			{deleting && (
 				<ConfirmDialog
 					title="Delete user"
-					message={<>Delete <strong>{deleting.username}</strong> with all tokens and permissions?</>}
+					message={<>Delete <strong>{deleting.username}</strong> with all tokens, permissions and group memberships?</>}
 					onConfirm={async () => {
 						await api.deleteUser(deleting.username);
 						notify(`User ${deleting.username} deleted`);
@@ -154,6 +171,104 @@ export function Users() {
 				/>
 			)}
 		</>
+	);
+}
+
+/**
+ * Adds the user to groups and removes it from them, each change is saved right away.
+ */
+function UserGroupsDialog({user, onClose}: { user: User; onClose: () => void }) {
+	const {notify} = useSession();
+	const groups = useAsync(() => api.groups(), []);
+	const [memberOf, setMemberOf] = useState(user.groups);
+	const [busy, setBusy] = useState(false);
+	
+	const toggleGroup = async (group: string) => {
+		const member = memberOf.includes(group);
+		setBusy(true);
+		try {
+			await (member ? api.removeGroupMember(group, user.username) : api.addGroupMember(group, user.username));
+			setMemberOf(current => (member ? current.filter(entry => entry !== group) : [...current, group]));
+			notify(member ? `${user.username} removed from ${group}` : `${user.username} added to ${group}`);
+		} catch (e) {
+			notify(errorText(e), 'error');
+		} finally {
+			setBusy(false);
+		}
+	};
+	
+	return (
+		<Modal title={`Groups of ${user.username}`} onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+			{groups.loading && !groups.data && <Spinner rows={2}/>}
+			{groups.error && <ErrorBox error={groups.error} onRetry={groups.reload}/>}
+			{groups.data && (groups.data.length === 0 ? <Empty title="No groups"><a className="link" href={href('groups')}>Create a group</a> to grant several users the same access.</Empty> : (
+				<div className="form">
+					<div className="checkbox-list">
+						{groups.data.map(group => (
+							<label key={group.name}>
+								<input type="checkbox" checked={memberOf.includes(group.name)} disabled={busy} onChange={() => toggleGroup(group.name)}/>
+								<span>{group.name}</span>
+							</label>
+						))}
+					</div>
+					{user.admin && <p className="muted small">{user.username} is an administrator and has full access, groups add nothing to it.</p>}
+				</div>
+			))}
+		</Modal>
+	);
+}
+
+/**
+ * Shows the effective level of a user per repository and the grants of the user and its groups it comes from.
+ */
+function AccessDialog({username, onClose}: { username: string; onClose: () => void }) {
+	const access = useAsync(() => api.userAccess(username), [username]);
+	return (
+		<Modal title={`Effective access of ${username}`} onClose={onClose} wide footer={<Button variant="primary" onClick={onClose}>Close</Button>}>
+			{access.loading && !access.data && <Spinner/>}
+			{access.error && <ErrorBox error={access.error} onRetry={access.reload}/>}
+			{access.data && (
+				<div className="stack">
+					<p className="muted small">
+						{access.data.groups.length === 0 ? `${username} is in no group.` : <>Member of {access.data.groups.map(group => <Badge key={group}>{group}</Badge>)}.</>}
+						{' '}The level of a repository is the highest of all grants, a grant with a pattern only applies to the matching packages or paths. A token of the user is capped at its own level.
+					</p>
+					{access.data.repositories.length === 0 ? <Empty title="No access">{username} can not access any repository.</Empty> : (
+						<div className="table-wrap">
+							<table className="table table-compact">
+								<thead>
+								<tr>
+									<th>Repository</th>
+									<th>Whole repository</th>
+									<th>From</th>
+								</tr>
+								</thead>
+								<tbody>
+								{access.data.repositories.map(repository => (
+									<tr key={repository.repository}>
+										<td><span className="cell-inline"><TypeBadge type={repository.type}/><a className="link" href={href('repositories', repository.repository)}>{repository.repository}</a></span></td>
+										<td>{repository.level ? <Badge tone={levelTone(repository.level)}>{repository.level}</Badge> : <span className="faint">Only patterns</span>}</td>
+										<td>
+											<div className="access-sources">
+												{repository.publicRead && <span className="muted small">Public repository · READ</span>}
+												{repository.grants.map(grant => (
+													<span key={`${grant.group ?? ''}/${grant.repository}/${grant.pattern ?? ''}`} className="cell-inline small">
+														<Badge tone={levelTone(grant.level)}>{grant.level}</Badge>
+														{grant.pattern ? <code>{grant.pattern}</code> : <span>whole repository</span>}
+														<span className="muted">{grant.group ? `from group ${grant.group}` : 'own grant'}{grant.repository === '*' ? ' on all repositories' : ''}</span>
+													</span>
+												))}
+											</div>
+										</td>
+									</tr>
+								))}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+			)}
+		</Modal>
 	);
 }
 

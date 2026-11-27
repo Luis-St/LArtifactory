@@ -50,6 +50,7 @@ public class AuthService {
 	 */
 	public static final String TICKET_PARAMETER = "ticket";
 	private final UserService userService;
+	private final PermissionService permissions;
 	private final TokenUsageService tokenUsage;
 	private final ServerConfig config;
 	private final LoginThrottle throttle;
@@ -58,8 +59,9 @@ public class AuthService {
 	private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
 	private final String dummyHash;
 	
-	public AuthService(@NonNull UserService userService, @NonNull TokenUsageService tokenUsage, @NonNull ServerConfig config, @NonNull AuditService audit) {
+	public AuthService(@NonNull UserService userService, @NonNull PermissionService permissions, @NonNull TokenUsageService tokenUsage, @NonNull ServerConfig config, @NonNull AuditService audit) {
 		this.userService = Objects.requireNonNull(userService, "User service must not be null");
+		this.permissions = Objects.requireNonNull(permissions, "Permission service must not be null");
 		this.tokenUsage = Objects.requireNonNull(tokenUsage, "Token usage service must not be null");
 		this.config = Objects.requireNonNull(config, "Config must not be null");
 		this.audit = Objects.requireNonNull(audit, "Audit service must not be null");
@@ -283,7 +285,9 @@ public class AuthService {
 	}
 	
 	/**
-	 * Checks that the request has the given access level on the repository.<br>
+	 * Checks that the request has the given access level on the whole repository.<br>
+	 * A grant restricted to a pattern is not enough, requests about a package or a path use {@link #authorize(Context, RepositoryEntity, AccessLevel, String, String)}
+	 * and lists of the content use {@link #authorizeAny}, so a request that does not name what it accesses is denied to a restricted caller.<br>
 	 *
 	 * @return The principal of the request, null if anonymous read access was granted
 	 * @throws HttpError 401 if the request is anonymous and access is denied, 403 if the user lacks the permission
@@ -297,12 +301,44 @@ public class AuthService {
 		if (principal == null) {
 			throw HttpError.unauthorized(challenge);
 		}
-		
-		AccessLevel level = this.effectiveLevel(principal, repository.name());
-		if (level == null || !level.includes(required)) {
+		if (!this.access(principal, repository).allows(required)) {
 			throw HttpError.forbidden("Token not permitted to " + describe(required) + " repository " + repository.name());
 		}
 		return principal;
+	}
+	
+	/**
+	 * Checks that the request has the given access level on a subject of the repository, a package name or for path based types a path.<br>
+	 *
+	 * @return The principal of the request, null if anonymous read access was granted
+	 * @throws HttpError 401 if the request is anonymous and access is denied, 403 if the user lacks the permission
+	 */
+	@Nullable
+	public Principal authorize(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull AccessLevel required, @NonNull String subject, @NonNull String challenge) throws SqlException {
+		RepositoryAccess access = this.authorizeAny(ctx, repository, required, challenge);
+		if (!access.allows(required, subject)) {
+			throw access.forbidden(required, subject);
+		}
+		return access.principal();
+	}
+	
+	/**
+	 * Checks that the request has the given access level on at least a part of the repository.<br>
+	 * The caller filters the content by the returned access, e.g. a search or an index that lists packages.<br>
+	 *
+	 * @throws HttpError 401 if the request is anonymous and access is denied, 403 if the user lacks the permission everywhere
+	 */
+	@NonNull
+	public RepositoryAccess authorizeAny(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull AccessLevel required, @NonNull String challenge) throws SqlException {
+		Principal principal = this.authenticate(ctx);
+		RepositoryAccess access = this.access(principal, repository);
+		if (access.allowsAny(required)) {
+			return access;
+		}
+		if (principal == null) {
+			throw HttpError.unauthorized(challenge);
+		}
+		throw HttpError.forbidden("Token not permitted to " + describe(required) + " repository " + repository.name());
 	}
 	
 	/**
@@ -345,23 +381,23 @@ public class AuthService {
 		throw HttpError.unauthorized("Basic realm=\"artifactory\"");
 	}
 	
-	public boolean canRead(@Nullable Principal principal, @NonNull RepositoryEntity repository) throws SqlException {
-		if (repository.publicRead()) {
-			return true;
-		}
-		if (principal == null) {
-			return false;
-		}
-		return this.effectiveLevel(principal, repository.name()) != null;
+	/**
+	 * Returns what the caller may do in the repository.<br>
+	 */
+	@NonNull
+	public RepositoryAccess access(@Nullable Principal principal, @NonNull RepositoryEntity repository) throws SqlException {
+		return this.resolver(principal).access(repository);
 	}
 	
-	@Nullable
-	public AccessLevel effectiveLevel(@NonNull Principal principal, @NonNull String repository) throws SqlException {
-		AccessLevel level = principal.admin() ? AccessLevel.DELETE : this.userService.permissionLevel(repository, principal.username());
-		if (level != null && principal.tokenLevel() != null) {
-			level = AccessLevel.min(level, principal.tokenLevel());
+	/**
+	 * Loads the grants of the caller once, to compute its access to several repositories.<br>
+	 */
+	@NonNull
+	public AccessResolver resolver(@Nullable Principal principal) throws SqlException {
+		if (principal == null || principal.admin()) {
+			return new AccessResolver(principal, List.of());
 		}
-		return level;
+		return new AccessResolver(principal, this.permissions.grantsOf(principal.username()));
 	}
 	
 	@Nullable

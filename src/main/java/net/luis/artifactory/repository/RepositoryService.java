@@ -177,7 +177,7 @@ public class RepositoryService {
 			work.sql().from(FILES).delete().where(Sql.equalTo(FILE_REPOSITORY, name)).execute();
 			work.sql().from(PACKAGE_VERSIONS).delete().where(Sql.equalTo(VERSION_REPOSITORY, name)).execute();
 			work.sql().from(DIST_TAGS).delete().where(Sql.equalTo(TAG_REPOSITORY, name)).execute();
-			work.sql().from(PERMISSIONS).delete().where(Sql.equalTo(PERMISSION_REPOSITORY, name)).execute();
+			work.sql().from(GRANTS).delete().where(Sql.equalTo(GRANT_REPOSITORY, name)).execute();
 			work.sql().from(REMOTE_REPOSITORIES).delete().where(Sql.equalTo(REMOTE_REPOSITORY, name)).execute();
 			// Remove the repository both as a virtual repository and as a member of other virtual repositories
 			work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();

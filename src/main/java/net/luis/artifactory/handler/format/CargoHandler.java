@@ -4,6 +4,7 @@ import io.javalin.http.Context;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
@@ -169,14 +170,15 @@ public class CargoHandler extends FormatHandler {
 			if (!read) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ);
+			// The configuration only contains urls, every caller that can read a part of the registry needs it
+			this.authorizeAny(ctx, repository, AccessLevel.READ);
 			this.config(ctx, repository);
 		} else if (!segments.isEmpty() && "index".equals(segments.getFirst()) && segments.size() >= 3) {
 			if (!read) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ);
 			String crate = segments.getLast().toLowerCase(Locale.ROOT);
+			this.authorize(ctx, repository, AccessLevel.READ, crate);
 			if (!String.join("/", segments.subList(1, segments.size())).toLowerCase(Locale.ROOT).equals(indexPath(crate))) {
 				throw HttpError.notFound();
 			}
@@ -244,7 +246,7 @@ public class CargoHandler extends FormatHandler {
 	}
 	
 	private void download(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		this.authorize(ctx, repository, AccessLevel.READ, crate);
 		FileEntity file = this.services.artifacts().get(repository.name(), cratePath(crate, version));
 		if (file == null) {
 			throw cargoError(404, "No such package or version");
@@ -252,8 +254,11 @@ public class CargoHandler extends FormatHandler {
 		this.services.artifacts().serve(ctx, file, "application/octet-stream");
 	}
 	
+	/**
+	 * Searches the crates the caller may read, the others are neither found nor counted.<br>
+	 */
 	private void search(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 		String query = Objects.requireNonNullElse(ctx.queryParam("q"), "").toLowerCase(Locale.ROOT).strip();
 		int perPage = 10;
 		try {
@@ -264,7 +269,7 @@ public class CargoHandler extends FormatHandler {
 		ArrayNode crates = root.putArray("crates");
 		int total = 0;
 		for (String crate : this.services.packages().packageNames(repository.name())) {
-			if (!query.isEmpty() && !crate.contains(query.replace('_', '-')) && !crate.contains(query)) {
+			if ((!query.isEmpty() && !crate.contains(query.replace('_', '-')) && !crate.contains(query)) || !access.allows(AccessLevel.READ, crate)) {
 				continue;
 			}
 			List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), crate);
@@ -290,14 +295,15 @@ public class CargoHandler extends FormatHandler {
 	}
 	
 	private void publish(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
 		this.services.bodies().withPackageBody(ctx, body -> {
-			this.publish(ctx, repository, principal, body);
+			this.publish(ctx, repository, access, body);
 			return null;
 		});
 	}
 	
-	private void publish(@NonNull Context ctx, @NonNull RepositoryEntity repository, @Nullable Principal principal, byte @NonNull [] body) throws Exception {
+	private void publish(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, byte @NonNull [] body) throws Exception {
+		Principal principal = access.principal();
 		ByteBuffer buffer = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN);
 		
 		JsonNode payload;
@@ -331,6 +337,9 @@ public class CargoHandler extends FormatHandler {
 			throw cargoError(400, "Invalid crate version: " + version);
 		}
 		String key = name.toLowerCase(Locale.ROOT);
+		if (!access.allows(AccessLevel.WRITE, key)) {
+			throw cargoError(403, "not permitted to publish crate `" + name + "` to repository " + repository.name());
+		}
 		// Cargo treats '-' and '_' in crate names as equal, so foo-bar and foo_bar must not become two crates
 		for (String other : this.services.packages().packageNames(repository.name())) {
 			if (!other.equals(key) && canonicalName(other).equals(canonicalName(key))) {
@@ -373,7 +382,7 @@ public class CargoHandler extends FormatHandler {
 	}
 	
 	private void yank(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version, boolean yanked) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.WRITE);
+		this.authorize(ctx, repository, AccessLevel.WRITE, crate);
 		if (!this.services.packages().setYanked(repository.name(), crate, version, yanked)) {
 			throw cargoError(404, "No such package or version");
 		}
@@ -383,7 +392,7 @@ public class CargoHandler extends FormatHandler {
 	}
 	
 	private void owners(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String method) throws Exception {
-		this.authorize(ctx, repository, "GET".equals(method) ? AccessLevel.READ : AccessLevel.WRITE);
+		this.authorize(ctx, repository, "GET".equals(method) ? AccessLevel.READ : AccessLevel.WRITE, crate);
 		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), crate);
 		if (versions.isEmpty()) {
 			throw cargoError(404, "No such package");

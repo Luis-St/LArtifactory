@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type FileEntry, type Health, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type Summary, type Token, type Tree, type User, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type FileEntry, type Group, type Health, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type Summary, type Token, type Tree, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -211,10 +211,25 @@ export const api = {
 	updateUser: (username: string, body: { password?: string; currentPassword?: string; admin?: boolean; revokeTokens?: boolean }) => request<User>('PATCH', `/api/users/${enc(username)}`, body),
 	deleteUser: (username: string) => request<void>('DELETE', `/api/users/${enc(username)}`),
 	resetUserMfa: (username: string) => request<void>('DELETE', `/api/users/${enc(username)}/mfa`),
+	userAccess: (username: string) => request<UserAccess>('GET', `/api/users/${enc(username)}/access`),
 	
-	permissions: (filter: { repository?: string; username?: string } = {}) => request<Permission[]>('GET', `/api/permissions${query(filter)}`),
-	setPermission: (body: { repository: string; username: string; level: AccessLevel }) => request<Permission>('PUT', '/api/permissions', body),
-	deletePermission: (repository: string, username: string) => request<void>('DELETE', `/api/permissions${query({repository, username})}`),
+	groups: () => request<Group[]>('GET', '/api/groups'),
+	createGroup: (body: { name: string; description?: string; members?: string[] }) => request<Group>('POST', '/api/groups', body),
+	// An empty description removes it, a new name moves the members and permissions of the group
+	updateGroup: (name: string, body: { name?: string; description?: string }) => request<Group>('PATCH', `/api/groups/${enc(name)}`, body),
+	deleteGroup: (name: string) => request<void>('DELETE', `/api/groups/${enc(name)}`),
+	addGroupMember: (name: string, username: string) => request<Group>('PUT', `/api/groups/${enc(name)}/members/${enc(username)}`),
+	removeGroupMember: (name: string, username: string) => request<Group>('DELETE', `/api/groups/${enc(name)}/members/${enc(username)}`),
+	
+	permissions: (filter: { repository?: string; username?: string; group?: string } = {}) => request<Permission[]>('GET', `/api/permissions${query(filter)}`),
+	// Exactly one of username and group, a pattern restricts the grant to the matching packages or paths
+	setPermission: (body: { repository: string; username?: string; group?: string; pattern?: string; level: AccessLevel }) => request<Permission>('PUT', '/api/permissions', body),
+	deletePermission: (permission: Pick<Permission, 'repository' | 'username' | 'group' | 'pattern'>) => request<void>('DELETE', `/api/permissions${query({
+		repository: permission.repository,
+		username: permission.username ?? undefined,
+		group: permission.group ?? undefined,
+		pattern: permission.pattern ?? undefined,
+	})}`),
 	
 	tokens: (username?: string) => request<Token[]>('GET', `/api/tokens${query({username})}`),
 	createToken: (body: { name: string; username?: string; level: AccessLevel; expiresInDays?: number; allowedIps?: string; rateLimitPerMinute?: number }) => request<Token>('POST', '/api/tokens', body),

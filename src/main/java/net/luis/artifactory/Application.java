@@ -106,10 +106,13 @@ public class Application {
 		if (backfilled > 0) {
 			LOGGER.info("Stored the class of {} existing repositories", backfilled);
 		}
-		AuthService authService = new AuthService(userService, tokenUsageService, serverConfig, auditService);
+		PermissionService permissionService = new PermissionService(database);
+		AuthService authService = new AuthService(userService, permissionService, tokenUsageService, serverConfig, auditService);
 		Services services = new Services(
 			serverConfig,
 			userService,
+			new GroupService(database),
+			permissionService,
 			authService,
 			new AccountSecurityService(userService, authService, pepper, mail, serverConfig, auditService, tokenUsageService),
 			tokenUsageService,
@@ -165,6 +168,7 @@ public class Application {
 		AtomicBoolean proxyWarned = new AtomicBoolean();
 		var repositoryAdminHandler = new RepositoryAdminHandler(services);
 		var userAdminHandler = new UserAdminHandler(services);
+		var groupAdminHandler = new GroupAdminHandler(services);
 		var accountHandler = new AccountHandler(services);
 		var auditAdminHandler = new AuditAdminHandler(services);
 		var webhookAdminHandler = new WebhookAdminHandler(services);
@@ -353,6 +357,14 @@ public class Application {
 			config.routes.patch("/api/users/{username}", userAdminHandler::updateUser);
 			config.routes.delete("/api/users/{username}", userAdminHandler::deleteUser);
 			config.routes.delete("/api/users/{username}/mfa", userAdminHandler::resetMfa);
+			config.routes.get("/api/users/{username}/access", userAdminHandler::userAccess);
+			config.routes.get("/api/groups", groupAdminHandler::list);
+			config.routes.post("/api/groups", groupAdminHandler::create);
+			config.routes.get("/api/groups/{name}", groupAdminHandler::get);
+			config.routes.patch("/api/groups/{name}", groupAdminHandler::update);
+			config.routes.delete("/api/groups/{name}", groupAdminHandler::delete);
+			config.routes.put("/api/groups/{name}/members/{username}", groupAdminHandler::addMember);
+			config.routes.delete("/api/groups/{name}/members/{username}", groupAdminHandler::removeMember);
 			config.routes.get("/api/permissions", userAdminHandler::listPermissions);
 			config.routes.put("/api/permissions", userAdminHandler::setPermission);
 			config.routes.delete("/api/permissions", userAdminHandler::deletePermission);

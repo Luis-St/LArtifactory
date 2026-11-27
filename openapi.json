@@ -519,6 +519,300 @@
         }
       }
     },
+    "/api/groups" : {
+      "get" : {
+        "tags" : [ "Groups" ],
+        "summary" : "List groups with their members (admin)",
+        "operationId" : "listGroups",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/GroupResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Groups" ],
+        "summary" : "Create a group (admin)",
+        "operationId" : "createGroup",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/CreateGroupRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "A member does not exist",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/groups/{name}" : {
+      "get" : {
+        "tags" : [ "Groups" ],
+        "summary" : "Get a group with its members (admin)",
+        "operationId" : "getGroup",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "Groups" ],
+        "summary" : "Rename a group or change its description (admin)",
+        "description" : "The members and the permissions of the group move with its new name",
+        "operationId" : "updateGroup",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/UpdateGroupRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "Groups" ],
+        "summary" : "Delete a group with its memberships and permissions (admin)",
+        "operationId" : "deleteGroup",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/groups/{name}/members/{username}" : {
+      "put" : {
+        "tags" : [ "Groups" ],
+        "summary" : "Add a user to a group (admin)",
+        "operationId" : "addGroupMember",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "username",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "Groups" ],
+        "summary" : "Remove a user from a group (admin)",
+        "operationId" : "removeGroupMember",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "username",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/GroupResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs" : {
       "get" : {
         "tags" : [ "Settings" ],
@@ -801,6 +1095,7 @@
       "get" : {
         "tags" : [ "Permissions" ],
         "summary" : "List permissions",
+        "description" : "username lists the grants of the user, group those of the group, without both the grants of all users and groups are listed",
         "operationId" : "listPermissions",
         "parameters" : [ {
           "name" : "repository",
@@ -810,6 +1105,12 @@
           }
         }, {
           "name" : "username",
+          "in" : "query",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "group",
           "in" : "query",
           "schema" : {
             "type" : "string"
@@ -833,7 +1134,8 @@
       },
       "put" : {
         "tags" : [ "Permissions" ],
-        "summary" : "Grant a user an access level (READ, WRITE, DELETE) on a repository, use '*' for all repositories",
+        "summary" : "Grant a user or a group an access level (READ, WRITE, DELETE) on a repository, use '*' for all repositories",
+        "description" : "pattern restricts the grant to the matching packages (npm, PyPI, NuGet, Cargo, OCI, Debian) or paths (Maven, generic), granting again replaces the level of the grant with the same pattern",
         "operationId" : "setPermission",
         "requestBody" : {
           "content" : {
@@ -854,12 +1156,32 @@
                 }
               }
             }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
       "delete" : {
         "tags" : [ "Permissions" ],
-        "summary" : "Revoke the permission of a user on a repository",
+        "summary" : "Revoke a permission of a user or a group on a repository",
         "operationId" : "deletePermission",
         "parameters" : [ {
           "name" : "repository",
@@ -871,7 +1193,21 @@
         }, {
           "name" : "username",
           "in" : "query",
-          "required" : true,
+          "description" : "The user of the grant, either username or group is required",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "group",
+          "in" : "query",
+          "description" : "The group of the grant",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "pattern",
+          "in" : "query",
+          "description" : "The pattern of the grant, missing for the grant on the whole repository",
           "schema" : {
             "type" : "string"
           }
@@ -1815,7 +2151,7 @@
       },
       "delete" : {
         "tags" : [ "Users" ],
-        "summary" : "Delete a user with its tokens and permissions",
+        "summary" : "Delete a user with its tokens, permissions and group memberships",
         "operationId" : "deleteUser",
         "parameters" : [ {
           "name" : "username",
@@ -1828,6 +2164,43 @@
         "responses" : {
           "204" : {
             "description" : "No Content"
+          }
+        }
+      }
+    },
+    "/api/users/{username}/access" : {
+      "get" : {
+        "tags" : [ "Users" ],
+        "summary" : "Show the effective access of a user per repository and the grants of the user and its groups it comes from",
+        "operationId" : "getUserAccess",
+        "parameters" : [ {
+          "name" : "username",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/UserAccessResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2168,6 +2541,23 @@
           }
         }
       },
+      "CreateGroupRequest" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "members" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
       "CreateRepositoryRequest" : {
         "type" : "object",
         "properties" : {
@@ -2357,7 +2747,24 @@
           "username" : {
             "type" : "string"
           },
+          "group" : {
+            "type" : "string"
+          },
+          "pattern" : {
+            "type" : "string"
+          },
           "level" : {
+            "type" : "string"
+          }
+        }
+      },
+      "UpdateGroupRequest" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "description" : {
             "type" : "string"
           }
         }
@@ -2536,6 +2943,27 @@
           }
         },
         "required" : [ "size", "downloads" ]
+      },
+      "GroupResponse" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "members" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
       },
       "HealthResponse" : {
         "type" : "object",
@@ -2815,6 +3243,12 @@
           "username" : {
             "type" : "string"
           },
+          "group" : {
+            "type" : "string"
+          },
+          "pattern" : {
+            "type" : "string"
+          },
           "level" : {
             "type" : "string"
           }
@@ -2886,12 +3320,15 @@
           "access" : {
             "type" : "string"
           },
+          "restricted" : {
+            "type" : "boolean"
+          },
           "maxSize" : {
             "type" : "integer",
             "format" : "int64"
           }
         },
-        "required" : [ "publicRead", "allowRedeploy" ]
+        "required" : [ "publicRead", "allowRedeploy", "restricted" ]
       },
       "RemoteInfo" : {
         "type" : "object",
@@ -3182,6 +3619,54 @@
           }
         }
       },
+      "UserAccessResponse" : {
+        "type" : "object",
+        "properties" : {
+          "username" : {
+            "type" : "string"
+          },
+          "admin" : {
+            "type" : "boolean"
+          },
+          "groups" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/RepositoryLevel"
+            }
+          }
+        },
+        "required" : [ "admin" ]
+      },
+      "RepositoryLevel" : {
+        "type" : "object",
+        "properties" : {
+          "repository" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "level" : {
+            "type" : "string"
+          },
+          "publicRead" : {
+            "type" : "boolean"
+          },
+          "grants" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/PermissionResponse"
+            }
+          }
+        },
+        "required" : [ "publicRead" ]
+      },
       "UserResponse" : {
         "type" : "object",
         "properties" : {
@@ -3200,6 +3685,12 @@
           },
           "mfaEnabled" : {
             "type" : "boolean"
+          },
+          "groups" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           }
         },
         "required" : [ "admin", "mfaEnabled" ]

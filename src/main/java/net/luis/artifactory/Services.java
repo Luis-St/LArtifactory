@@ -15,6 +15,8 @@ import java.util.Objects;
 public record Services(
 	@NonNull ServerConfig config,
 	@NonNull UserService users,
+	@NonNull GroupService groups,
+	@NonNull PermissionService permissions,
 	@NonNull AuthService auth,
 	@NonNull AccountSecurityService security,
 	@NonNull TokenUsageService tokenUsage,
@@ -35,6 +37,8 @@ public record Services(
 	public Services {
 		Objects.requireNonNull(config, "Config must not be null");
 		Objects.requireNonNull(users, "User service must not be null");
+		Objects.requireNonNull(groups, "Group service must not be null");
+		Objects.requireNonNull(permissions, "Permission service must not be null");
 		Objects.requireNonNull(auth, "Auth service must not be null");
 		Objects.requireNonNull(security, "Account security service must not be null");
 		Objects.requireNonNull(tokenUsage, "Token usage service must not be null");

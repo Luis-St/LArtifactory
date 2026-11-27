@@ -152,6 +152,14 @@ public class PackageService {
 		return result;
 	}
 	
+	/**
+	 * Returns all versions of all packages of a repository, ordered by package name and creation time.<br>
+	 */
+	@NonNull
+	public List<PackageVersionEntity> allVersions(@NonNull String repository) throws SqlException {
+		return this.database.from(PACKAGE_VERSIONS).select().where(Sql.equalTo(VERSION_REPOSITORY, repository)).orderBy(VERSION_PACKAGE.ascending(), VERSION_CREATED_AT.ascending()).fetch();
+	}
+	
 	@NonNull
 	public List<String> packageNames(@NonNull String repository) throws SqlException {
 		return this.packageNames(repository, "", 0, Long.MAX_VALUE);

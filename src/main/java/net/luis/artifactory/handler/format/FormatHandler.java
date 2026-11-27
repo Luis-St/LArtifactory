@@ -4,6 +4,7 @@ import io.javalin.http.Context;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.RepositoryType;
@@ -55,9 +56,28 @@ public abstract class FormatHandler {
 		return "Basic realm=\"" + repository.name() + "\"";
 	}
 	
+	/**
+	 * Requires the level on the whole repository, for requests that do not name a package or a path.<br>
+	 */
 	@Nullable
 	protected Principal authorize(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull AccessLevel level) throws SqlException {
 		return this.services.auth().authorize(ctx, repository, level, this.challenge(ctx, repository));
+	}
+	
+	/**
+	 * Requires the level on a package or, for path based types, a path of the repository.<br>
+	 */
+	@Nullable
+	protected Principal authorize(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull AccessLevel level, @NonNull String subject) throws SqlException {
+		return this.services.auth().authorize(ctx, repository, level, subject, this.challenge(ctx, repository));
+	}
+	
+	/**
+	 * Requires the level on at least a part of the repository, the caller filters what it lists or checks the subject once it is known.<br>
+	 */
+	@NonNull
+	protected RepositoryAccess authorizeAny(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull AccessLevel level) throws SqlException {
+		return this.services.auth().authorizeAny(ctx, repository, level, this.challenge(ctx, repository));
 	}
 	
 	@NonNull

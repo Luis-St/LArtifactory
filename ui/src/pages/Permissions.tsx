@@ -1,108 +1,90 @@
-import {type FormEvent, useState} from 'react';
+import {useState} from 'react';
 import {api} from '../api';
 import {Badge, Button, Card, Empty, ErrorBox, errorText, PageHeader, Spinner, TYPE_INFO, TypeBadge} from '../components/ui';
 import {useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
-import {ACCESS_LEVELS, type AccessLevel, type Permission, sortRepositories} from '../types';
+import {ACCESS_LEVELS, type Permission, sortRepositories} from '../types';
 import {levelTone} from './Users';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging} from '../components/paging';
+import {GrantForm, SubjectBadge} from '../components/grants';
+
+/** The value of the subject filter, {@code user:name} or {@code group:name}. */
+function subjectKey(permission: Permission): string {
+	return permission.group ? `group:${permission.group}` : `user:${permission.username}`;
+}
 
 export function Permissions({params}: { params: URLSearchParams }) {
 	const {notify} = useSession();
 	const permissions = useAsync(() => api.permissions(), []);
 	const users = useAsync(() => api.users(), []);
+	const groups = useAsync(() => api.groups(), []);
 	const repositories = useAsync(() => api.repositories(), []);
-	const [userFilter, setUserFilter] = useState(params.get('username') ?? '');
+	const initialGroup = params.get('group');
+	const initialUser = params.get('username');
+	const [subjectFilter, setSubjectFilter] = useState(initialGroup ? `group:${initialGroup}` : initialUser ? `user:${initialUser}` : '');
 	const [repositoryFilter, setRepositoryFilter] = useState('');
-	
-	const [username, setUsername] = useState(params.get('username') ?? '');
-	const [repository, setRepository] = useState('*');
-	const [level, setLevel] = useState<AccessLevel>('READ');
-	const [busy, setBusy] = useState(false);
-	
-	const grant = async (event: FormEvent) => {
-		event.preventDefault();
-		setBusy(true);
+
+	const revoke = async (permission: Permission) => {
 		try {
-			await api.setPermission({repository, username, level});
-			notify(`Granted ${level} on ${repository === '*' ? 'all repositories' : repository} to ${username}`);
-			permissions.reload();
-		} catch (e) {
-			notify(errorText(e), 'error');
-		} finally {
-			setBusy(false);
-		}
-	};
-	const revoke = async (repositoryName: string, user: string) => {
-		try {
-			await api.deletePermission(repositoryName, user);
-			notify(`Revoked ${user} on ${repositoryName}`);
+			await api.deletePermission(permission);
+			notify(`Revoked ${permission.group ? `group ${permission.group}` : permission.username} on ${permission.repository}${permission.pattern ? ` (${permission.pattern})` : ''}`);
 			permissions.reload();
 		} catch (e) {
 			notify(errorText(e), 'error');
 		}
 	};
-	
+
 	const typeOf = (name: string) => repositories.data?.find(entry => entry.name === name)?.type;
 	const rows = (permissions.data ?? [])
-		.filter(permission => (!userFilter || permission.username === userFilter) && (!repositoryFilter || permission.repository === repositoryFilter))
-		.sort((a, b) => a.username.localeCompare(b.username) || a.repository.localeCompare(b.repository));
-	const {sorted, sort, toggle} = useSort<Permission, 'user' | 'repository' | 'level'>(rows, {
-		user: permission => permission.username,
+		.filter(permission => (!subjectFilter || subjectKey(permission) === subjectFilter) && (!repositoryFilter || permission.repository === repositoryFilter));
+	const {sorted, sort, toggle} = useSort<Permission, 'subject' | 'repository' | 'pattern' | 'level'>(rows, {
+		subject: permission => subjectKey(permission),
 		repository: permission => permission.repository,
+		pattern: permission => permission.pattern ?? '',
 		level: permission => ACCESS_LEVELS.indexOf(permission.level),
 	});
 	const {visible, paging} = usePaging(sorted);
-	const nonAdmins = (users.data ?? []).filter(user => !user.admin);
-	
+
 	return (
 		<>
-			<PageHeader title="Permissions" subtitle="Grant users access per repository or for all repositories with *. Administrators always have full access."/>
-			
+			<PageHeader title="Permissions" subtitle="Grant users and groups access per repository or for all repositories with *, optionally restricted to a pattern. A user has the highest level of its own grants and those of its groups. Administrators always have full access."/>
+
 			<Card title="Grant access">
-				<form className="inline-form" onSubmit={grant}>
-					<Select label="User" placeholder="Select user…" value={username} onChange={setUsername}
-							options={nonAdmins.map(user => ({value: user.username, label: user.username}))}/>
-					<Select label="Repository" value={repository} onChange={setRepository} options={[
-						{value: '*', label: 'All repositories (*)'},
-						...sortRepositories(repositories.data ?? []).map(entry => ({value: entry.name, label: entry.name, hint: TYPE_INFO[entry.type].label})),
-					]}/>
-					<Select<AccessLevel> label="Level" value={level} onChange={setLevel} options={ACCESS_LEVELS.map(entry => ({value: entry, label: entry}))}/>
-					<Button variant="primary" type="submit" disabled={busy || !username}>Grant</Button>
-				</form>
-				<p className="muted small">READ downloads, WRITE publishes, tags and yanks, DELETE removes artifacts. Granting again replaces the existing level.</p>
+				<GrantForm initialKind={initialGroup ? 'group' : 'user'} initialSubject={initialGroup ?? initialUser ?? ''} onGranted={permissions.reload}/>
 			</Card>
-			
+
 			<div className="toolbar">
-				<Select label="Filter user" value={userFilter} onChange={setUserFilter} options={[
-					{value: '', label: 'All users'},
-					...(users.data ?? []).map(user => ({value: user.username, label: user.username})),
+				<Select label="Filter user or group" value={subjectFilter} onChange={setSubjectFilter} options={[
+					{value: '', label: 'All users and groups'},
+					...(groups.data ?? []).map(group => ({value: `group:${group.name}`, label: group.name, hint: 'Group'})),
+					...(users.data ?? []).map(user => ({value: `user:${user.username}`, label: user.username, hint: 'User'})),
 				]}/>
 				<Select label="Filter repository" value={repositoryFilter} onChange={setRepositoryFilter} options={[
 					{value: '', label: 'All repositories'},
 					{value: '*', label: 'Granted for all (*)'},
 					...sortRepositories(repositories.data ?? []).map(entry => ({value: entry.name, label: entry.name, hint: TYPE_INFO[entry.type].label})),
 				]}/>
-				{(userFilter || repositoryFilter) && <Button variant="ghost" onClick={() => {
-					setUserFilter('');
+				{(subjectFilter || repositoryFilter) && <Button variant="ghost" onClick={() => {
+					setSubjectFilter('');
 					setRepositoryFilter('');
 				}}>Clear filters</Button>}
 				<div className="toolbar-spacer"/>
 				<span className="muted small">{rows.length} {rows.length === 1 ? 'permission' : 'permissions'}</span>
 			</div>
-			
+
 			{permissions.loading && !permissions.data && <Spinner/>}
 			{permissions.error && <ErrorBox error={permissions.error} onRetry={permissions.reload}/>}
-			{permissions.data && (rows.length === 0 ? <Empty title="No permissions">{userFilter || repositoryFilter ? 'No permissions match the filters.' : 'Grant a user access to a repository above.'}</Empty> : (
+			{permissions.data && (rows.length === 0 ? <Empty title="No permissions">{subjectFilter || repositoryFilter ? 'No permissions match the filters.' : 'Grant a user or a group access to a repository above.'}</Empty> : (
 				<div className="table-wrap">
 					<table className="table">
 						<thead>
 						<tr>
-							<SortHeader id="user" sort={sort} onSort={toggle}>User</SortHeader>
+							<SortHeader id="subject" sort={sort} onSort={toggle}>User or group</SortHeader>
 							<SortHeader id="repository" sort={sort} onSort={toggle}>Repository</SortHeader>
+							<SortHeader id="pattern" sort={sort} onSort={toggle}>Pattern</SortHeader>
 							<SortHeader id="level" sort={sort} onSort={toggle}>Level</SortHeader>
 							<th/>
 						</tr>
@@ -111,18 +93,19 @@ export function Permissions({params}: { params: URLSearchParams }) {
 						{visible.map(permission => {
 							const type = typeOf(permission.repository);
 							return (
-								<tr key={`${permission.username}/${permission.repository}`}>
-									<td><strong>{permission.username}</strong></td>
+								<tr key={`${subjectKey(permission)}/${permission.repository}/${permission.pattern ?? ''}`}>
+									<td><SubjectBadge permission={permission}/></td>
 									<td>
 										{permission.repository === '*' ? <span className="muted">* (all repositories)</span> : (
 											<span className="cell-inline">
-													{type && <TypeBadge type={type}/>}
+												{type && <TypeBadge type={type}/>}
 												<a className="link" href={href('repositories', permission.repository)}>{permission.repository}</a>
-												</span>
+											</span>
 										)}
 									</td>
+									<td>{permission.pattern ? <code>{permission.pattern}</code> : <span className="muted">Whole repository</span>}</td>
 									<td><Badge tone={levelTone(permission.level)}>{permission.level}</Badge></td>
-									<td className="actions"><Button small variant="ghost" className="danger-text" onClick={() => revoke(permission.repository, permission.username)}>Revoke</Button></td>
+									<td className="actions"><Button small variant="ghost" className="danger-text" onClick={() => revoke(permission)}>Revoke</Button></td>
 								</tr>
 							);
 						})}

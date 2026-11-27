@@ -189,7 +189,7 @@ public class NpmHandler extends FormatHandler {
 		String method = Requests.method(ctx);
 		
 		if (segments.isEmpty()) {
-			this.authorize(ctx, repository, AccessLevel.READ);
+			this.authorizeAny(ctx, repository, AccessLevel.READ);
 			ObjectNode root = Json.object();
 			root.put("db_name", repository.name());
 			json(ctx, 200, root);
@@ -222,14 +222,14 @@ public class NpmHandler extends FormatHandler {
 			if (!"GET".equals(method) && !"HEAD".equals(method)) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ);
+			this.authorize(ctx, repository, AccessLevel.READ, name);
 			FileEntity file = this.services.artifacts().get(repository.name(), name + "/-/" + rest.get(1));
 			if (file == null) {
 				throw npmError(404, "Not found");
 			}
 			this.services.artifacts().serve(ctx, file, "application/octet-stream");
 		} else if (rest.size() == 4 && "-".equals(rest.getFirst()) && "-rev".equals(rest.get(2)) && "DELETE".equals(method)) {
-			this.authorize(ctx, repository, AccessLevel.DELETE);
+			this.authorize(ctx, repository, AccessLevel.DELETE, name);
 			this.services.artifacts().delete(repository.name(), name + "/-/" + rest.get(1));
 			json(ctx, 200, ok());
 		} else if (rest.size() == 1 && ("GET".equals(method) || "HEAD".equals(method))) {
@@ -313,7 +313,7 @@ public class NpmHandler extends FormatHandler {
 	}
 	
 	private void search(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 		String text = Objects.requireNonNullElse(ctx.queryParam("text"), "").toLowerCase(Locale.ROOT).strip();
 		int size = Math.min(parseInt(ctx.queryParam("size"), 20), MAX_SEARCH_SIZE);
 		int from = parseInt(ctx.queryParam("from"), 0);
@@ -321,7 +321,8 @@ public class NpmHandler extends FormatHandler {
 		// Versions and tags are loaded for a batch of packages at a time, only the requested page is kept in memory
 		List<SearchHit> page = new ArrayList<>();
 		int total = 0;
-		List<String> names = this.services.packages().packageNames(repository.name());
+		// Packages the caller may not read are neither found nor counted
+		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> access.allows(AccessLevel.READ, name)).toList();
 		for (int start = 0; start < names.size(); start += SEARCH_BATCH_SIZE) {
 			List<String> batch = names.subList(start, Math.min(names.size(), start + SEARCH_BATCH_SIZE));
 			Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), batch);
@@ -380,14 +381,14 @@ public class NpmHandler extends FormatHandler {
 			if (!"GET".equals(method)) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ);
+			this.authorize(ctx, repository, AccessLevel.READ, name);
 			this.requireVersions(repository, name);
 			json(ctx, 200, this.services.packages().tags(repository.name(), name));
 			return;
 		}
 		
 		String tag = segments.get(2);
-		this.authorize(ctx, repository, AccessLevel.WRITE);
+		this.authorize(ctx, repository, AccessLevel.WRITE, name);
 		this.requireVersions(repository, name);
 		switch (method) {
 			case "PUT", "POST" -> {
@@ -422,7 +423,7 @@ public class NpmHandler extends FormatHandler {
 	}
 	
 	private void packument(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		this.authorize(ctx, repository, AccessLevel.READ, name);
 		List<PackageVersionEntity> versions = this.requireVersions(repository, name);
 		Map<String, String> tags = this.services.packages().tags(repository.name(), name);
 		String tarballBase = this.repositoryUrl(ctx, repository) + "/" + name + "/-/";
@@ -460,7 +461,7 @@ public class NpmHandler extends FormatHandler {
 	}
 	
 	private void versionManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name, @NonNull String versionOrTag) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		this.authorize(ctx, repository, AccessLevel.READ, name);
 		String version = this.services.packages().tags(repository.name(), name).getOrDefault(versionOrTag, versionOrTag);
 		PackageVersionEntity entity = this.services.packages().get(repository.name(), name, version);
 		if (entity == null) {
@@ -478,7 +479,7 @@ public class NpmHandler extends FormatHandler {
 	}
 	
 	private void publishOrUpdate(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name, boolean revision) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, name);
 		this.services.bodies().withPackageBody(ctx, data -> {
 			JsonNode body = parseBody(data);
 			if (!body.isObject()) {
@@ -612,7 +613,7 @@ public class NpmHandler extends FormatHandler {
 			}
 		}
 		if (!removed.isEmpty()) {
-			this.authorize(ctx, repository, AccessLevel.DELETE);
+			this.authorize(ctx, repository, AccessLevel.DELETE, name);
 		}
 		
 		JsonNode distTags = body.get("dist-tags");
@@ -682,7 +683,7 @@ public class NpmHandler extends FormatHandler {
 	}
 	
 	private void unpublishAll(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.DELETE);
+		this.authorize(ctx, repository, AccessLevel.DELETE, name);
 		List<PackageVersionEntity> versions = this.requireVersions(repository, name);
 		this.services.artifacts().transaction(work -> {
 			for (PackageVersionEntity version : versions) {

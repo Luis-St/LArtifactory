@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Predicate;
 
 import static net.luis.artifactory.database.Tables.*;
 
@@ -291,6 +292,30 @@ public class ArtifactService {
 			.orderBy(FILE_PATH.ascending())
 			.fetch();
 		return new DirectoryListing(new TreeSet<>(directories), files.stream().filter(file -> file.path().startsWith(prefix)).toList());
+	}
+	
+	/**
+	 * Lists the direct content of a directory with only the visible files, a subdirectory is listed if a visible file is below it.<br>
+	 * All files below the directory are loaded, it serves callers that may only read a part of the repository.<br>
+	 *
+	 * @param prefix The path of the directory with a trailing slash, empty for the root
+	 */
+	@NonNull
+	public DirectoryListing listDirectory(@NonNull String repository, @NonNull String prefix, @NonNull Predicate<FileEntity> visible) throws SqlException {
+		SortedSet<String> directories = new TreeSet<>();
+		List<FileEntity> files = new ArrayList<>();
+		for (FileEntity file : this.list(repository, prefix)) {
+			if (!file.path().startsWith(prefix) || !visible.test(file)) {
+				continue;
+			}
+			int slash = file.path().indexOf('/', prefix.length());
+			if (slash < 0) {
+				files.add(file);
+			} else {
+				directories.add(file.path().substring(prefix.length(), slash + 1));
+			}
+		}
+		return new DirectoryListing(directories, files);
 	}
 	
 	/**

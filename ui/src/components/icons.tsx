@@ -1,6 +1,6 @@
 import type {ReactNode} from 'react';
 
-export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
+export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'groups' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
 	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play';
 
@@ -26,6 +26,14 @@ const PATHS: Record<IconName, ReactNode> = {
 		<path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/>
 		<path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/>
 		<path d="M18 14.8c1.8.8 3 2.5 3.5 5.2"/>
+	</>,
+	groups: <>
+		<circle cx="12" cy="8" r="3"/>
+		<path d="M6.5 19c.6-2.9 2.8-4.8 5.5-4.8s4.9 1.9 5.5 4.8"/>
+		<circle cx="5" cy="10" r="2.2"/>
+		<path d="M1.8 17.5c.4-1.9 1.6-3.2 3.2-3.5"/>
+		<circle cx="19" cy="10" r="2.2"/>
+		<path d="M22.2 17.5c-.4-1.9-1.6-3.2-3.2-3.5"/>
 	</>,
 	permissions: <>
 		<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6z"/>

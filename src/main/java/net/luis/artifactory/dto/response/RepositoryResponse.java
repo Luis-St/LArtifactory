@@ -20,16 +20,18 @@ public record RepositoryResponse(
 	@Nullable RemoteInfo remote,
 	@NonNull List<String> members,
 	@Nullable String access,
+	boolean restricted,
 	@Nullable Long maxSize
 ) {
 	
 	/**
-	 * @param access The effective access level of the caller (READ, WRITE or DELETE), null for an anonymous reader of a public repository
+	 * @param access The highest access level of the caller (READ, WRITE or DELETE), null for an anonymous reader of a public repository
+	 * @param restricted Whether the access level only applies to the packages or paths of patterns of the grants of the caller
 	 * @param maxSize The storage quota in bytes, null for no limit
 	 */
 	@NonNull
-	public static RepositoryResponse of(@NonNull RepositoryEntity entity, @NonNull String url, @NonNull String kind, @Nullable RemoteInfo remote, @NonNull List<String> members, @Nullable String access, @Nullable Long maxSize) {
-		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), entity.createdAt(), url, kind, remote, members, access, maxSize);
+	public static RepositoryResponse of(@NonNull RepositoryEntity entity, @NonNull String url, @NonNull String kind, @Nullable RemoteInfo remote, @NonNull List<String> members, @Nullable String access, boolean restricted, @Nullable Long maxSize) {
+		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), entity.createdAt(), url, kind, remote, members, access, restricted, maxSize);
 	}
 	
 	/**

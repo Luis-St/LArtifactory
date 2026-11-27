@@ -3,8 +3,7 @@ package net.luis.artifactory.handler.format;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import net.luis.artifactory.Services;
-import net.luis.artifactory.auth.AccessLevel;
-import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.*;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
@@ -164,44 +163,57 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		}
 	}
 	
+	/**
+	 * Serves a file or a directory listing.<br>
+	 * A caller restricted to a part of the repository reads the paths its patterns match, and the folders below which they may match something
+	 * are listed with only the readable content. A virtual repository serves a path from the members that allow it as well.<br>
+	 */
 	protected void get(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path, boolean directory) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.READ);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 		RepositoryClass kind = this.services.repositories().classOf(repository.name());
 		
 		if (!directory && !path.isEmpty()) {
-			if (kind == RepositoryClass.VIRTUAL) {
-				List<RepositoryEntity> members = this.members(repository, principal);
-				if (this.serveMerged(ctx, repository, members, path)) {
-					return;
-				}
-				for (RepositoryEntity member : members) {
-					if (this.serveFrom(ctx, member, this.services.repositories().classOf(member.name()), path)) {
+			if (access.allows(AccessLevel.READ, path)) {
+				if (kind == RepositoryClass.VIRTUAL) {
+					List<RepositoryAccess> members = this.members(repository, access.principal()).stream().filter(member -> member.allows(AccessLevel.READ, path)).toList();
+					if (this.serveMerged(ctx, repository, members, path)) {
 						return;
 					}
+					for (RepositoryAccess member : members) {
+						if (this.serveFrom(ctx, member, this.services.repositories().classOf(member.repository().name()), path)) {
+							return;
+						}
+					}
+				} else if (this.serveFrom(ctx, access, kind, path)) {
+					return;
 				}
-			} else if (this.serveFrom(ctx, repository, kind, path)) {
-				return;
+			} else if (!access.allowsBelow(AccessLevel.READ, path + "/")) {
+				throw access.forbidden(AccessLevel.READ, path);
 			}
 		}
 		
-		if (!this.listDirectory(ctx, repository, kind, path, principal)) {
+		if (!this.listDirectory(ctx, repository, kind, path, access)) {
 			throw HttpError.notFound();
 		}
 	}
 	
 	/**
-	 * Returns the members of a virtual repository the caller can read, in their resolution order. Members of another type and virtual members
+	 * Returns the members of a virtual repository the caller can read at least a part of, in their resolution order. Members of another type and virtual members
 	 * are skipped, virtual repositories are never resolved recursively to avoid cycles.<br>
 	 * Members the caller can not read are skipped as well, so aggregating a private repository in a public virtual repository does not publish it.<br>
 	 */
 	@NonNull
-	protected List<RepositoryEntity> members(@NonNull RepositoryEntity repository, @Nullable Principal principal) throws SqlException {
-		List<RepositoryEntity> members = new ArrayList<>();
+	protected List<RepositoryAccess> members(@NonNull RepositoryEntity repository, @Nullable Principal principal) throws SqlException {
+		AccessResolver resolver = this.services.auth().resolver(principal);
+		List<RepositoryAccess> members = new ArrayList<>();
 		for (VirtualMemberEntity member : this.services.repositories().virtualMembers(repository.name())) {
 			RepositoryEntity memberRepository = this.services.repositories().get(member.member());
-			if (memberRepository != null && memberRepository.type().equals(repository.type()) && this.services.repositories().classOf(memberRepository.name()) != RepositoryClass.VIRTUAL
-				&& this.services.auth().canRead(principal, memberRepository)) {
-				members.add(memberRepository);
+			if (memberRepository == null || !memberRepository.type().equals(repository.type()) || this.services.repositories().classOf(memberRepository.name()) == RepositoryClass.VIRTUAL) {
+				continue;
+			}
+			RepositoryAccess access = resolver.access(memberRepository);
+			if (access.allowsAny(AccessLevel.READ)) {
+				members.add(access);
 			}
 		}
 		return members;
@@ -213,9 +225,10 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 *
 	 * @return true if the request was served
 	 */
-	private boolean serveFrom(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull String path) throws Exception {
+	private boolean serveFrom(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull RepositoryClass kind, @NonNull String path) throws Exception {
+		RepositoryEntity repository = access.repository();
 		return switch (kind) {
-			case LOCAL -> this.serveLocal(ctx, repository, path) || this.serveComputed(ctx, repository, path) || this.serveChecksum(ctx, repository, path);
+			case LOCAL -> this.serveLocal(ctx, repository, path) || this.serveComputed(ctx, access, path) || this.serveChecksum(ctx, repository, path);
 			case REMOTE -> this.serveRemote(ctx, repository, path);
 			case VIRTUAL -> false;
 		};
@@ -378,19 +391,21 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	
 	/**
 	 * Serves files that are not stored but computed from the stored files of a local repository, like Maven metadata.<br>
+	 * The caller may read the requested path, generated content that lists other files only lists those the access allows.<br>
 	 *
 	 * @return true if the request was handled
 	 */
-	protected boolean serveComputed(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
+	protected boolean serveComputed(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull String path) throws Exception {
 		return false;
 	}
 	
 	/**
 	 * Serves files of a virtual repository that are merged from all members instead of taken from the first member, like Maven metadata.<br>
 	 *
+	 * @param members The members that allow the caller to read the path
 	 * @return true if the request was handled
 	 */
-	protected boolean serveMerged(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<RepositoryEntity> members, @NonNull String path) throws Exception {
+	protected boolean serveMerged(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<RepositoryAccess> members, @NonNull String path) throws Exception {
 		return false;
 	}
 	
@@ -409,15 +424,25 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		return false;
 	}
 	
-	private boolean listDirectory(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull String path, @Nullable Principal principal) throws Exception {
+	/**
+	 * Lists the direct content of a directory of a repository, only the readable content if the access is restricted.<br>
+	 */
+	private ArtifactService.@NonNull DirectoryListing listing(@NonNull RepositoryAccess access, @NonNull RepositoryAccess outer, @NonNull String prefix) throws SqlException {
+		if (access.allows(AccessLevel.READ) && outer.allows(AccessLevel.READ)) {
+			return this.services.artifacts().listDirectory(access.repository().name(), prefix);
+		}
+		return this.services.artifacts().listDirectory(access.repository().name(), prefix, file -> access.allowsFile(AccessLevel.READ, file) && outer.allowsFile(AccessLevel.READ, file));
+	}
+	
+	private boolean listDirectory(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull String path, @NonNull RepositoryAccess access) throws Exception {
 		String prefix = path.isEmpty() ? "" : path + "/";
 		ArtifactService.DirectoryListing listing;
 		if (kind == RepositoryClass.VIRTUAL) {
 			// Aggregate the (locally stored) content of all members, the first member wins on a path collision
 			SortedSet<String> directories = new TreeSet<>();
 			Map<String, FileEntity> byPath = new LinkedHashMap<>();
-			for (RepositoryEntity member : this.members(repository, principal)) {
-				ArtifactService.DirectoryListing memberListing = this.services.artifacts().listDirectory(member.name(), prefix);
+			for (RepositoryAccess member : this.members(repository, access.principal())) {
+				ArtifactService.DirectoryListing memberListing = this.listing(member, access, prefix);
 				directories.addAll(memberListing.directories());
 				for (FileEntity file : memberListing.files()) {
 					byPath.putIfAbsent(file.path(), file);
@@ -425,7 +450,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 			}
 			listing = new ArtifactService.DirectoryListing(directories, new ArrayList<>(byPath.values()));
 		} else {
-			listing = this.services.artifacts().listDirectory(repository.name(), prefix);
+			listing = this.listing(access, access, prefix);
 		}
 		if (listing.isEmpty() && !path.isEmpty()) {
 			return false;
@@ -466,7 +491,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	}
 	
 	protected void put(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, path);
 		if (this.services.repositories().classOf(repository.name()) != RepositoryClass.LOCAL) {
 			throw HttpError.of(405, "Can not publish to a remote or virtual repository, they are read only");
 		}
@@ -581,8 +606,13 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		return "File " + path + " already exists; redeploy is not allowed";
 	}
 	
+	/**
+	 * Deletes a file or all files below a folder.<br>
+	 * A caller restricted to a part of the repository deletes the matching files of a folder and keeps the others,
+	 * so a folder delete never fails because of files the caller may not even see.<br>
+	 */
 	protected void delete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.DELETE);
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.DELETE);
 		// A remote repository only deletes its cached copies, e.g. to drop a wrong artifact, they are fetched again on the next request
 		if (this.services.repositories().classOf(repository.name()) == RepositoryClass.VIRTUAL) {
 			throw HttpError.of(405, "Can not delete from a virtual repository, delete from its members instead");
@@ -590,15 +620,25 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		if (path.isEmpty()) {
 			throw HttpError.badRequest("Refusing to delete the repository root, delete the repository instead");
 		}
+		if (!access.allows(AccessLevel.DELETE, path) && !access.allowsBelow(AccessLevel.DELETE, path + "/")) {
+			throw access.forbidden(AccessLevel.DELETE, path);
+		}
 		
 		this.services.artifacts().transaction(work -> {
 			List<FileEntity> deleted = new ArrayList<>();
 			FileEntity file = this.services.artifacts().get(work, repository.name(), path);
 			if (file != null) {
+				access.requireFound(AccessLevel.DELETE, path, HttpError::notFound);
 				this.services.artifacts().delete(work, repository.name(), path);
 				deleted.add(file);
-			} else {
+			} else if (access.allows(AccessLevel.DELETE)) {
 				deleted.addAll(this.services.artifacts().deletePrefix(work, repository.name(), path + "/"));
+			} else {
+				for (FileEntity below : this.services.artifacts().list(repository.name(), path + "/")) {
+					if (below.path().startsWith(path + "/") && access.allowsFile(AccessLevel.DELETE, below) && this.services.artifacts().delete(work, repository.name(), below.path())) {
+						deleted.add(below);
+					}
+				}
 			}
 			if (deleted.isEmpty()) {
 				throw HttpError.notFound();

@@ -108,7 +108,7 @@ public class UserService {
 	}
 	
 	/**
-	 * Deletes a user with its tokens, sessions, permissions, email address and two-factor settings.<br>
+	 * Deletes a user with its tokens, sessions, grants, group memberships, email address and two-factor settings.<br>
 	 *
 	 * @return The ids of the deleted tokens
 	 */
@@ -121,7 +121,8 @@ public class UserService {
 			}
 			transaction.from(TOKENS).delete().where(Sql.equalTo(TOKEN_USERNAME, username)).execute();
 			transaction.from(SESSIONS).delete().where(Sql.equalTo(SESSION_USERNAME, username)).execute();
-			transaction.from(PERMISSIONS).delete().where(Sql.equalTo(PERMISSION_USERNAME, username)).execute();
+			transaction.from(GRANTS).delete().where(SqlCondition.allOf(Sql.equalTo(GRANT_SUBJECT_TYPE, GrantEntity.USER), Sql.equalTo(GRANT_SUBJECT, username))).execute();
+			transaction.from(GROUP_MEMBERS).delete().where(Sql.equalTo(MEMBER_USERNAME, username)).execute();
 			transaction.from(USER_SECURITY).delete().where(Sql.equalTo(SECURITY_USERNAME, username)).execute();
 			for (TokenEntity token : tokens) {
 				transaction.from(SESSIONS).delete().where(Sql.equalTo(SESSION_TOKEN_ID, token.id())).execute();
@@ -129,53 +130,6 @@ public class UserService {
 			return transaction.from(USERS).delete().where(Sql.equalTo(USER_NAME, username)).execute();
 		});
 		return tokens.stream().map(TokenEntity::id).toList();
-	}
-	
-	@NonNull
-	public List<PermissionEntity> listPermissions(@Nullable String repository, @Nullable String username) throws SqlException {
-		List<SqlCondition> conditions = new ArrayList<>();
-		if (repository != null) {
-			conditions.add(Sql.equalTo(PERMISSION_REPOSITORY, repository));
-		}
-		if (username != null) {
-			conditions.add(Sql.equalTo(PERMISSION_USERNAME, username));
-		}
-		var query = this.database.from(PERMISSIONS).select();
-		if (!conditions.isEmpty()) {
-			query = query.where(SqlCondition.allOf(conditions));
-		}
-		return query.orderBy(PERMISSION_REPOSITORY.ascending(), PERMISSION_USERNAME.ascending()).fetch();
-	}
-	
-	public void setPermission(@NonNull String repository, @NonNull String username, @NonNull AccessLevel level) throws SqlException {
-		this.database.inTransaction(transaction -> {
-			transaction.from(PERMISSIONS).delete().where(SqlCondition.allOf(Sql.equalTo(PERMISSION_REPOSITORY, repository), Sql.equalTo(PERMISSION_USERNAME, username))).execute();
-			return transaction.from(PERMISSIONS).insert(new PermissionEntity(repository, username, level.name())).execute();
-		});
-	}
-	
-	public int removePermission(@NonNull String repository, @NonNull String username) throws SqlException {
-		return this.database.from(PERMISSIONS).delete().where(SqlCondition.allOf(Sql.equalTo(PERMISSION_REPOSITORY, repository), Sql.equalTo(PERMISSION_USERNAME, username))).execute();
-	}
-	
-	/**
-	 * Returns the highest access level the given user has on the repository, considering wildcard ({@code *}) permissions.<br>
-	 */
-	@Nullable
-	public AccessLevel permissionLevel(@NonNull String repository, @NonNull String username) throws SqlException {
-		List<PermissionEntity> permissions = this.database.from(PERMISSIONS).select().where(SqlCondition.allOf(
-			Sql.equalTo(PERMISSION_USERNAME, username),
-			SqlCondition.anyOf(Sql.equalTo(PERMISSION_REPOSITORY, repository), Sql.equalTo(PERMISSION_REPOSITORY, "*"))
-		)).fetch();
-		
-		AccessLevel best = null;
-		for (PermissionEntity permission : permissions) {
-			AccessLevel level = AccessLevel.parse(permission.level());
-			if (level != null && (best == null || level.includes(best))) {
-				best = level;
-			}
-		}
-		return best;
 	}
 	
 	@NonNull

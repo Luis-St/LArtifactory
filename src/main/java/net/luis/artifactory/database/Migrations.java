@@ -1,5 +1,9 @@
 package net.luis.artifactory.database;
 
+import net.luis.artifactory.database.entity.GrantEntity;
+import net.luis.artifactory.database.entity.PermissionEntity;
+import net.luis.utils.io.database.Sql;
+import net.luis.utils.io.database.condition.SqlCondition;
 import net.luis.utils.io.database.exception.SqlException;
 import net.luis.utils.io.database.index.SqlIndexMethod;
 import net.luis.utils.io.database.migration.*;
@@ -8,6 +12,7 @@ import net.luis.utils.io.database.type.parameter.SqlParameter;
 import net.luis.utils.util.Version;
 import org.jspecify.annotations.NonNull;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static net.luis.artifactory.database.Tables.*;
@@ -179,6 +184,55 @@ public final class Migrations {
 			builder.dropTable(JOB_RUNS);
 			builder.dropTable(REPOSITORY_SETTINGS);
 			builder.dropTable(INSTANCE_SETTINGS);
+		}),
+		migration(Version.of(2, 2, 0), "Groups and access grants for users and groups, optionally restricted to a pattern", (builder, _) -> {
+			builder.createTable(GROUPS, table -> table
+				.column(GROUP_NAME, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(GROUP_DESCRIPTION, SqlTypes.TEXT)
+				.column(GROUP_CREATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(GROUP_NAME)
+			);
+			builder.createTable(GROUP_MEMBERS, table -> table
+				.column(MEMBER_GROUP, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(MEMBER_USERNAME, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(MEMBER_GROUP, MEMBER_USERNAME)
+			);
+			builder.createIndex(GROUP_MEMBERS, "idx_group_members_username", index -> index.columns(MEMBER_USERNAME).method(SqlIndexMethod.BTREE));
+			// A new table instead of new columns of permissions, its primary key has to include the subject type and the pattern
+			builder.createTable(GRANTS, table -> table
+				.column(GRANT_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(GRANT_SUBJECT_TYPE, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(GRANT_SUBJECT, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(GRANT_PATTERN, SqlTypes.STRING.configure(SqlParameter.length(256)), SqlMigrationColumnBuilder::notNull)
+				.column(GRANT_LEVEL, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(GRANT_REPOSITORY, GRANT_SUBJECT_TYPE, GRANT_SUBJECT, GRANT_PATTERN)
+			);
+			builder.createIndex(GRANTS, "idx_access_grants_subject", index -> index.columns(GRANT_SUBJECT_TYPE, GRANT_SUBJECT).method(SqlIndexMethod.BTREE));
+		}, (builder, _) -> {
+			builder.dropTable(GRANTS);
+			builder.dropTable(GROUP_MEMBERS);
+			builder.dropTable(GROUPS);
+		}),
+		// A data step runs while its migration is collected, before the tables of the same migration exist, so the permissions are moved by a migration of their own
+		migration(Version.of(2, 2, 1), "Existing permissions become grants of their user on the whole repository", (builder, _) -> {
+			List<PermissionEntity> permissions = new ArrayList<>();
+			builder.data(PERMISSIONS, query -> permissions.addAll(query.select().fetch()));
+			builder.data(GRANTS, query -> {
+				for (PermissionEntity permission : permissions) {
+					query.insert(new GrantEntity(permission.repository(), GrantEntity.USER, permission.username(), "", permission.level())).execute();
+				}
+			});
+			builder.data(PERMISSIONS, query -> query.delete().allowAll().execute());
+		}, (builder, _) -> {
+			// Grants of groups and grants restricted to a pattern have no equivalent in the old table and are dropped with the table
+			List<GrantEntity> grants = new ArrayList<>();
+			builder.data(GRANTS, query -> grants.addAll(query.select().where(SqlCondition.allOf(Sql.equalTo(GRANT_SUBJECT_TYPE, GrantEntity.USER), Sql.equalTo(GRANT_PATTERN, ""))).fetch()));
+			builder.data(PERMISSIONS, query -> {
+				for (GrantEntity grant : grants) {
+					query.insert(new PermissionEntity(grant.repository(), grant.subject(), grant.level())).execute();
+				}
+			});
+			builder.data(GRANTS, query -> query.delete().allowAll().execute());
 		})
 	);
 	

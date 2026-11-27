@@ -3,8 +3,7 @@ package net.luis.artifactory.handler.format;
 import com.google.common.util.concurrent.Striped;
 import io.javalin.http.Context;
 import net.luis.artifactory.Services;
-import net.luis.artifactory.auth.AccessLevel;
-import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.*;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
@@ -360,8 +359,9 @@ public class OciHandler extends FormatHandler {
 			if (!read) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ);
+			RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
 			SortedSet<String> names = new TreeSet<>(this.services.packages().packageNames(repository.name()));
+			names.removeIf(name -> !access.allows(AccessLevel.READ, name));
 			ObjectNode root = Json.object();
 			ArrayNode repositories = root.putArray("repositories");
 			page(ctx, names, this.registryUrl(ctx, repository) + "_catalog").forEach(repositories::add);
@@ -410,12 +410,15 @@ public class OciHandler extends FormatHandler {
 	 */
 	public void catalog(@NonNull Context ctx) throws SqlException {
 		ctx.header(API_VERSION_HEADER, API_VERSION);
-		Principal principal = this.services.auth().authenticate(ctx);
+		AccessResolver resolver = this.services.auth().resolver(this.services.auth().authenticate(ctx));
 		SortedSet<String> names = new TreeSet<>();
 		for (RepositoryEntity repository : this.services.repositories().list()) {
-			if (RepositoryType.OCI.id().equals(repository.type()) && this.services.auth().canRead(principal, repository)) {
+			if (RepositoryType.OCI.id().equals(repository.type())) {
+				RepositoryAccess access = resolver.access(repository);
 				for (String image : this.services.packages().packageNames(repository.name())) {
-					names.add(repository.name() + "/" + image);
+					if (access.allows(AccessLevel.READ, image)) {
+						names.add(repository.name() + "/" + image);
+					}
 				}
 			}
 		}
@@ -479,7 +482,7 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void getManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		this.authorize(ctx, repository, AccessLevel.READ, image);
 		String digest = DIGEST.matcher(reference).matches() ? reference : TAG.matcher(reference).matches() ? this.services.packages().tags(repository.name(), image).get(reference) : null;
 		FileEntity file = digest == null ? null : this.services.artifacts().get(repository.name(), manifestPath(image, digest));
 		if (file == null) {
@@ -493,7 +496,7 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void putManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, image);
 		boolean byDigest = DIGEST.matcher(reference).matches();
 		if (!byDigest && !TAG.matcher(reference).matches()) {
 			throw error(400, "TAG_INVALID", "Invalid tag: " + reference);
@@ -607,7 +610,7 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void deleteManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.DELETE);
+		this.authorize(ctx, repository, AccessLevel.DELETE, image);
 		if (!DIGEST.matcher(reference).matches()) {
 			if (!TAG.matcher(reference).matches() || !this.services.packages().deleteTag(repository.name(), image, reference)) {
 				throw error(404, "MANIFEST_UNKNOWN", "Unknown tag " + reference);
@@ -632,7 +635,7 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void tags(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		this.authorize(ctx, repository, AccessLevel.READ, image);
 		SortedSet<String> tags = new TreeSet<>(this.services.packages().tags(repository.name(), image).keySet());
 		if (tags.isEmpty() && this.services.packages().versions(repository.name(), image).isEmpty()) {
 			throw error(404, "NAME_UNKNOWN", "Unknown image " + this.clientName(ctx, repository, image));
@@ -646,7 +649,7 @@ public class OciHandler extends FormatHandler {
 	//endregion
 	
 	private void referrers(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ);
+		this.authorize(ctx, repository, AccessLevel.READ, image);
 		this.requireDigest(digest);
 		String artifactType = ctx.queryParam("artifactType");
 		ObjectNode root = Json.object();
@@ -682,9 +685,13 @@ public class OciHandler extends FormatHandler {
 	private void blob(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest, @NonNull String method) throws Exception {
 		switch (method) {
 			case "GET", "HEAD" -> {
-				this.authorize(ctx, repository, AccessLevel.READ);
+				RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
+				if (!access.allows(AccessLevel.READ, image)) {
+					throw access.forbidden(AccessLevel.READ, image);
+				}
 				FileEntity file = this.services.artifacts().get(repository.name(), blobPath(this.requireDigest(digest)));
-				if (file == null) {
+				// Blobs are shared by all images of the repository, a caller restricted to some images only reads the blobs their manifests reference
+				if (file == null || (!access.allows(AccessLevel.READ) && !this.referencedBy(repository, image, digest))) {
 					throw error(404, "BLOB_UNKNOWN", "Unknown blob " + digest);
 				}
 				ctx.header("Docker-Content-Digest", digest);
@@ -713,12 +720,14 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void startUpload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, image);
 		String blobUrl = this.registryUrl(ctx, repository) + image + "/blobs/";
 		
-		// Blobs are shared by all images of a repository, a mount from another image of it always succeeds
+		// Blobs are shared by all images of a repository, a mount from another image of it always succeeds.
+		// A caller restricted to some images uploads instead, a mount would tell it whether a blob of another image exists
 		String mount = ctx.queryParam("mount");
-		if (mount != null && DIGEST.matcher(mount).matches() && this.services.artifacts().get(repository.name(), blobPath(mount)) != null) {
+		if (mount != null && DIGEST.matcher(mount).matches() && this.services.auth().access(principal, repository).allows(AccessLevel.READ)
+			&& this.services.artifacts().get(repository.name(), blobPath(mount)) != null) {
 			this.created(ctx, blobUrl, mount);
 			return;
 		}
@@ -749,7 +758,7 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String id, @NonNull String method) throws Exception {
-		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE);
+		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, image);
 		UploadSession session = this.uploads.get(id);
 		if (session == null || !session.repository.equals(repository.name()) || !session.image.equals(image) || !Objects.equals(session.username, username(principal)) || !Files.exists(session.file)) {
 			throw error(404, "BLOB_UPLOAD_UNKNOWN", "Unknown upload " + id);
@@ -837,6 +846,20 @@ public class OciHandler extends FormatHandler {
 				throw e;
 			}
 		}
+	}
+	
+	/**
+	 * Whether a manifest of the image references the blob.<br>
+	 */
+	private boolean referencedBy(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws SqlException {
+		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
+			for (JsonNode blob : Json.parseObject(version.metadata()).path("blobs")) {
+				if (digest.equals(blob.asString())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 	
 	private void created(@NonNull Context ctx, @NonNull String blobUrl, @NonNull String digest) {

@@ -4,6 +4,7 @@ import {Button, Empty, ErrorBox} from './components/ui';
 import {Account} from './pages/Account';
 import {Artifacts} from './pages/Artifacts';
 import {Audit} from './pages/Audit';
+import {Groups} from './pages/Groups';
 import {Login} from './pages/Login';
 import {Overview} from './pages/Overview';
 import {PackageDetail} from './pages/PackageDetail';
@@ -69,6 +70,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			break;
 		case 'users':
 			page = admin ? <Users/> : null;
+			break;
+		case 'groups':
+			page = admin ? <Groups/> : null;
 			break;
 		case 'permissions':
 			page = admin ? <Permissions params={params}/> : null;

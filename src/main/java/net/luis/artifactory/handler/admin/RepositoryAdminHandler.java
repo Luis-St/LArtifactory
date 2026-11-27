@@ -3,8 +3,7 @@ package net.luis.artifactory.handler.admin;
 import io.javalin.http.Context;
 import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
-import net.luis.artifactory.auth.AccessLevel;
-import net.luis.artifactory.auth.Principal;
+import net.luis.artifactory.auth.*;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.dto.request.CreateRepositoryRequest;
 import net.luis.artifactory.dto.request.UpdateRepositoryRequest;
@@ -100,11 +99,12 @@ public class RepositoryAdminHandler {
 		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = RepositoryResponse[].class))
 	)
 	public void list(@NonNull Context ctx) throws Exception {
-		Principal principal = this.services.auth().authenticate(ctx);
+		AccessResolver resolver = this.services.auth().resolver(this.services.auth().authenticate(ctx));
 		List<RepositoryResponse> result = new ArrayList<>();
 		for (RepositoryEntity repository : this.services.repositories().list()) {
-			if (this.services.auth().canRead(principal, repository)) {
-				result.add(this.response(ctx, principal, repository));
+			RepositoryAccess access = resolver.access(repository);
+			if (access.allowsAny(AccessLevel.READ)) {
+				result.add(this.response(ctx, access));
 			}
 		}
 		ctx.json(result);
@@ -115,6 +115,12 @@ public class RepositoryAdminHandler {
 	 */
 	@NonNull
 	RepositoryResponse response(@NonNull Context ctx, @Nullable Principal principal, @NonNull RepositoryEntity repository) throws Exception {
+		return this.response(ctx, this.services.auth().access(principal, repository));
+	}
+	
+	@NonNull
+	private RepositoryResponse response(@NonNull Context ctx, @NonNull RepositoryAccess access) throws Exception {
+		RepositoryEntity repository = access.repository();
 		RepositoryClass kind = this.services.repositories().classOf(repository.name());
 		RepositoryResponse.RemoteInfo remote = null;
 		List<String> members = List.of();
@@ -124,9 +130,10 @@ public class RepositoryAdminHandler {
 		} else if (kind == RepositoryClass.VIRTUAL) {
 			members = this.services.repositories().virtualMembers(repository.name()).stream().map(net.luis.artifactory.database.entity.VirtualMemberEntity::member).toList();
 		}
-		AccessLevel level = principal == null ? null : this.services.auth().effectiveLevel(principal, repository.name());
+		AccessLevel level = access.principal() == null ? null : access.maxLevel();
+		boolean restricted = level != null && !access.allows(level);
 		Long maxSize = this.services.repositorySettings().get(repository.name(), ArtifactService.MAX_SIZE);
-		return RepositoryResponse.of(repository, this.repositoryUrl(ctx, repository), kind.name(), remote, members, level == null ? null : level.name(), maxSize);
+		return RepositoryResponse.of(repository, this.repositoryUrl(ctx, repository), kind.name(), remote, members, level == null ? null : level.name(), restricted, maxSize);
 	}
 	
 	/**
@@ -156,8 +163,7 @@ public class RepositoryAdminHandler {
 		}
 	)
 	public void get(@NonNull Context ctx) throws Exception {
-		RepositoryEntity repository = this.readable(ctx);
-		ctx.json(this.response(ctx, this.services.auth().authenticate(ctx), repository));
+		ctx.json(this.response(ctx, this.readable(ctx)));
 	}
 	
 	@OpenApi(
@@ -305,25 +311,41 @@ public class RepositoryAdminHandler {
 		)
 	)
 	public void packages(@NonNull Context ctx) throws Exception {
-		RepositoryEntity repository = this.readable(ctx);
+		RepositoryAccess access = this.readable(ctx);
+		RepositoryEntity repository = access.repository();
 		String query = Objects.requireNonNullElse(ctx.queryParam("q"), "").strip();
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_PACKAGE_LIMIT, MAX_PACKAGE_LIMIT);
+		List<String> names;
+		long total;
+		if (access.allows(AccessLevel.READ)) {
+			names = this.services.packages().packageNames(repository.name(), query, offset, limit);
+			total = this.services.packages().countPackages(repository.name(), query);
+		} else {
+			// A restricted caller only sees the packages it may read, so they are filtered before paging and counting
+			List<String> visible = this.services.packages().packageNames(repository.name(), query, 0, Long.MAX_VALUE).stream().filter(name -> access.allowsPackage(AccessLevel.READ, name)).toList();
+			names = visible.subList((int) Math.min(offset, visible.size()), (int) Math.min(visible.size(), offset + limit));
+			total = visible.size();
+		}
 		// Versions and tags of the whole page are loaded with one query each
-		List<String> names = this.services.packages().packageNames(repository.name(), query, offset, limit);
 		Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), names);
 		Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.name(), names);
 		Map<String, Map<String, DownloadStats>> downloadsByName = this.services.downloads().versions(repository.name(), names);
 		List<PackageResponse> result = new ArrayList<>();
 		for (String packageName : names) {
-			Map<String, DownloadStats> downloads = downloadsByName.getOrDefault(packageName, Map.of());
-			List<PackageResponse.VersionResponse> versions = versionsByName.getOrDefault(packageName, List.of()).stream()
+			List<PackageVersionEntity> visibleVersions = versionsByName.getOrDefault(packageName, List.of()).stream().filter(version -> access.allowsVersion(AccessLevel.READ, packageName, version.version())).toList();
+			Set<String> visibleIds = visibleVersions.stream().map(PackageVersionEntity::version).collect(java.util.stream.Collectors.toSet());
+			Map<String, DownloadStats> downloads = new HashMap<>(downloadsByName.getOrDefault(packageName, Map.of()));
+			downloads.keySet().retainAll(visibleIds);
+			List<PackageResponse.VersionResponse> versions = visibleVersions.stream()
 				.map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE)))
 				.toList();
-			DownloadStats total = DownloadStatisticsService.total(downloads);
-			result.add(new PackageResponse(packageName, versions, tagsByName.getOrDefault(packageName, Map.of()), total.count(), total.lastDownloadedAt()));
+			Map<String, String> tags = new LinkedHashMap<>(tagsByName.getOrDefault(packageName, Map.of()));
+			tags.values().retainAll(visibleIds);
+			DownloadStats visibleTotal = DownloadStatisticsService.total(downloads);
+			result.add(new PackageResponse(packageName, versions, tags, visibleTotal.count(), visibleTotal.lastDownloadedAt()));
 		}
-		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(this.services.packages().countPackages(repository.name(), query)));
+		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(total));
 		ctx.json(result);
 	}
 	
@@ -342,7 +364,8 @@ public class RepositoryAdminHandler {
 	)
 	public void deletePackage(@NonNull Context ctx) throws Exception {
 		RepositoryEntity repository = this.require(ctx);
-		Principal principal = this.services.auth().authorize(ctx, repository, AccessLevel.DELETE, "Basic realm=\"" + repository.name() + "\"");
+		RepositoryAccess access = this.services.auth().authorizeAny(ctx, repository, AccessLevel.DELETE, "Basic realm=\"" + repository.name() + "\"");
+		Principal principal = access.principal();
 		String packageName = ctx.queryParam("package");
 		String version = ctx.queryParam("version");
 		if (packageName == null || packageName.isBlank()) {
@@ -351,6 +374,20 @@ public class RepositoryAdminHandler {
 		
 		this.services.artifacts().transaction(work -> {
 			List<String> versions = version != null ? List.of(version) : this.services.packages().versions(work, repository.name(), packageName).stream().map(PackageVersionEntity::version).toList();
+			if (!access.allows(AccessLevel.DELETE)) {
+				// Every file that goes with the package or version has to be deletable, otherwise nothing is deleted
+				boolean readable = access.allowsPackage(AccessLevel.READ, packageName);
+				if (!access.allowsPackage(AccessLevel.DELETE, packageName)) {
+					throw readable ? access.forbidden(AccessLevel.DELETE, packageName) : HttpError.notFound();
+				}
+				for (String current : versions) {
+					for (FileEntity file : this.services.artifacts().listByVersion(work, repository.name(), packageName, current)) {
+						if (!access.allowsFile(AccessLevel.DELETE, file)) {
+							throw access.allowsFile(AccessLevel.READ, file) ? access.forbidden(AccessLevel.DELETE, file.path()) : access.forbidden(AccessLevel.DELETE, packageName);
+						}
+					}
+				}
+			}
 			boolean deleted = false;
 			for (String current : versions) {
 				deleted |= this.services.packages().delete(work, repository.name(), packageName, current);
@@ -395,10 +432,17 @@ public class RepositoryAdminHandler {
 		)
 	)
 	public void files(@NonNull Context ctx) throws Exception {
-		RepositoryEntity repository = this.readable(ctx);
+		RepositoryAccess access = this.readable(ctx);
+		RepositoryEntity repository = access.repository();
 		String prefix = Objects.requireNonNullElse(ctx.queryParam("prefix"), "");
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_FILE_LIMIT, MAX_FILE_LIMIT);
+		if (!access.allows(AccessLevel.READ)) {
+			List<FileEntity> visible = this.services.artifacts().list(repository.name(), prefix).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
+			ctx.header(TOTAL_COUNT_HEADER, String.valueOf(visible.size()));
+			ctx.json(BrowseHandler.fileResponses(this.services, visible.subList((int) Math.min(offset, visible.size()), (int) Math.min(visible.size(), offset + limit))));
+			return;
+		}
 		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(this.services.artifacts().count(repository.name(), prefix)));
 		ctx.json(BrowseHandler.fileResponses(this.services, this.services.artifacts().list(repository.name(), prefix, offset, limit)));
 	}
@@ -485,10 +529,12 @@ public class RepositoryAdminHandler {
 		return repository;
 	}
 	
+	/**
+	 * Requires read access to at least a part of the repository, the content is filtered by the returned access.<br>
+	 */
 	@NonNull
-	private RepositoryEntity readable(@NonNull Context ctx) throws Exception {
+	private RepositoryAccess readable(@NonNull Context ctx) throws Exception {
 		RepositoryEntity repository = this.require(ctx);
-		this.services.auth().authorize(ctx, repository, AccessLevel.READ, "Basic realm=\"" + repository.name() + "\"");
-		return repository;
+		return this.services.auth().authorizeAny(ctx, repository, AccessLevel.READ, "Basic realm=\"" + repository.name() + "\"");
 	}
 }
