@@ -8,12 +8,14 @@ import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.FileEntity;
+import net.luis.artifactory.database.entity.RemoteConfigEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.handler.format.DebianPackage.Control;
 import net.luis.artifactory.handler.format.DebianPackage.InvalidPackageException;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.DebianSigningKey;
+import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
@@ -49,6 +51,10 @@ import java.util.zip.GZIPOutputStream;
  *     The indexes below {@code dists/} are generated from the stored packages and kept in memory,
  *     they are regenerated whenever the packages of a distribution changed, no matter which api changed them.
  * </p>
+ * <p>
+ *     A remote repository proxies an upstream apt repository (see {@link DebianRemote}). A virtual repository generates its indexes from the indexes
+ *     of its members, the first member wins per package, version and architecture, and signs them with the key of this server like a local repository.
+ * </p>
  */
 public class DebianHandler extends FormatHandler {
 	
@@ -57,6 +63,10 @@ public class DebianHandler extends FormatHandler {
 	 * Number of earlier index generations whose {@code Packages} files stay reachable by hash.<br>
 	 */
 	private static final int BY_HASH_GENERATIONS = 10;
+	/**
+	 * The indexes of a virtual repository can contain a whole upstream distribution, fewer generations of them are kept in memory.<br>
+	 */
+	private static final int VIRTUAL_BY_HASH_GENERATIONS = 2;
 	private static final int MAX_VERSION_LENGTH = 128;
 	public static final String CONTENT_TYPE = "application/vnd.debian.binary-package";
 	private static final Pattern NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}");
@@ -72,11 +82,13 @@ public class DebianHandler extends FormatHandler {
 	private final Map<String, Object> locks = new ConcurrentHashMap<>();
 	private final Map<String, Object> repositoryLocks = new ConcurrentHashMap<>();
 	private volatile DebianSigningKey signingKey;
+	private final DebianRemote remote;
 	
 	public DebianHandler(@NonNull Services services) {
 		super(services);
 		// An existing key is loaded at startup, so a wrong passphrase or a broken key stops the start instead of failing every index request
 		this.signingKey = DebianSigningKey.loadExisting(services.config().debianSigningKey(), services.config().debianSigningPassphrase(), services.config().storagePath());
+		this.remote = new DebianRemote(services, this.remoteContent, this::signingKey);
 	}
 	
 	/**
@@ -107,6 +119,40 @@ public class DebianHandler extends FormatHandler {
 			entry.append("SHA512: ").append(file.sha512()).append('\n');
 		}
 		return entry.toString();
+	}
+	
+	/**
+	 * Returns the metadata of a package file: its distribution (if it is part of the pool path), component, architecture and control file.<br>
+	 */
+	@NonNull
+	static String fileMetadata(@Nullable String distribution, @NonNull String component, @NonNull String architecture, @NonNull Control control) {
+		ObjectNode metadata = Json.object();
+		if (distribution != null) {
+			metadata.put("distribution", distribution);
+		}
+		metadata.put("component", component);
+		metadata.put("architecture", architecture);
+		metadata.put("control", control.text());
+		return Json.write(metadata);
+	}
+	
+	/**
+	 * Returns the metadata of a package version from its control file: the first line of the description, the maintainer, the section and the homepage.<br>
+	 */
+	@NonNull
+	static String versionMetadata(@NonNull Control control) {
+		ObjectNode metadata = Json.object();
+		String description = control.get("Description");
+		if (description != null) {
+			metadata.put("description", description.lines().findFirst().orElse("").strip());
+		}
+		for (String field : List.of("Maintainer", "Section", "Homepage")) {
+			String value = control.get(field);
+			if (value != null) {
+				metadata.put(field.toLowerCase(Locale.ROOT), value);
+			}
+		}
+		return Json.write(metadata);
 	}
 	
 	@NonNull
@@ -162,7 +208,12 @@ public class DebianHandler extends FormatHandler {
 		List<String> segments = Requests.decodedSegments(rawPath);
 		String method = Requests.method(ctx);
 		boolean pool = !segments.isEmpty() && "pool".equals(segments.getFirst());
+		RepositoryClass kind = this.classOf(repository);
 		
+		if (kind != RepositoryClass.LOCAL && !"GET".equals(method) && !"HEAD".equals(method)) {
+			this.authorizeAny(ctx, repository, AccessLevel.READ);
+			throw readOnly();
+		}
 		if (("PUT".equals(method) || "POST".equals(method)) && pool && segments.size() >= 4) {
 			this.upload(ctx, repository, segments);
 			return;
@@ -178,21 +229,27 @@ public class DebianHandler extends FormatHandler {
 		
 		if (segments.equals(List.of("public.key"))) {
 			byte[] key = this.signingKey().armoredPublicKey().getBytes(StandardCharsets.US_ASCII);
-			this.serveBytes(ctx, key, "application/pgp-keys", null);
+			serveBytes(ctx, key, "application/pgp-keys", null);
 		} else if (pool) {
-			FileEntity file = this.services.artifacts().get(repository.name(), String.join("/", segments));
-			if (file == null) {
+			if (!this.servePool(ctx, access, kind, String.join("/", segments))) {
 				throw HttpError.notFound();
 			}
-			access.requireFound(AccessLevel.READ, file.packageName(), HttpError::notFound);
-			this.services.artifacts().serve(ctx, file, CONTENT_TYPE);
 		} else if (segments.size() >= 3 && "dists".equals(segments.getFirst())) {
 			// The signed indexes list every package of a distribution, they are shared by all callers and served by hash,
 			// so a caller restricted to some packages can not read them, it downloads its packages from the pool directly
 			if (!access.allows(AccessLevel.READ)) {
 				throw HttpError.forbidden("The indexes of repository " + repository.name() + " require read access to the whole repository");
 			}
-			this.index(ctx, repository, segments.get(1), segments.subList(2, segments.size()));
+			String distribution = segments.get(1);
+			List<String> rest = segments.subList(2, segments.size());
+			if (!NAME.matcher(distribution).matches()) {
+				throw HttpError.notFound();
+			}
+			switch (kind) {
+				case LOCAL -> this.index(ctx, repository, distribution, rest);
+				case REMOTE -> this.remote.serveIndex(ctx, repository, distribution, rest);
+				case VIRTUAL -> this.virtualIndex(ctx, access, distribution, rest);
+			}
 		} else {
 			throw HttpError.notFound();
 		}
@@ -213,14 +270,52 @@ public class DebianHandler extends FormatHandler {
 		return key;
 	}
 	
-	private void index(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String distribution, @NonNull List<String> rest) throws Exception {
-		if (!NAME.matcher(distribution).matches()) {
-			throw HttpError.notFound();
+	/**
+	 * Serves a file of the pool: the stored package of a local repository, the cached or upstream file of a remote repository,
+	 * or the file of the first member of a virtual repository that has it and allows the caller to read its package.<br>
+	 *
+	 * @return true if the request was served
+	 */
+	private boolean servePool(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull RepositoryClass kind, @NonNull String path) throws Exception {
+		switch (kind) {
+			case LOCAL -> {
+				FileEntity file = this.services.artifacts().get(access.repository().name(), path);
+				if (file == null || !access.allows(AccessLevel.READ, file.packageName())) {
+					return false;
+				}
+				this.services.artifacts().serve(ctx, file, CONTENT_TYPE);
+				return true;
+			}
+			case REMOTE -> {
+				return this.remote.servePool(ctx, access, path);
+			}
+			case VIRTUAL -> {
+				if (!access.allows(AccessLevel.READ, DebianRemote.packageName(path))) {
+					return false;
+				}
+				for (RepositoryAccess member : this.members(access.repository(), access.principal())) {
+					if (this.servePool(ctx, member, this.classOf(member.repository()), path)) {
+						return true;
+					}
+				}
+				return false;
+			}
 		}
+		return false;
+	}
+	
+	private void index(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String distribution, @NonNull List<String> rest) throws Exception {
 		Snapshot snapshot = this.snapshot(repository, distribution);
 		if (snapshot == null) {
 			throw HttpError.notFound("No such distribution: " + distribution);
 		}
+		serveSnapshot(ctx, snapshot, rest);
+	}
+	
+	/**
+	 * Serves a file of generated indexes, a {@code Packages} file of an earlier generation is still served by hash.<br>
+	 */
+	private static void serveSnapshot(@NonNull Context ctx, @NonNull Snapshot snapshot, @NonNull List<String> rest) {
 		String path = String.join("/", rest);
 		byte[] content = snapshot.files().get(path);
 		// Clients that support Acquire-By-Hash fetch {component}/binary-{arch}/by-hash/{algorithm}/{digest},
@@ -240,10 +335,10 @@ public class DebianHandler extends FormatHandler {
 		String name = rest.getLast();
 		String contentType = name.endsWith(".gz") ? "application/gzip" : "Release.gpg".equals(name) ? "application/pgp-signature" : "text/plain; charset=utf-8";
 		ctx.header("Cache-Control", "no-cache");
-		this.serveBytes(ctx, content, contentType, snapshot.date());
+		serveBytes(ctx, content, contentType, snapshot.date());
 	}
 	
-	private void serveBytes(@NonNull Context ctx, byte @NonNull [] content, @NonNull String contentType, @Nullable Instant lastModified) {
+	static void serveBytes(@NonNull Context ctx, byte @NonNull [] content, @NonNull String contentType, @Nullable Instant lastModified) {
 		String etag = "\"" + hex("SHA-256", content) + "\"";
 		ctx.header("ETag", etag);
 		if (lastModified != null) {
@@ -251,7 +346,7 @@ public class DebianHandler extends FormatHandler {
 		}
 		String ifNoneMatch = ctx.header("If-None-Match");
 		boolean etagMatches = ifNoneMatch != null && Arrays.stream(ifNoneMatch.split(",")).map(String::strip).anyMatch(value -> value.equals(etag) || value.equals("W/" + etag) || "*".equals(value));
-		if (etagMatches || (lastModified != null && ifNoneMatch == null && this.notModifiedSince(ctx.header("If-Modified-Since"), lastModified))) {
+		if (etagMatches || (lastModified != null && ifNoneMatch == null && notModifiedSince(ctx.header("If-Modified-Since"), lastModified))) {
 			ctx.status(304);
 			return;
 		}
@@ -262,7 +357,7 @@ public class DebianHandler extends FormatHandler {
 		}
 	}
 	
-	private boolean notModifiedSince(@Nullable String header, @NonNull Instant lastModified) {
+	private static boolean notModifiedSince(@Nullable String header, @NonNull Instant lastModified) {
 		if (header == null) {
 			return false;
 		}
@@ -329,16 +424,16 @@ public class DebianHandler extends FormatHandler {
 	 * created in the future, so a second change within one second waits for the next second instead.<br>
 	 */
 	@NonNull
-	private static Instant generationDate(@Nullable Snapshot previous) {
+	static Instant generationDate(@Nullable Instant previous) {
 		Instant date = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-		if (previous == null || date.isAfter(previous.date())) {
+		if (previous == null || date.isAfter(previous)) {
 			return date;
 		}
-		if (previous.date().isAfter(date.plusSeconds(1))) {
+		if (previous.isAfter(date.plusSeconds(1))) {
 			// The clock went back, waiting for it would block for as long as it jumped
-			return previous.date().plusSeconds(1);
+			return previous.plusSeconds(1);
 		}
-		Instant next = previous.date().plusSeconds(1);
+		Instant next = previous.plusSeconds(1);
 		try {
 			Thread.sleep(Math.max(1, Duration.between(Instant.now(), next).toMillis() + 1));
 		} catch (InterruptedException e) {
@@ -397,10 +492,7 @@ public class DebianHandler extends FormatHandler {
 				entries.get(component).computeIfAbsent(architecture, _ -> new TreeMap<>()).put(sortKey, entry);
 			}
 		}
-		Instant date = generationDate(previous);
-		
-		Map<String, byte[]> generated = new LinkedHashMap<>();
-		Map<String, byte[]> byHash = new HashMap<>();
+		Map<String, Map<String, List<String>>> packages = new TreeMap<>();
 		for (String component : entries.keySet()) {
 			for (String architecture : architectures) {
 				// Architecture independent packages are listed in binary-all and in every binary-{arch} (No-Support-for-Architecture-all)
@@ -408,9 +500,31 @@ public class DebianHandler extends FormatHandler {
 				if (!"all".equals(architecture)) {
 					listed.putAll(entries.get(component).getOrDefault(architecture, Collections.emptySortedMap()));
 				}
-				byte[] packages = String.join("\n", listed.values()).getBytes(StandardCharsets.UTF_8);
-				String directory = component + "/binary-" + architecture;
-				for (Map.Entry<String, byte[]> index : Map.of("Packages", packages, "Packages.gz", gzip(packages)).entrySet()) {
+				packages.computeIfAbsent(component, _ -> new TreeMap<>()).put(architecture, List.copyOf(listed.values()));
+			}
+		}
+		return this.build(repository.name(), distribution, packages, architectures, fingerprint, previous, BY_HASH_GENERATIONS);
+	}
+	
+	/**
+	 * Generates the signed indexes of a distribution from its {@code Packages} entries.<br>
+	 *
+	 * @param origin The origin and label of the {@code Release}, the name of the repository
+	 * @param packages The entries of each {@code Packages} file by component and architecture, each entry ends with a line break
+	 * @param generations The number of earlier generations whose indexes stay reachable by hash
+	 */
+	@NonNull
+	private Snapshot build(@NonNull String origin, @NonNull String distribution, @NonNull Map<String, Map<String, List<String>>> packages, @NonNull SortedSet<String> architectures,
+						   @NonNull String fingerprint, @Nullable Snapshot previous, int generations) {
+		Instant date = generationDate(previous == null ? null : previous.date());
+		
+		Map<String, byte[]> generated = new LinkedHashMap<>();
+		Map<String, byte[]> byHash = new HashMap<>();
+		for (Map.Entry<String, Map<String, List<String>>> component : packages.entrySet()) {
+			for (Map.Entry<String, List<String>> architecture : component.getValue().entrySet()) {
+				byte[] content = String.join("\n", architecture.getValue()).getBytes(StandardCharsets.UTF_8);
+				String directory = component.getKey() + "/binary-" + architecture.getKey();
+				for (Map.Entry<String, byte[]> index : Map.of("Packages", content, "Packages.gz", gzip(content)).entrySet()) {
 					generated.put(directory + "/" + index.getKey(), index.getValue());
 					byHash.put(directory + "/SHA256/" + hex("SHA-256", index.getValue()), index.getValue());
 					byHash.put(directory + "/SHA512/" + hex("SHA-512", index.getValue()), index.getValue());
@@ -419,13 +533,13 @@ public class DebianHandler extends FormatHandler {
 		}
 		
 		StringBuilder release = new StringBuilder();
-		release.append("Origin: ").append(repository.name()).append('\n');
-		release.append("Label: ").append(repository.name()).append('\n');
+		release.append("Origin: ").append(origin).append('\n');
+		release.append("Label: ").append(origin).append('\n');
 		release.append("Suite: ").append(distribution).append('\n');
 		release.append("Codename: ").append(distribution).append('\n');
 		release.append("Date: ").append(RELEASE_DATE.format(date)).append('\n');
 		release.append("Architectures: ").append(String.join(" ", architectures)).append('\n');
-		release.append("Components: ").append(String.join(" ", entries.keySet())).append('\n');
+		release.append("Components: ").append(String.join(" ", packages.keySet())).append('\n');
 		release.append("Acquire-By-Hash: yes\n");
 		release.append("No-Support-for-Architecture-all: Packages\n");
 		for (Map.Entry<String, String> algorithm : List.of(Map.entry("SHA256", "SHA-256"), Map.entry("SHA512", "SHA-512"))) {
@@ -439,13 +553,160 @@ public class DebianHandler extends FormatHandler {
 		generated.put("Release", releaseText.getBytes(StandardCharsets.UTF_8));
 		generated.put("Release.gpg", key.detachedSignature(releaseText.getBytes(StandardCharsets.UTF_8), date).getBytes(StandardCharsets.US_ASCII));
 		generated.put("InRelease", key.clearSign(releaseText, date).getBytes(StandardCharsets.UTF_8));
-		List<Map<String, byte[]>> generations = new ArrayList<>();
-		generations.add(Map.copyOf(byHash));
+		List<Map<String, byte[]>> kept = new ArrayList<>();
+		kept.add(Map.copyOf(byHash));
 		if (previous != null) {
-			generations.addAll(previous.byHash().subList(0, Math.min(previous.byHash().size(), BY_HASH_GENERATIONS)));
+			kept.addAll(previous.byHash().subList(0, Math.min(previous.byHash().size(), generations)));
 		}
-		return new Snapshot(fingerprint, date, Map.copyOf(generated), List.copyOf(generations));
+		return new Snapshot(fingerprint, date, Map.copyOf(generated), List.copyOf(kept));
 	}
+	
+	//region Virtual repositories
+	
+	/**
+	 * Serves a file of the generated indexes of a distribution of a virtual repository.<br>
+	 * The indexes merge the members the caller can read as a whole, a member the caller can only read in part is left out like the indexes of a local repository.
+	 * They are kept per set of merged members and generated again once a member changed, which is checked by the fingerprint of a local member
+	 * and the {@code Release} of a remote member, that is revalidated after the metadata time to live.<br>
+	 */
+	private void virtualIndex(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull String distribution, @NonNull List<String> rest) throws Exception {
+		RepositoryEntity repository = access.repository();
+		List<MemberIndex> members = new ArrayList<>();
+		StringBuilder state = new StringBuilder();
+		for (RepositoryAccess member : this.members(repository, access.principal())) {
+			if (!member.allows(AccessLevel.READ)) {
+				continue;
+			}
+			MemberIndex index = this.memberIndex(member.repository(), distribution);
+			if (index != null) {
+				members.add(index);
+				state.append(member.repository().name()).append('\0').append(index.state()).append('\n');
+			}
+		}
+		if (members.isEmpty()) {
+			throw HttpError.notFound("No such distribution: " + distribution);
+		}
+		String key = repository.name() + "\0" + distribution + "\0" + String.join(",", members.stream().map(member -> member.repository().name()).toList());
+		String fingerprint = hex("SHA-256", state.toString().getBytes(StandardCharsets.UTF_8));
+		Snapshot current = this.snapshots.get(key);
+		if (current == null || !current.fingerprint().equals(fingerprint)) {
+			synchronized (this.locks.computeIfAbsent(key, _ -> new Object())) {
+				current = this.snapshots.get(key);
+				if (current == null || !current.fingerprint().equals(fingerprint)) {
+					current = this.merge(repository, distribution, members, fingerprint, current);
+					this.snapshots.put(key, current);
+					this.pruneDeletedRepositories();
+				}
+			}
+		}
+		serveSnapshot(ctx, current, rest);
+	}
+	
+	/**
+	 * Returns the indexes of a distribution of a member of a virtual repository, null if the member does not have the distribution.<br>
+	 * A remote member whose {@code Release} does not verify against its upstream key is left out, the other members are still served.<br>
+	 */
+	@Nullable
+	private MemberIndex memberIndex(@NonNull RepositoryEntity member, @NonNull String distribution) throws Exception {
+		if (this.classOf(member) == RepositoryClass.LOCAL) {
+			Snapshot snapshot = this.snapshot(member, distribution);
+			if (snapshot == null) {
+				return null;
+			}
+			DebianIndex.Release release = DebianIndex.parseRelease(new String(snapshot.files().get("Release"), StandardCharsets.UTF_8));
+			return new MemberIndex(member, "local:" + snapshot.fingerprint(), release, snapshot, null, null);
+		}
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(member.name());
+		if (remote == null) {
+			return null;
+		}
+		try {
+			DebianRemote.UpstreamRelease release = this.remote.release(member, remote, distribution);
+			return release == null ? null : new MemberIndex(member, "remote:" + hex("SHA-256", release.text().getBytes(StandardCharsets.UTF_8)), release.index(), null, remote, release);
+		} catch (HttpError e) {
+			LOGGER.warn("Leaving member {} out of the indexes of {}: {}", member.name(), distribution, e.getMessage());
+			return null;
+		}
+	}
+	
+	/**
+	 * Merges the {@code Packages} entries of the members, the first member wins per package, version and architecture.<br>
+	 * The architectures are those of {@code ARTIFACTORY_DEBIAN_ARCHITECTURES} and of the local members, an architecture only a remote member lists is left out,
+	 * because a remote member can be a whole distribution of an upstream mirror and every architecture multiplies the size of the merged indexes.
+	 * The architecture independent entries of each member are listed in every architecture, as in a local repository.<br>
+	 */
+	@NonNull
+	private Snapshot merge(@NonNull RepositoryEntity repository, @NonNull String distribution, @NonNull List<MemberIndex> members, @NonNull String fingerprint, @Nullable Snapshot previous) throws Exception {
+		SortedSet<String> architectures = new TreeSet<>(this.services.config().debianArchitectures());
+		architectures.add("all");
+		SortedSet<String> components = new TreeSet<>();
+		for (MemberIndex member : members) {
+			if (member.snapshot() != null) {
+				architectures.addAll(member.release().architectures());
+			}
+			components.addAll(member.release().components());
+		}
+		Map<String, Map<String, LinkedHashMap<String, String>>> merged = new TreeMap<>();
+		for (MemberIndex member : members) {
+			for (String component : components) {
+				if (!member.release().components().contains(component)) {
+					continue;
+				}
+				List<String> independent = this.memberPackages(member, distribution, component, "all");
+				for (String architecture : architectures) {
+					LinkedHashMap<String, String> target = merged.computeIfAbsent(component, _ -> new TreeMap<>()).computeIfAbsent(architecture, _ -> new LinkedHashMap<>());
+					List<String> entries = new ArrayList<>("all".equals(architecture) ? List.of() : this.memberPackages(member, distribution, component, architecture));
+					entries.addAll(independent);
+					for (String entry : entries) {
+						String name = DebianIndex.field(entry, "Package");
+						String version = DebianIndex.field(entry, "Version");
+						String entryArchitecture = DebianIndex.field(entry, "Architecture");
+						if (name != null && version != null && entryArchitecture != null) {
+							target.putIfAbsent(name + "\0" + version + "\0" + entryArchitecture, entry);
+						}
+					}
+				}
+			}
+		}
+		Map<String, Map<String, List<String>>> packages = new TreeMap<>();
+		for (String component : components) {
+			for (String architecture : architectures) {
+				LinkedHashMap<String, String> entries = merged.getOrDefault(component, Map.of()).getOrDefault(architecture, new LinkedHashMap<>());
+				// Sorted like the indexes of a local repository, so the merged index does not change with the order the members list their entries in
+				packages.computeIfAbsent(component, _ -> new TreeMap<>()).put(architecture, new TreeMap<>(entries).values().stream().toList());
+			}
+		}
+		return this.build(repository.name(), distribution, packages, architectures, fingerprint, previous, VIRTUAL_BY_HASH_GENERATIONS);
+	}
+	
+	/**
+	 * Returns the {@code Packages} entries of a component and an architecture of a member, empty if the member has no such index.<br>
+	 */
+	@NonNull
+	private List<String> memberPackages(@NonNull MemberIndex member, @NonNull String distribution, @NonNull String component, @NonNull String architecture) throws Exception {
+		List<String> entries = new ArrayList<>();
+		if (member.snapshot() != null) {
+			byte[] content = member.snapshot().files().get(component + "/binary-" + architecture + "/Packages");
+			if (content != null) {
+				DebianIndex.paragraphs(new ByteArrayInputStream(content), entries::add);
+			}
+		} else {
+			this.remote.packages(member.repository(), Objects.requireNonNull(member.remote()), distribution, Objects.requireNonNull(member.upstream()), component, architecture, entries::add);
+		}
+		return entries;
+	}
+	
+	/**
+	 * The indexes of a distribution of a member of a virtual repository.<br>
+	 *
+	 * @param state Changes whenever the indexes of the member change
+	 * @param snapshot The generated indexes of a local member
+	 * @param remote The upstream configuration of a remote member
+	 * @param upstream The upstream release of a remote member
+	 */
+	private record MemberIndex(@NonNull RepositoryEntity repository, @NonNull String state, DebianIndex.@NonNull Release release, @Nullable Snapshot snapshot,
+							   @Nullable RemoteConfigEntity remote, DebianRemote.@Nullable UpstreamRelease upstream) {}
+	//endregion
 	
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<String> segments) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
@@ -471,26 +732,9 @@ public class DebianHandler extends FormatHandler {
 			String architecture = required(control, "Architecture", ARCHITECTURE);
 			String path = poolPath(distribution, component, packageName, version, architecture);
 			
-			ObjectNode fileMetadata = Json.object();
-			fileMetadata.put("distribution", distribution);
-			fileMetadata.put("component", component);
-			fileMetadata.put("architecture", architecture);
-			fileMetadata.put("control", control.text());
-			ObjectNode versionMetadata = Json.object();
-			String description = control.get("Description");
-			if (description != null) {
-				versionMetadata.put("description", description.lines().findFirst().orElse("").strip());
-			}
-			for (String field : List.of("Maintainer", "Section", "Homepage")) {
-				String value = control.get(field);
-				if (value != null) {
-					versionMetadata.put(field.toLowerCase(Locale.ROOT), value);
-				}
-			}
-			
 			boolean stored;
 			try {
-				stored = this.store(repository, path, blob, packageName, version, Json.write(fileMetadata), Json.write(versionMetadata), username(principal));
+				stored = this.store(repository, path, blob, packageName, version, fileMetadata(distribution, component, architecture, control), versionMetadata(control), username(principal));
 			} catch (SqlException e) {
 				// A concurrent upload of the same path committed first, identical content is not a conflict
 				FileEntity winner = SqlErrors.isUniqueViolation(e) ? this.services.artifacts().get(repository.name(), path) : null;

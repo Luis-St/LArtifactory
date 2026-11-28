@@ -401,12 +401,6 @@ class ProxyIntegrationTest {
 		assertEquals(this.base + "/cargo/cargo-all/api/v1/crates", Json.parse(this.expect(200, "GET", "/cargo/cargo-all/config.json", this.admin, null).body()).get("dl").asString());
 	}
 
-	@Test
-	void unsupportedTypesCanNotBeRemote() throws Exception {
-		assertEquals(400, this.send("POST", "/api/repositories", this.admin, "{\"name\":\"oci-remote\",\"type\":\"oci\",\"remote\":{\"url\":\"https://registry-1.docker.io\"}}").statusCode());
-		assertEquals(400, this.send("POST", "/api/repositories", this.admin, "{\"name\":\"debian-remote\",\"type\":\"debian\",\"remote\":{\"url\":\"https://deb.debian.org/debian\"}}").statusCode());
-	}
-
 	private HttpResponse<String> pypiUpload(String path, String name, String version, String fileName) throws IOException, InterruptedException {
 		String boundary = "----lartifactory" + UUID.randomUUID();
 		StringBuilder body = new StringBuilder();

@@ -182,14 +182,14 @@ export const api = {
 		description?: string;
 		publicRead: boolean;
 		allowRedeploy: boolean;
-		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string };
+		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string; upstreamKey?: string };
 		members?: string[];
 	}) => request<Repository>('POST', '/api/repositories', body),
 	updateRepository: (name: string, body: {
 		description?: string;
 		publicRead?: boolean;
 		allowRedeploy?: boolean;
-		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string };
+		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string; upstreamKey?: string };
 		members?: string[];
 	}) => request<Repository>('PATCH', `/api/repositories/${enc(name)}`, body),
 	deleteRepository: (name: string) => request<void>('DELETE', `/api/repositories/${enc(name)}`),

@@ -101,6 +101,16 @@ function allSetupSnippets(repository: Repository, username: string): Snippet[] {
 			];
 		case 'oci': {
 			const image = `${ociImage(repository)}/my-image`;
+			if (repository.kind !== 'LOCAL') {
+				// A remote of Docker Hub serves the official images without library/, e.g. {repository}/nginx
+				const hub = /docker\.io/.test(repository.remote?.url ?? '');
+				const pulled = hub ? `${ociImage(repository)}/nginx:latest` : `${image}:1.0`;
+				return [
+					{title: 'Login', code: `docker login ${ociRegistry(url)} -u ${username}`},
+					{title: 'Pull', code: `docker pull ${pulled}`},
+					{title: 'Dockerfile', code: `FROM ${pulled}`},
+				];
+			}
 			return [
 				{title: 'Login', code: `docker login ${ociRegistry(url)} -u ${username}`},
 				{title: 'Push', code: `docker tag my-image:1.0 ${image}:1.0\ndocker push ${image}:1.0`},
@@ -109,14 +119,19 @@ function allSetupSnippets(repository: Repository, username: string): Snippet[] {
 			];
 		}
 		case 'debian': {
+			// A remote repository without upstream key passes the indexes of the upstream through, apt verifies them with the key of the upstream
+			const passThrough = repository.kind === 'REMOTE' && !repository.remote?.upstreamKey;
+			const keyring = passThrough ? '/usr/share/keyrings/debian-archive-keyring.gpg' : `/etc/apt/keyrings/${id}.asc`;
 			// A public repository is read without credentials, apt then needs no auth.conf entry and the key no login
 			const snippets: Snippet[] = [
-				{title: 'Signing key', code: `sudo mkdir -p /etc/apt/keyrings\ncurl -fsSL${curlLogin} ${url}/public.key | sudo tee /etc/apt/keyrings/${id}.asc > /dev/null`},
+				passThrough
+					? {title: 'Signing key', code: `# The indexes of the upstream are passed through unchanged, apt verifies them with the key of the upstream\n# Replace ${keyring} below with the keyring of another upstream\nsudo apt install debian-archive-keyring`}
+					: {title: 'Signing key', code: `sudo mkdir -p /etc/apt/keyrings\ncurl -fsSL${curlLogin} ${url}/public.key | sudo tee /etc/apt/keyrings/${id}.asc > /dev/null`},
 				{
 					title: 'Source list',
-					code: `sudo tee /etc/apt/sources.list.d/${id}.sources > /dev/null <<'EOF'\nTypes: deb\nURIs: ${url}\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/${id}.asc\nEOF`,
+					code: `sudo tee /etc/apt/sources.list.d/${id}.sources > /dev/null <<'EOF'\nTypes: deb\nURIs: ${url}\nSuites: stable\nComponents: main\nSigned-By: ${keyring}\nEOF`,
 				},
-				{title: 'Source list (one line)', code: `echo "deb [signed-by=/etc/apt/keyrings/${id}.asc] ${url} stable main" | sudo tee /etc/apt/sources.list.d/${id}.list`},
+				{title: 'Source list (one line)', code: `echo "deb [signed-by=${keyring}] ${url} stable main" | sudo tee /etc/apt/sources.list.d/${id}.list`},
 			];
 			if (!open) {
 				snippets.push({

@@ -246,7 +246,10 @@ public final class Migrations {
 				.column(METADATA_FETCHED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
 				.primaryKey(METADATA_REPOSITORY, METADATA_KEY)
 			);
-		}, (builder, _) -> builder.dropTable(REMOTE_METADATA))
+		}, (builder, _) -> builder.dropTable(REMOTE_METADATA)),
+		migration(Version.of(2, 4, 0), "Upstream signing keys of remote Debian repositories", (builder, _) -> {
+			builder.addColumn(REMOTE_UPSTREAM_KEY, SqlTypes.TEXT);
+		}, (builder, _) -> builder.dropColumn(REMOTE_UPSTREAM_KEY))
 	);
 	
 	private Migrations() {}

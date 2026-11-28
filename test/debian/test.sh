@@ -128,6 +128,36 @@ if command -v docker > /dev/null && [[ "$(uname -m)" == "x86_64" ]]; then
 		docker exec "$APT_CONTAINER" apt-get -o Acquire::http::Proxy=false install -y --no-install-recommends lat-test-indep
 fi
 
+# Remote and virtual repositories proxying debian-local, the remote repository verifies the indexes with the key of this server and signs them again
+KEY_JSON="$(python3 -c 'import json, sys; print(json.dumps(open(sys.argv[1]).read()))' "$DEB_DIR/public.key")"
+create_proxies debian "$REPO_URL" ",\"upstreamKey\":$KEY_JSON"
+REMOTE_URL="$ARTIFACTORY_URL/debian/debian-remote"
+VIRTUAL_URL="$ARTIFACTORY_URL/debian/debian-virtual"
+curl -sS -u "lat-reader:$READER_TOKEN" -o "$DEB_DIR/RemoteInRelease" "$REMOTE_URL/dists/stable/InRelease"
+curl -sS -u "lat-reader:$READER_TOKEN" -o "$DEB_DIR/VirtualInRelease" "$VIRTUAL_URL/dists/stable/InRelease"
+if [[ -f "$DEB_DIR/keyring.gpg" ]]; then
+	check "remote InRelease is signed with the key of this server" gpgv --keyring "$DEB_DIR/keyring.gpg" "$DEB_DIR/RemoteInRelease"
+	check "virtual InRelease is signed with the key of this server" gpgv --keyring "$DEB_DIR/keyring.gpg" "$DEB_DIR/VirtualInRelease"
+fi
+check_contains "remote InRelease keeps the release of the upstream" "Origin: debian-local" "$(cat "$DEB_DIR/RemoteInRelease")"
+check_contains "remote index lists the packages of the upstream" "lat-test-app" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$REMOTE_URL/dists/stable/main/binary-amd64/Packages")"
+check_contains "virtual index lists the packages of the remote member" "Filename: pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_amd64.deb" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$VIRTUAL_URL/dists/stable/main/binary-amd64/Packages")"
+curl -sS -u "lat-reader:$READER_TOKEN" -o "$DEB_DIR/downloaded-virtual.deb" "$VIRTUAL_URL/pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_amd64.deb"
+check "package downloaded through the virtual repository matches the uploaded package" cmp "$DEB_DIR/lat-test-app_2.0.0-1_amd64.deb" "$DEB_DIR/downloaded-virtual.deb"
+check_contains "downloaded package is cached in the remote repository" '"lat-test-app"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian-remote/packages")"
+check_status "upload to the virtual repository is rejected" 405 -u "lat-ci:$CI_TOKEN" -T "$DEB_DIR/lat-test-lib_1.0.0-1_all.deb" "$VIRTUAL_URL/pool/stable/main/"
+if [[ -n "$APT_CONTAINER" ]]; then
+	cat > "$DEB_DIR/virtual.sh" <<-EOF
+		set -e
+		echo "deb [signed-by=/etc/apt/keyrings/lartifactory.asc] $VIRTUAL_URL stable main" > /tmp/virtual.list
+		printf 'machine %s\nlogin lat-reader\npassword %s\n' "$VIRTUAL_URL" "$READER_TOKEN" >> /etc/apt/auth.conf.d/lartifactory.conf
+		apt-get -o Acquire::http::Proxy=false -o Dir::Etc::sourcelist=/tmp/virtual.list -o Dir::Etc::sourceparts=- update
+		cd /tmp && apt-get -o Acquire::http::Proxy=false -o Dir::Etc::sourcelist=/tmp/virtual.list -o Dir::Etc::sourceparts=- download lat-test-app
+		ls /tmp/lat-test-app_2.0.0-1_amd64.deb
+	EOF
+	check "apt updates from and downloads through the virtual repository" docker exec "$APT_CONTAINER" bash /work/virtual.sh
+fi
+
 check_status "writer can not delete" 403 -u "lat-ci:$CI_TOKEN" -X DELETE "$REPO_URL/pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_arm64.deb"
 check_status "admin deletes a package file" 204 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$REPO_URL/pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_arm64.deb"
 check_not_contains "deleted package is removed from the index" "_arm64.deb" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$REPO_URL/dists/stable/main/binary-arm64/Packages")"

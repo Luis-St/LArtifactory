@@ -20,8 +20,8 @@ export function sortRepositories<T extends { name: string; type: RepositoryType 
 	return [...repositories].sort((a, b) => REPOSITORY_TYPES.indexOf(a.type) - REPOSITORY_TYPES.indexOf(b.type) || a.name.localeCompare(b.name));
 }
 
-/** The types that can be remote (proxy) and virtual (group) repositories. */
-export const PROXYABLE_TYPES: RepositoryType[] = ['maven', 'generic', 'npm', 'pypi', 'nuget', 'cargo'];
+/** The types that can be remote (proxy) and virtual (group) repositories, every type can. */
+export const PROXYABLE_TYPES: RepositoryType[] = ['maven', 'generic', 'npm', 'pypi', 'nuget', 'cargo', 'oci', 'debian'];
 
 /** An example upstream url per proxyable type, shown as placeholder and hint of the upstream url. */
 export const UPSTREAM_EXAMPLES: Partial<Record<RepositoryType, string>> = {
@@ -31,6 +31,8 @@ export const UPSTREAM_EXAMPLES: Partial<Record<RepositoryType, string>> = {
 	pypi: 'https://pypi.org/simple',
 	nuget: 'https://api.nuget.org/v3/index.json',
 	cargo: 'sparse+https://index.crates.io/',
+	oci: 'https://registry-1.docker.io',
+	debian: 'http://deb.debian.org/debian',
 };
 
 /** What the upstream url of a remote repository has to point to, per proxyable type. */
@@ -41,7 +43,12 @@ export const UPSTREAM_HINTS: Partial<Record<RepositoryType, string>> = {
 	pypi: 'Url of the simple index, a url without path gets /simple appended',
 	nuget: 'Url of the V3 service index (index.json)',
 	cargo: 'Url of the sparse index, with or without sparse+',
+	oci: 'Url of the registry without /v2/, official Docker Hub images get library/ added',
+	debian: 'Url of the apt repository, the directory that contains dists/ and pool/',
 };
+
+/** What the upstream key of a remote Debian repository does. */
+export const UPSTREAM_KEY_HINT = 'Optional armored public key of the upstream (e.g. from /usr/share/keyrings). With a key the upstream Release is verified and signed again with the key of this server, without one it is passed through and clients need the upstream key';
 
 /** npm and Cargo forbid overwriting a published version, the server rejects allowRedeploy for them. */
 export const IMMUTABLE_TYPES: RepositoryType[] = ['npm', 'cargo'];
@@ -84,6 +91,8 @@ export interface RemoteInfo {
 	cacheEnabled: boolean;
 	username: string | null;
 	hasPassword: boolean;
+	/** The public key a Debian upstream is verified with, null if its indexes are passed through unchanged. */
+	upstreamKey: string | null;
 }
 
 export interface Repository {

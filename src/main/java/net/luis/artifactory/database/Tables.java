@@ -111,6 +111,7 @@ public final class Tables {
 	public static final SqlColumn<RemoteConfigEntity, Boolean> REMOTE_CACHE_ENABLED = REMOTE_REPOSITORIES.column("cache_enabled", SqlTypes.BOOLEAN, RemoteConfigEntity::cacheEnabled, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_USERNAME = REMOTE_REPOSITORIES.column("username", SqlTypes.STRING.configure(SqlParameter.length(256)), RemoteConfigEntity::username);
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_PASSWORD = REMOTE_REPOSITORIES.column("password", SqlTypes.STRING.configure(SqlParameter.length(512)), RemoteConfigEntity::password);
+	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_UPSTREAM_KEY = REMOTE_REPOSITORIES.column("upstream_key", SqlTypes.TEXT, RemoteConfigEntity::upstreamKey);
 	
 	public static final SqlTable<RemoteMetadataEntity> REMOTE_METADATA = SqlTable.create(RemoteMetadataEntity.class, "remote_metadata");
 	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_REPOSITORY = REMOTE_METADATA.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), RemoteMetadataEntity::repository, col -> col.primaryKey().notNull());

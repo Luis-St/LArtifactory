@@ -25,11 +25,6 @@ public class RepositoryAdminHandler {
 	private static final int DEFAULT_FILE_LIMIT = 1000;
 	private static final int MAX_FILE_LIMIT = 5000;
 	public static final String TOTAL_COUNT_HEADER = "X-Total-Count";
-	/**
-	 * The types that can be remote and virtual repositories: OCI and Debian are missing, a Docker registry needs the token flow of its upstream
-	 * and a proxied apt repository would have to be signed again with the key of this server.<br>
-	 */
-	private static final Set<RepositoryType> PROXYABLE_TYPES = EnumSet.of(RepositoryType.MAVEN, RepositoryType.GENERIC, RepositoryType.NPM, RepositoryType.PYPI, RepositoryType.NUGET, RepositoryType.CARGO);
 	private final Services services;
 	
 	public RepositoryAdminHandler(@NonNull Services services) {
@@ -69,6 +64,34 @@ public class RepositoryAdminHandler {
 			throw HttpError.badRequest("remote.url must have at most 1024 characters");
 		}
 		return trimmed;
+	}
+	
+	/**
+	 * Validates the upstream key of a remote repository, only a Debian upstream signs its indexes with OpenPGP.<br>
+	 *
+	 * @return The key, empty if it is removed, null if the request does not change it
+	 */
+	@Nullable
+	private static String validateUpstreamKey(CreateRepositoryRequest.@NonNull Remote remote, @NonNull RepositoryType type) {
+		String key = remote.upstreamKey();
+		if (key == null) {
+			return null;
+		}
+		if (key.isBlank()) {
+			return "";
+		}
+		if (type != RepositoryType.DEBIAN) {
+			throw HttpError.badRequest("remote.upstreamKey is only supported by debian repositories");
+		}
+		if (key.length() > 1024 * 1024) {
+			throw HttpError.badRequest("remote.upstreamKey must have at most 1 MiB");
+		}
+		try {
+			OpenPgpVerifier.publicKeys(key);
+		} catch (IllegalArgumentException e) {
+			throw HttpError.badRequest("remote.upstreamKey is not an armored OpenPGP public key: " + e.getMessage());
+		}
+		return key.strip();
 	}
 	
 	@NonNull
@@ -179,7 +202,7 @@ public class RepositoryAdminHandler {
 	
 	@OpenApi(
 		summary = "Create a repository",
-		description = "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Remote (remote) and virtual (members) repositories: maven, generic, pypi, npm, nuget, cargo",
+		description = "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Every type can be a remote (remote) or a virtual (members) repository",
 		operationId = "createRepository",
 		path = "/api/repositories",
 		methods = HttpMethod.POST,
@@ -211,12 +234,11 @@ public class RepositoryAdminHandler {
 		if (remote && virtual) {
 			throw HttpError.badRequest("A repository can not be both remote and virtual");
 		}
-		if ((remote || virtual) && !PROXYABLE_TYPES.contains(type)) {
-			throw HttpError.badRequest("Remote and virtual repositories support the types " + PROXYABLE_TYPES.stream().map(RepositoryType::id).toList());
-		}
 		String remoteUrl = null;
+		String upstreamKey = null;
 		if (remote) {
 			remoteUrl = validateRemoteUrl(request.remote(), type);
+			upstreamKey = blankToNull(validateUpstreamKey(request.remote(), type));
 		}
 		if (virtual) {
 			this.validateMembers(request.members(), type);
@@ -226,7 +248,7 @@ public class RepositoryAdminHandler {
 		RemoteConfigEntity remoteConfig = null;
 		if (remote) {
 			CreateRepositoryRequest.Remote config = Objects.requireNonNull(request.remote());
-			remoteConfig = new RemoteConfigEntity(request.name(), Objects.requireNonNull(remoteUrl), Boolean.TRUE.equals(config.cacheEnabled()), blankToNull(config.username()), blankToNull(config.password()));
+			remoteConfig = new RemoteConfigEntity(request.name(), Objects.requireNonNull(remoteUrl), Boolean.TRUE.equals(config.cacheEnabled()), blankToNull(config.username()), blankToNull(config.password()), upstreamKey);
 		}
 		List<String> members = virtual ? normalizeMembers(Objects.requireNonNull(request.members())) : List.of();
 		RepositoryEntity repository = this.services.repositories().create(request.name(), type, kind, request.description(), Boolean.TRUE.equals(request.publicRead()), Boolean.TRUE.equals(request.allowRedeploy()), remoteConfig, members);
@@ -267,7 +289,9 @@ public class RepositoryAdminHandler {
 			boolean cacheEnabled = changes.cacheEnabled() != null ? changes.cacheEnabled() : stored != null && stored.cacheEnabled();
 			String username = changes.username() != null ? blankToNull(changes.username()) : stored == null ? null : stored.username();
 			String password = username == null ? null : changes.password() != null ? blankToNull(changes.password()) : stored == null ? null : stored.password();
-			remote = new RemoteConfigEntity(repository.name(), url, cacheEnabled, username, password);
+			String key = validateUpstreamKey(changes, type);
+			String upstreamKey = key != null ? blankToNull(key) : stored == null ? null : stored.upstreamKey();
+			remote = new RemoteConfigEntity(repository.name(), url, cacheEnabled, username, password, upstreamKey);
 		}
 		List<String> members = null;
 		if (request.members() != null) {

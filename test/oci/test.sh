@@ -93,6 +93,22 @@ PACKAGES="$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci-local
 check_contains "package api lists the image" '"name":"lartifactory/test-image"' "$PACKAGES"
 check_contains "package api lists the tags" '"latest":' "$PACKAGES"
 
+# Remote and virtual repositories proxying oci-local, the image is pulled through the virtual repository and cached by the remote repository
+create_proxies oci "$ARTIFACTORY_URL/oci/oci-local"
+VIRTUAL_IMAGE="$REGISTRY/oci-virtual/lartifactory/test-image"
+check "docker login as reader for the virtual repository" docker_login lat-reader "$READER_TOKEN"
+check "docker pulls test-image:1.1 through the virtual repository" docker pull "$VIRTUAL_IMAGE:1.1"
+check_equals "image pulled through the virtual repository has the content of 1.1" "hello from lartifactory-test-image 1.1" "$(image_file "$VIRTUAL_IMAGE:1.1" /hello.txt)"
+check_contains "pulled image is cached in the remote repository" '"name":"lartifactory/test-image"' "$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci-remote/packages")"
+check_equals "virtual tag list has the tags of the upstream" "['1.0', '1.1', 'latest']" "$(json_get "$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/v2/oci-virtual/lartifactory/test-image/tags/list")" "data['tags']")"
+check_contains "remote manifest has the digest of the upstream" "$DIGEST" "$(curl -sS -I "${READER[@]}" -H "Accept: $MANIFEST_TYPES" "$ARTIFACTORY_URL/v2/oci-remote/lartifactory/test-image/manifests/$DIGEST")"
+check "docker login with a write token for the virtual repository" docker_login lat-ci "$CI_TOKEN"
+check "docker tags the image for the virtual repository" docker tag "$VIRTUAL_IMAGE:1.1" "$VIRTUAL_IMAGE:2.0"
+check_fails "docker push to the virtual repository is rejected" docker push "$VIRTUAL_IMAGE:2.0"
+check_status "tag delete in the remote repository is unsupported" 405 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$ARTIFACTORY_URL/v2/oci-remote/lartifactory/test-image/manifests/1.1"
+docker rmi "$VIRTUAL_IMAGE:1.1" "$VIRTUAL_IMAGE:2.0" > /dev/null 2>&1
+docker logout "$REGISTRY" > /dev/null 2>&1
+
 # Delete
 check_status "reader can not delete a tag" 403 "${READER[@]}" -X DELETE "$API/manifests/latest"
 check_status "admin deletes the latest tag" 202 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$API/manifests/latest"

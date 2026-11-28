@@ -150,8 +150,7 @@ Checksum sidecars (`file.sha1`) are a Maven feature, a `generic` repository stor
 Besides normal local repositories, which store the artifacts that are published to them, a repository can be remote or virtual.
 A remote repository proxies an upstream and optionally caches what is fetched.
 A virtual repository aggregates several repositories and resolves reads across them in order.
-Remote and virtual repositories are read-only and support the types `maven`, `generic`, `npm`, `pypi`, `nuget` and `cargo`.
-`oci` and `debian` can not be remote, because a Docker registry needs the token flow of its upstream and a proxied apt repository would have to be signed again with the key of this server.
+Remote and virtual repositories are read-only and every type can be one, the protocol specific behaviour is described in the sections below.
 Publishing to them answers `405 Method Not Allowed`, because the request is valid but the repository does not support the method.
 A virtual repository has no deploy target either, because a publish that silently lands in one member is easy to misread as a publish to all of them,
 and every client can publish to the local repository directly.
@@ -191,12 +190,17 @@ because a password is never returned and the field therefore starts empty.
 ### Remote and virtual package repositories
 The package formats are proxied with their own protocol, the upstream url is the url a client of the format would use:
 
-| Type    | Upstream url                                                   | Proxied                                                                     |
-|---------|----------------------------------------------------------------|-----------------------------------------------------------------------------|
-| `npm`   | `https://registry.npmjs.org`                                   | packuments (full and abbreviated), versions, dist-tags, tarballs, search    |
-| `pypi`  | `https://pypi.org/simple`, a url without path gets `/simple`   | project pages (PEP 503 html and PEP 691 json), files                        |
-| `nuget` | `https://api.nuget.org/v3/index.json`                          | service index, flat container, nuspecs, registrations, search, autocomplete |
-| `cargo` | `https://index.crates.io` or `sparse+https://index.crates.io/` | `config.json`, sparse index files, crate downloads, search                  |
+| Type     | Upstream url                                                   | Proxied                                                                     |
+|----------|----------------------------------------------------------------|-----------------------------------------------------------------------------|
+| `npm`    | `https://registry.npmjs.org`                                   | packuments (full and abbreviated), versions, dist-tags, tarballs, search    |
+| `pypi`   | `https://pypi.org/simple`, a url without path gets `/simple`   | project pages (PEP 503 html and PEP 691 json), files                        |
+| `nuget`  | `https://api.nuget.org/v3/index.json`                          | service index, flat container, nuspecs, registrations, search, autocomplete |
+| `cargo`  | `https://index.crates.io` or `sparse+https://index.crates.io/` | `config.json`, sparse index files, crate downloads, search                  |
+| `oci`    | `https://registry-1.docker.io`, `https://ghcr.io`              | manifests and indexes, blobs, tag lists, referrers                          |
+| `debian` | `http://deb.debian.org/debian`                                 | `Release`, `InRelease`, `Packages` and the other indexes, pool files        |
+
+OCI and Debian repositories are described in [Remote and virtual OCI repositories](#remote-and-virtual-oci-repositories) and [Remote and virtual Debian repositories](#remote-and-virtual-debian-repositories),
+the rest of this section applies to the other package formats.
 
 ```bash
 # A virtual npm registry that serves the internal packages first and everything else from the public registry
@@ -260,6 +264,126 @@ A download from a virtual repository is served by the first member that has the 
 Listing an internal repository before a remote one does not prevent dependency confusion on its own:
 a public package with the name of an internal one adds its versions to the merged list, and a range like `*` may pick them.
 Internal packages therefore belong into a scope or a prefix that the public registry does not serve, or into a separate virtual repository.
+
+### Remote and virtual OCI repositories
+A remote OCI repository is a pull through cache of an upstream registry, such as Docker Hub, `ghcr.io` or a private registry.
+Its upstream url is the url of the registry without `/v2/`, and the image names below the repository are the image names of the upstream,
+so `docker pull repo.example.com/dockerhub/bitnami/nginx:latest` pulls `bitnami/nginx` from the remote repository `dockerhub`, as for a local repository.
+Docker Hub serves its official images only below `library/`, which the docker cli adds by itself when it talks to Docker Hub.
+A client that pulls through this server does not know that the upstream is Docker Hub, so for the hosts of Docker Hub a name without `/` gets `library/` added at the upstream,
+and `repo.example.com/dockerhub/nginx` pulls `library/nginx`.
+The image keeps the name the client pulled, so the cached image and the patterns of the grants use that name.
+A path prefix in the upstream url is kept, so a local repository of another LArtifactory instance can be proxied with `{base}/oci/{repo}`.
+
+```bash
+# A pull through cache of Docker Hub
+curl -u admin:password -X POST https://repo.example.com/api/repositories -H 'Content-Type: application/json' \
+	-d '{"name":"dockerhub","type":"oci","remote":{"url":"https://registry-1.docker.io","cacheEnabled":true}}'
+docker pull repo.example.com/dockerhub/nginx:latest
+```
+
+Registries answer a request without a token with a `Bearer` challenge, which names a token realm, a service and a scope.
+The token is fetched from the realm, anonymously or with the upstream credentials, and kept until 10 seconds before it expires,
+so the pull of an image with many layers fetches one token instead of one per request.
+Tokens are kept per image, upstream url and credentials, so a changed upstream configuration never uses a token of the old one.
+The realm is usually another host than the registry (`auth.docker.io` for `registry-1.docker.io`), and the upstream credentials are sent to it,
+because the registry names it as the place to authenticate and the docker cli does the same.
+The realm still has to be allowed by the rules for other hosts of the [package repositories](#remote-and-virtual-package-repositories) and has to be an https url if the upstream is one,
+so a registry can not make the server send the credentials to an internal address or over plain http.
+A registry that answers with a `Basic` challenge gets the upstream credentials directly, and the token is never sent to a redirect to another host,
+for example to the storage that Docker Hub redirects blob downloads to.
+
+A tag is resolved to a digest at the upstream with a `HEAD` request, which Docker Hub does not count towards its pull limit.
+The digest is stored as metadata document and used until it is older than `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`,
+and the stored digest is used while the upstream does not answer, for the same reason as the metadata of the other formats.
+The `Accept` header of the client is passed to the upstream, because the digest of a tag of a multi-arch image depends on the manifest types the client accepts.
+A stored digest of a type the client does not accept is resolved again with its `Accept` header, a client without one accepts every OCI and Docker manifest type.
+A manifest is fetched by digest, checked against the digest and served with the media type of the upstream.
+With `cacheEnabled` it is cached as version `sha256:{digest}` of the image and the resolved tags become its tags, so cached images show up in the web ui like pushed ones.
+A digest never changes, so a cached manifest is served without asking the upstream again.
+A blob is checked against its digest before it is cached and is stored at the same path as a pushed blob,
+so all images of the repository share it and the blob store keeps one copy of identical content across all repositories.
+A blob that does not match its digest is rejected with `502` and not cached, because the content is either corrupt or tampered with.
+The first download of a blob is therefore only answered once the whole blob was fetched and checked,
+which takes longer than streaming it for large layers, but a client never receives an unchecked blob from the cache.
+Without `cacheEnabled` manifests and blobs are passed through, the client checks the digest of every blob it pulls.
+`HEAD` requests for a blob that is not cached are answered by the upstream, so a client that checks whether a blob exists does not trigger its download.
+A caller restricted to some images gets a cached blob only if a cached manifest of the named image references it, otherwise the blob is requested from the upstream for that image,
+which answers only for a blob of that image, so the cache does not reveal the blobs of other images.
+
+The tag list is passed to the upstream with the page size and the last tag of the client, and the link to the next page points to the repository.
+While the upstream does not answer, the tags of the cached images are listed.
+The catalog lists the cached images, because Docker Hub and most public registries do not serve one.
+The referrers are passed to the upstream, an upstream without the referrers api answers `404`, and clients then use the tag schema of the referrers,
+which is resolved like any other tag.
+Pushes, tag changes and deletes answer `405` with the error code `UNSUPPORTED`, because they would have to change the upstream.
+A cached image or version is deleted with `DELETE /api/repositories/{name}/packages` or in the web ui with the `DELETE` level and is fetched again on the next pull.
+Blobs of a deleted manifest are removed by the maintenance job like the blobs of a local repository.
+
+A virtual OCI repository resolves a manifest or a blob in the order of its members and serves the first match, local or remote.
+Its tag list is the union of the tags of all members, the tags of a remote member are read from its upstream, and its catalog and referrers are the union of all members.
+A member only serves the images its patterns allow the caller to read, as for the other formats.
+A local repository listed first therefore decides which image a tag means, because the first member that knows the tag serves it.
+
+### Remote and virtual Debian repositories
+A remote Debian repository proxies an apt repository, its upstream url is the directory that contains `dists/` and `pool/`, for example `http://deb.debian.org/debian`.
+The upstream signs its `Release` with its own key, so a proxied repository can either pass the indexes through unchanged, which makes clients trust the key of the upstream,
+or verify them against the key of the upstream and sign them again with the key of this server.
+A remote repository with `remote.upstreamKey`, the armored public key of the upstream, verifies and signs again, one without it passes the indexes through.
+Verifying is the better default where the key is known, because clients then trust one key for every repository of this server,
+the same sources line works for local, remote and virtual repositories, and the server rejects a tampered upstream before anything is cached.
+Passing through still works without any setup, for example with the `debian-archive-keyring` that every Debian system has,
+so a repository is usable before its administrator configured a key.
+Only verifying would make every remote repository unusable until a key was configured, only passing through would make clients trust one key per upstream and leave the cache unverified.
+
+```bash
+# A remote repository of the Debian archive, verified with the key of the archive and signed again with the key of this server
+gpg --export --armor --no-default-keyring --keyring /usr/share/keyrings/debian-archive-keyring.gpg > debian-archive.asc
+curl -u admin:password -X POST https://repo.example.com/api/repositories -H 'Content-Type: application/json' \
+	-d "{\"name\":\"debian\",\"type\":\"debian\",\"remote\":{\"url\":\"http://deb.debian.org/debian\",\"cacheEnabled\":true,\"upstreamKey\":$(jq -Rs . debian-archive.asc)}}"
+echo "deb [signed-by=/etc/apt/keyrings/lartifactory.asc] https://repo.example.com/debian/debian trixie main" | sudo tee /etc/apt/sources.list.d/debian-proxy.list
+```
+
+The `InRelease` of a distribution is verified as a cleartext signed document, an upstream without `InRelease` is verified with `Release` and `Release.gpg`.
+The Debian archive signs with several keys at once, a document is valid if one of its signatures was made by a key of `upstreamKey` that is not revoked.
+A fetched document that does not verify is not stored, so it never replaces the stored valid one, and is answered with `502` if no valid document is stored.
+The stored document is verified again on every use, so a changed `upstreamKey` applies to the stored documents as well.
+The text of the `Release` stays as the upstream signed it and only the signature is replaced, so the hashes it lists still match the files of the upstream and no index has to be generated.
+The `Release`, `InRelease` and `Release.gpg` documents follow `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES` with the stale fallback of the other formats.
+Every other file below `dists/` is only served if the `Release` lists it, and is checked against the size and the SHA-256 the `Release` declares before it is served,
+also when the indexes are passed through, because apt would reject a mismatching index anyway.
+A mismatch is answered with `502` and not cached.
+The indexes are requested by path and by hash (`by-hash/SHA256/` and `by-hash/SHA512/`) and cached at `dists/{distribution}/{directory}/by-hash/SHA256/{hex}`,
+where they never change, and they are fetched from the `by-hash` location of the upstream if its `Release` enables `Acquire-By-Hash`.
+The cached indexes that neither the current nor the previous `Release` lists are deleted once the upstream published a new `Release`,
+because the indexes of the previous one are still requested by a client that fetched the previous `InRelease`.
+They are stored as files of the repository instead of metadata documents, because they are binary and can have tens of megabytes,
+so they show up in the file list and count towards the storage quota, but they are indexes and are not counted as downloads.
+Without `cacheEnabled` an index is still fetched into storage to check it before it is served, but not recorded, and the maintenance job removes it.
+
+A file of the pool is checked against the SHA-256 and the size of the cached `Packages` index that lists it before it is cached,
+and it is recorded as version of its package with the name, version and architecture of its control file, as an uploaded package.
+A pool file that no cached index lists, for example after its index was deleted, is streamed without caching it, apt checks its hash against the index the client has.
+Access patterns apply to the pool files by the package name in the file name, the indexes need read access to the whole repository as for a local repository.
+Indexes compressed with `bz2`, `lzma` or `zstd` are served and checked like the others, but only `gz`, `xz` and uncompressed indexes are read to verify pool files,
+because apt prefers `xz` and `gz` and the Debian archive publishes both.
+Flat repositories without `dists/` are not supported.
+
+A virtual Debian repository generates `Packages` and `Packages.gz` for each component and architecture from the indexes of its members,
+the first member wins per package, version and architecture, and signs them with the key of this server like the indexes of a local repository.
+The entries of a remote member are read from the verified or passed through indexes of its upstream,
+a remote member without `upstreamKey` is therefore merged without verifying its upstream, only its hashes are checked.
+A remote member whose `Release` does not verify is left out and the other members are still served, because one broken upstream should not break the whole repository.
+The architectures are those of `ARTIFACTORY_DEBIAN_ARCHITECTURES` and of the local members, an architecture only a remote member lists is left out,
+because a remote member can be a whole distribution of a mirror, and every architecture adds an index with all of its packages to the memory of the server.
+The indexes are generated again once the indexes of a member changed, which is detected by the content of a local member and by the `Release` of a remote member,
+which is revalidated after the metadata time to live.
+They are kept in memory per set of merged members, and only the last 2 generations stay reachable by hash instead of 10,
+because merged indexes of a mirror are much larger than the indexes of a local repository.
+Merging a whole Debian distribution therefore needs several hundred megabytes of memory, a large mirror is better used through a remote repository directly,
+and a virtual repository better combines internal repositories with small external ones.
+Only members the caller can read as a whole are merged, a member the caller can only read in part is left out like the indexes of a local repository.
+A file of the pool is served by the first member that has it and allows the caller to read its package.
 
 ### Storage quotas
 A repository can have a storage quota, the setting `storage.max-size` in bytes, which limits the total size of its files.
@@ -630,8 +754,9 @@ The package and file lists are paged, the total number of entries is returned in
 A page holds at most 500 packages or 5000 files, so a single request can not load a whole large repository into memory.
 The audit log and the cross repository package and file lists are paged the same way.
 Errors of the management api are an `ErrorResponse` json object, the package protocols keep the plain text errors their clients expect.
-A remote repository is created and updated with `remote.url`, `remote.cacheEnabled`, `remote.username` and `remote.password`,
+A remote repository is created and updated with `remote.url`, `remote.cacheEnabled`, `remote.username`, `remote.password` and, for Debian, `remote.upstreamKey`,
 the password is never returned, the response only says whether one is stored (`hasPassword`).
+The upstream key is a public key and returned as `upstreamKey`, an empty `upstreamKey` removes it and an omitted one keeps it.
 The full api is documented in `openapi.json` and served by Swagger UI at `/swagger`.
 
 ```bash

@@ -437,6 +437,21 @@ public class ArtifactService {
 		return true;
 	}
 	
+	/**
+	 * Deletes a cached copy of a remote repository that its upstream replaced, without firing a delete webhook, it was never published.<br>
+	 */
+	public boolean deleteCached(@NonNull String repository, @NonNull String path) throws SqlException {
+		return this.transaction(work -> {
+			FileEntity file = get(work.sql(), repository, path);
+			if (file == null) {
+				return false;
+			}
+			work.sql().from(FILES).delete().where(fileCondition(repository, path)).execute();
+			work.removed(List.of(file));
+			return true;
+		});
+	}
+
 	@NonNull
 	public List<FileEntity> deletePrefix(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String prefix) throws SqlException {
 		List<FileEntity> files = list(work.sql(), repository, prefix, 0, Long.MAX_VALUE);

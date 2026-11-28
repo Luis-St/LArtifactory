@@ -1,5 +1,6 @@
 package net.luis.artifactory.repository;
 
+import net.luis.artifactory.database.Conditions;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.settings.RepositorySettingsService;
 import net.luis.utils.io.database.Sql;
@@ -44,7 +45,7 @@ public class RepositoryService {
 	@NonNull
 	private static RemoteConfigEntity normalize(@NonNull RemoteConfigEntity remote) {
 		String url = remote.url().endsWith("/") ? remote.url().substring(0, remote.url().length() - 1) : remote.url();
-		return new RemoteConfigEntity(remote.repository(), url, remote.cacheEnabled(), remote.username(), remote.password());
+		return new RemoteConfigEntity(remote.repository(), url, remote.cacheEnabled(), remote.username(), remote.password(), remote.upstreamKey());
 	}
 	
 	@NonNull
@@ -138,8 +139,14 @@ public class RepositoryService {
 				update.where(Sql.equalTo(REPOSITORY_NAME, name)).execute();
 			}
 			if (remote != null) {
+				RemoteConfigEntity stored = transaction.from(REMOTE_REPOSITORIES).select().where(Sql.equalTo(REMOTE_REPOSITORY, name)).fetchOneOrNull();
+				RemoteConfigEntity normalized = normalize(remote);
+				// The documents of another upstream link other artifacts, they are fetched again from the new upstream
+				if (stored == null || !stored.url().equals(normalized.url())) {
+					transaction.from(REMOTE_METADATA).delete().where(Sql.equalTo(METADATA_REPOSITORY, name)).execute();
+				}
 				transaction.from(REMOTE_REPOSITORIES).delete().where(Sql.equalTo(REMOTE_REPOSITORY, name)).execute();
-				transaction.from(REMOTE_REPOSITORIES).insert(normalize(remote)).execute();
+				transaction.from(REMOTE_REPOSITORIES).insert(normalized).execute();
 			}
 			if (members != null) {
 				transaction.from(VIRTUAL_MEMBERS).delete().where(Sql.equalTo(VIRTUAL_REPOSITORY, name)).execute();
@@ -179,6 +186,7 @@ public class RepositoryService {
 			work.sql().from(DIST_TAGS).delete().where(Sql.equalTo(TAG_REPOSITORY, name)).execute();
 			work.sql().from(GRANTS).delete().where(Sql.equalTo(GRANT_REPOSITORY, name)).execute();
 			work.sql().from(REMOTE_REPOSITORIES).delete().where(Sql.equalTo(REMOTE_REPOSITORY, name)).execute();
+			work.sql().from(REMOTE_METADATA).delete().where(Sql.equalTo(METADATA_REPOSITORY, name)).execute();
 			// Remove the repository both as a virtual repository and as a member of other virtual repositories
 			work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
 			work.sql().from(REPOSITORY_KINDS).delete().where(Sql.equalTo(KIND_REPOSITORY, name)).execute();
@@ -222,6 +230,14 @@ public class RepositoryService {
 			transaction.from(REMOTE_METADATA).insert(metadata, METADATA_REPOSITORY, METADATA_KEY).execute();
 			return null;
 		});
+	}
+	
+	/**
+	 * Returns the keys of the metadata documents of a remote repository that start with the prefix.<br>
+	 */
+	@NonNull
+	public List<String> remoteMetadataKeys(@NonNull String name, @NonNull String prefix) throws SqlException {
+		return this.database.from(REMOTE_METADATA).select(METADATA_KEY).where(SqlCondition.allOf(Sql.equalTo(METADATA_REPOSITORY, name), Conditions.startsWith(METADATA_KEY, prefix))).fetch();
 	}
 	
 	/**

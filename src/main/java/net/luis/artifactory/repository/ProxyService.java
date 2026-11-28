@@ -109,6 +109,25 @@ public class ProxyService {
 	 */
 	@Nullable
 	public Response open(@NonNull RemoteConfigEntity remote, @NonNull URI uri, @NonNull Map<String, String> headers) {
+		Response response = this.send(remote, "GET", uri, headers, null);
+		if (response != null && response.status() != 200 && response.status() != 304) {
+			response.closeQuietly();
+			return null;
+		}
+		return response;
+	}
+	
+	/**
+	 * Sends a request for a remote repository and returns the final response of any status, redirects are followed as for {@link #open(RemoteConfigEntity, URI, Map)}.<br>
+	 * A response with a status other than 200, 206 and 304 has an empty body, its headers (e.g. the {@code WWW-Authenticate} of a 401) are kept.<br>
+	 *
+	 * @param method The request method, {@code GET} or {@code HEAD}
+	 * @param authorization The {@code Authorization} header for the origin of the url, e.g. the bearer token of a registry or the credentials for its token realm,
+	 * it is not sent to a redirect to another origin. Null sends the upstream credentials to the origin of the upstream url instead
+	 * @return The response, null if the url is not allowed, too large or the request fails
+	 */
+	@Nullable
+	public Response send(@NonNull RemoteConfigEntity remote, @NonNull String method, @NonNull URI uri, @NonNull Map<String, String> headers, @Nullable String authorization) {
 		URI upstream;
 		try {
 			upstream = URI.create(remote.url());
@@ -123,7 +142,7 @@ public class ProxyService {
 					LOGGER.warn("Not requesting {} for repository {}, the host is not allowed for the upstream {}", current, remote.repository(), remote.url());
 					return null;
 				}
-				HttpResponse<InputStream> response = this.httpClient.send(this.request(remote, upstream, current, headers), HttpResponse.BodyHandlers.ofInputStream());
+				HttpResponse<InputStream> response = this.httpClient.send(this.request(remote, upstream, uri, current, method, headers, authorization), HttpResponse.BodyHandlers.ofInputStream());
 				int status = response.statusCode();
 				if (REDIRECTS.contains(status)) {
 					response.body().close();
@@ -139,9 +158,9 @@ public class ProxyService {
 					current = next;
 					continue;
 				}
-				if (status != 200 && status != 304) {
+				if (status != 200 && status != 206 && status != 304) {
 					response.body().close();
-					return null;
+					return new Response(status, InputStream.nullInputStream(), response.headers().firstValue("Content-Type").orElse(null), -1, null, null, current, response.headers());
 				}
 				return this.response(remote, current, response);
 			}
@@ -157,18 +176,30 @@ public class ProxyService {
 	}
 	
 	@NonNull
-	private HttpRequest request(@NonNull RemoteConfigEntity remote, @NonNull URI upstream, @NonNull URI uri, @NonNull Map<String, String> headers) {
+	private HttpRequest request(@NonNull RemoteConfigEntity remote, @NonNull URI upstream, @NonNull URI origin, @NonNull URI uri, @NonNull String method, @NonNull Map<String, String> headers, @Nullable String authorization) {
 		HttpRequest.Builder builder = HttpRequest.newBuilder()
 			.uri(uri)
 			.timeout(REQUEST_TIMEOUT)
 			.header("User-Agent", "LArtifactory-Proxy")
-			.GET();
+			.method(method, HttpRequest.BodyPublishers.noBody());
 		headers.forEach(builder::header);
-		if (remote.username() != null && !remote.username().isBlank() && UpstreamPolicy.sameOrigin(upstream, uri)) {
-			String credentials = remote.username() + ":" + (remote.password() == null ? "" : remote.password());
-			builder.header("Authorization", "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+		if (authorization != null) {
+			if (UpstreamPolicy.sameOrigin(origin, uri)) {
+				builder.header("Authorization", authorization);
+			}
+		} else if (remote.username() != null && !remote.username().isBlank() && UpstreamPolicy.sameOrigin(upstream, uri)) {
+			builder.header("Authorization", basic(remote));
 		}
 		return builder.build();
+	}
+	
+	/**
+	 * The basic authorization of the upstream credentials of a remote repository.<br>
+	 */
+	@NonNull
+	public static String basic(@NonNull RemoteConfigEntity remote) {
+		String credentials = Objects.requireNonNullElse(remote.username(), "") + ":" + (remote.password() == null ? "" : remote.password());
+		return "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
 	}
 	
 	@Nullable
@@ -182,7 +213,8 @@ public class ProxyService {
 		String encoding = response.headers().firstValue("Content-Encoding").orElse("identity").strip().toLowerCase(Locale.ROOT);
 		InputStream body = new IdleTimeoutInputStream(response.body(), BODY_IDLE_TIMEOUT);
 		if ("gzip".equals(encoding) || "x-gzip".equals(encoding)) {
-			body = response.statusCode() == 304 ? body : new GZIPInputStream(body);
+			// A revalidation and a HEAD request have no body to decode
+			body = response.statusCode() == 304 || "HEAD".equals(response.request().method()) ? body : new GZIPInputStream(body);
 			length = -1;
 		} else if (!"identity".equals(encoding)) {
 			body.close();
@@ -192,23 +224,39 @@ public class ProxyService {
 		String contentType = response.headers().firstValue("Content-Type").orElse(null);
 		String etag = response.headers().firstValue("ETag").orElse(null);
 		String lastModified = response.headers().firstValue("Last-Modified").orElse(null);
-		return new Response(response.statusCode(), new LimitedInputStream(body, this.maxBytes, uri.toString()), contentType, length, etag, lastModified, uri);
+		return new Response(response.statusCode(), new LimitedInputStream(body, this.maxBytes, uri.toString()), contentType, length, etag, lastModified, uri, response.headers());
 	}
 	
 	/**
 	 * A streamed upstream response.<br>
 	 *
-	 * @param status 200, or 304 if a revalidation found the content unchanged (the body is then empty)
+	 * @param status 200, or 304 if a revalidation found the content unchanged (the body is then empty), another status only for {@link #send} (the body is then empty)
 	 * @param contentLength The announced length of the body, -1 if unknown
 	 * @param etag The entity tag of the content, used to revalidate it
 	 * @param lastModified The {@code Last-Modified} header of the content, used to revalidate it
 	 * @param uri The url that answered, after redirects, relative links of the content resolve against it
+	 * @param headers All headers of the response
 	 */
-	public record Response(int status, @NonNull InputStream body, @Nullable String contentType, long contentLength, @Nullable String etag, @Nullable String lastModified, @NonNull URI uri) implements Closeable {
+	public record Response(int status, @NonNull InputStream body, @Nullable String contentType, long contentLength, @Nullable String etag, @Nullable String lastModified, @NonNull URI uri,
+						   @NonNull HttpHeaders headers) implements Closeable {
+		
+		/**
+		 * Returns the first value of a header, null if the response has none.<br>
+		 */
+		@Nullable
+		public String header(@NonNull String name) {
+			return this.headers.firstValue(name).orElse(null);
+		}
 		
 		@Override
 		public void close() throws IOException {
 			this.body.close();
+		}
+		
+		public void closeQuietly() {
+			try {
+				this.body.close();
+			} catch (IOException ignored) {}
 		}
 	}
 	

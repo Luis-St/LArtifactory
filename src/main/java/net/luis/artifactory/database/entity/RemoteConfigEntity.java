@@ -12,11 +12,13 @@ import org.jspecify.annotations.Nullable;
  * @param cacheEnabled Whether fetched artifacts are stored locally
  * @param username Optional username for upstream basic authentication
  * @param password Optional password for upstream basic authentication
+ * @param upstreamKey Optional armored OpenPGP public key the upstream signs its indexes with, only used by Debian repositories
  */
 public record RemoteConfigEntity(
 	@NonNull String repository,
 	@NonNull String url,
 	boolean cacheEnabled,
 	@Nullable String username,
-	@Nullable String password
+	@Nullable String password,
+	@Nullable String upstreamKey
 ) {}

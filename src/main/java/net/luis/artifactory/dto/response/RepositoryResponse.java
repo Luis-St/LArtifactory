@@ -36,17 +36,20 @@ public record RepositoryResponse(
 	
 	/**
 	 * Upstream info of a remote repository, the password is never exposed.<br>
+	 *
+	 * @param upstreamKey The public key the upstream of a Debian repository is verified with, it is public and returned as stored
 	 */
 	public record RemoteInfo(
 		@NonNull String url,
 		boolean cacheEnabled,
 		@Nullable String username,
-		boolean hasPassword
+		boolean hasPassword,
+		@Nullable String upstreamKey
 	) {
 		
 		@NonNull
 		public static RemoteInfo of(@NonNull RemoteConfigEntity entity) {
-			return new RemoteInfo(entity.url(), entity.cacheEnabled(), entity.username(), entity.password() != null && !entity.password().isEmpty());
+			return new RemoteInfo(entity.url(), entity.cacheEnabled(), entity.username(), entity.password() != null && !entity.password().isEmpty(), entity.upstreamKey());
 		}
 	}
 }

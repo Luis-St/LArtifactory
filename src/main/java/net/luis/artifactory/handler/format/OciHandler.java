@@ -8,12 +8,16 @@ import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.repository.ProxyService;
+import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -46,9 +50,15 @@ import java.util.regex.Pattern;
  *     <li>{@code {image}/manifests/sha256/{hex}}: manifests and indexes, recorded as version {@code sha256:{hex}} of the package {@code {image}}</li>
  *     <li>tags are dist tags of the package pointing to a manifest digest</li>
  * </ul>
+ * <p>
+ *     A remote repository is a pull through cache of an upstream registry: manifests and blobs are cached by digest in the same layout,
+ *     tags are resolved at the upstream once their stored digest is older than the metadata time to live.
+ *     A virtual repository resolves manifests and blobs in the order of its members and lists the union of their tags and images.
+ * </p>
  */
 public class OciHandler extends FormatHandler {
 	
+	private static final Logger LOGGER = LoggerFactory.getLogger(OciHandler.class);
 	private static final Pattern NAME = Pattern.compile("[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*");
 	private static final Pattern TAG = Pattern.compile("[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}");
 	private static final Pattern DIGEST = Pattern.compile("sha256:[a-f0-9]{64}");
@@ -59,6 +69,11 @@ public class OciHandler extends FormatHandler {
 	private static final long MAX_MANIFEST_SIZE = 4 * 1024 * 1024;
 	private static final int MAX_UPLOAD_SESSIONS = 1024;
 	private static final int DEFAULT_PAGE_SIZE = 1000;
+	/**
+	 * The tag list of an upstream is read in pages, a virtual repository merges at most this many pages per member.<br>
+	 */
+	private static final int MAX_UPSTREAM_TAG_PAGES = 20;
+	private static final int MAX_UPSTREAM_DOCUMENT = 16 * 1024 * 1024;
 	/**
 	 * Matches the age at which the blob store deletes the temporary file of an upload.<br>
 	 */
@@ -92,9 +107,11 @@ public class OciHandler extends FormatHandler {
 	private static final Set<String> INDEX_TYPES = Set.of(OCI_INDEX, DOCKER_MANIFEST_LIST);
 	private static final Set<String> MANIFEST_TYPES = Set.of(OCI_MANIFEST, OCI_INDEX, DOCKER_MANIFEST, DOCKER_MANIFEST_LIST);
 	private final Map<String, UploadSession> uploads = new ConcurrentHashMap<>();
+	private final OciUpstream upstream;
 	
 	public OciHandler(@NonNull Services services) {
 		super(services);
+		this.upstream = new OciUpstream(services);
 	}
 	
 	@NonNull
@@ -172,6 +189,76 @@ public class OciHandler extends FormatHandler {
 			ctx.header("Link", "<" + url + "?n=" + size + "&last=" + java.net.URLEncoder.encode(page.getLast(), java.nio.charset.StandardCharsets.UTF_8) + ">; rel=\"next\"");
 		}
 		return page;
+	}
+	
+	/**
+	 * Whether an {@code Accept} header accepts the media type, a missing header accepts everything.<br>
+	 */
+	static boolean accepts(@Nullable String accept, @Nullable String mediaType) {
+		if (accept == null || accept.isBlank() || mediaType == null) {
+			return true;
+		}
+		for (String entry : accept.split(",")) {
+			String type = entry.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+			if (type.equals(mediaType) || "*/*".equals(type) || "application/*".equals(type)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	/**
+	 * Returns the query of the next page of a {@code Link} header of a paginated list, null if the header links no next page.<br>
+	 */
+	@Nullable
+	static String nextQuery(@Nullable String link) {
+		if (link == null) {
+			return null;
+		}
+		for (String entry : link.split(",(?=\\s*<)")) {
+			int start = entry.indexOf('<');
+			int end = entry.indexOf('>', start + 1);
+			if (start < 0 || end < 0 || !entry.substring(end).replace(" ", "").contains("rel=\"next\"")) {
+				continue;
+			}
+			String target = entry.substring(start + 1, end);
+			int question = target.indexOf('?');
+			return question < 0 ? null : target.substring(question + 1);
+		}
+		return null;
+	}
+	
+	/**
+	 * Returns the metadata of a manifest stored with its version: the media type, the referenced blobs, the artifact type, the subject and the annotations.<br>
+	 * The blobs of an index are empty, its manifests reference them.<br>
+	 */
+	@NonNull
+	static ObjectNode manifestMetadata(@NonNull JsonNode manifest, @NonNull String mediaType) {
+		ObjectNode metadata = Json.object();
+		metadata.put("mediaType", mediaType);
+		ArrayNode blobs = metadata.putArray("blobs");
+		if (!INDEX_TYPES.contains(mediaType)) {
+			for (String digest : referencedBlobs(manifest)) {
+				if (DIGEST.matcher(digest).matches()) {
+					blobs.add(digest);
+				}
+			}
+		}
+		String artifactType = Json.text(manifest, "artifactType");
+		if (artifactType == null && OCI_MANIFEST.equals(mediaType)) {
+			artifactType = Json.text(manifest.path("config"), "mediaType");
+		}
+		if (artifactType != null) {
+			metadata.put("artifactType", artifactType);
+		}
+		String subject = Json.text(manifest.path("subject"), "digest");
+		if (subject != null && DIGEST.matcher(subject).matches()) {
+			metadata.put("subject", subject);
+		}
+		if (manifest.path("annotations").isObject()) {
+			metadata.set("annotations", manifest.get("annotations"));
+		}
+		return metadata;
 	}
 	
 	@NonNull
@@ -355,13 +442,16 @@ public class OciHandler extends FormatHandler {
 			this.ping(ctx);
 		} else if (rest.equals(List.of("token")) && !this.isRoot(ctx)) {
 			this.token(ctx);
+		} else if (!read && this.classOf(repository) != RepositoryClass.LOCAL) {
+			// Pushes, tag changes and deletes would change the upstream or the members, cached content is deleted with the management api
+			this.authorizeAny(ctx, repository, AccessLevel.READ);
+			throw readOnly();
 		} else if (rest.equals(List.of("_catalog")) && !this.isRoot(ctx)) {
 			if (!read) {
 				throw HttpError.methodNotAllowed();
 			}
 			RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
-			SortedSet<String> names = new TreeSet<>(this.services.packages().packageNames(repository.name()));
-			names.removeIf(name -> !access.allows(AccessLevel.READ, name));
+			SortedSet<String> names = this.imageNames(access);
 			ObjectNode root = Json.object();
 			ArrayNode repositories = root.putArray("repositories");
 			page(ctx, names, this.registryUrl(ctx, repository) + "_catalog").forEach(repositories::add);
@@ -415,10 +505,8 @@ public class OciHandler extends FormatHandler {
 		for (RepositoryEntity repository : this.services.repositories().list()) {
 			if (RepositoryType.OCI.id().equals(repository.type())) {
 				RepositoryAccess access = resolver.access(repository);
-				for (String image : this.services.packages().packageNames(repository.name())) {
-					if (access.allows(AccessLevel.READ, image)) {
-						names.add(repository.name() + "/" + image);
-					}
+				if (access.allowsAny(AccessLevel.READ)) {
+					this.imageNames(access).forEach(image -> names.add(repository.name() + "/" + image));
 				}
 			}
 		}
@@ -430,6 +518,32 @@ public class OciHandler extends FormatHandler {
 	
 	private boolean isRoot(@NonNull Context ctx) {
 		return Boolean.TRUE.equals(ctx.attribute(ROOT_ATTRIBUTE));
+	}
+	
+	/**
+	 * Returns the images of a repository the caller may read: the stored images of a local repository, the cached images of a remote repository
+	 * and the images of the members of a virtual repository that both the virtual repository and the member allow.<br>
+	 */
+	@NonNull
+	private SortedSet<String> imageNames(@NonNull RepositoryAccess access) throws SqlException {
+		RepositoryEntity repository = access.repository();
+		SortedSet<String> names = new TreeSet<>();
+		if (this.classOf(repository) == RepositoryClass.VIRTUAL) {
+			for (RepositoryAccess member : this.members(repository, access.principal())) {
+				for (String image : this.services.packages().packageNames(member.repository().name())) {
+					if (member.allows(AccessLevel.READ, image) && access.allows(AccessLevel.READ, image)) {
+						names.add(image);
+					}
+				}
+			}
+			return names;
+		}
+		for (String image : this.services.packages().packageNames(repository.name())) {
+			if (access.allows(AccessLevel.READ, image)) {
+				names.add(image);
+			}
+		}
+		return names;
 	}
 	
 	@NonNull
@@ -482,17 +596,66 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void getManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ, image);
-		String digest = DIGEST.matcher(reference).matches() ? reference : TAG.matcher(reference).matches() ? this.services.packages().tags(repository.name(), image).get(reference) : null;
-		FileEntity file = digest == null ? null : this.services.artifacts().get(repository.name(), manifestPath(image, digest));
-		if (file == null) {
+		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, image);
+		ResolvedManifest manifest = null;
+		if (DIGEST.matcher(reference).matches() || TAG.matcher(reference).matches()) {
+			manifest = this.resolveManifest(repository, this.classOf(repository), principal, image, reference, ctx.header("Accept"));
+		}
+		if (manifest == null) {
 			throw error(404, "MANIFEST_UNKNOWN", "Unknown manifest " + this.clientName(ctx, repository, image) + ":" + reference);
 		}
-		ctx.header("Docker-Content-Digest", digest);
-		this.services.artifacts().serve(ctx, file, file.contentType());
+		ctx.header("Docker-Content-Digest", manifest.digest());
+		if (manifest.file() != null) {
+			this.remoteContent.serve(ctx, manifest.file(), manifest.mediaType());
+		} else {
+			byte[] content = Objects.requireNonNull(manifest.content());
+			String etag = "\"" + manifest.digest().substring("sha256:".length()) + "\"";
+			ctx.header("ETag", etag);
+			if (etag.equals(ctx.header("If-None-Match"))) {
+				ctx.status(304);
+			} else {
+				ctx.status(200);
+				ctx.header("Content-Length", String.valueOf(content.length));
+				if (!Requests.isHead(ctx)) {
+					ctx.result(content);
+				}
+			}
+		}
 		// Jetty appends a charset to +json types, clients compare the media type of a manifest literally
 		ctx.res().setCharacterEncoding(null);
-		ctx.res().setHeader("Content-Type", file.contentType());
+		ctx.res().setHeader("Content-Type", manifest.mediaType());
+	}
+	
+	/**
+	 * Resolves a manifest by tag or digest: the stored manifest of a local repository, the cached or upstream manifest of a remote repository,
+	 * or the manifest of the first member of a virtual repository that allows the caller to read the image and has it.<br>
+	 *
+	 * @param accept The {@code Accept} header of the client, passed to the upstream
+	 * @return The manifest, null if it is not found
+	 */
+	@Nullable
+	private ResolvedManifest resolveManifest(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String reference,
+											 @Nullable String accept) throws Exception {
+		switch (kind) {
+			case LOCAL -> {
+				String digest = DIGEST.matcher(reference).matches() ? reference : this.services.packages().tags(repository.name(), image).get(reference);
+				FileEntity file = digest == null ? null : this.services.artifacts().get(repository.name(), manifestPath(image, digest));
+				return file == null ? null : new ResolvedManifest(digest, file.contentType(), new RemoteContent.RemoteFile(file, true), null);
+			}
+			case REMOTE -> {
+				return this.remoteManifest(repository, image, reference, accept);
+			}
+			case VIRTUAL -> {
+				for (RepositoryAccess member : this.members(repository, principal, image)) {
+					ResolvedManifest manifest = this.resolveManifest(member.repository(), this.classOf(member.repository()), principal, image, reference, accept);
+					if (manifest != null) {
+						return manifest;
+					}
+				}
+				return null;
+			}
+		}
+		return null;
 	}
 	
 	private void putManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
@@ -565,9 +728,6 @@ public class OciHandler extends FormatHandler {
 	 */
 	@NonNull
 	private ObjectNode validateReferences(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull JsonNode manifest, @NonNull String mediaType) throws SqlException {
-		ObjectNode metadata = Json.object();
-		metadata.put("mediaType", mediaType);
-		ArrayNode blobs = metadata.putArray("blobs");
 		if (INDEX_TYPES.contains(mediaType)) {
 			JsonNode manifests = manifest.path("manifests");
 			if (!manifests.isArray()) {
@@ -588,25 +748,13 @@ public class OciHandler extends FormatHandler {
 				if (this.services.artifacts().get(repository.name(), blobPath(digest)) == null) {
 					throw error(400, "MANIFEST_BLOB_UNKNOWN", "Referenced blob " + digest + " is unknown, push it first");
 				}
-				blobs.add(digest);
 			}
-		}
-		
-		String artifactType = Json.text(manifest, "artifactType");
-		if (artifactType == null && OCI_MANIFEST.equals(mediaType)) {
-			artifactType = Json.text(manifest.path("config"), "mediaType");
-		}
-		if (artifactType != null) {
-			metadata.put("artifactType", artifactType);
 		}
 		String subject = Json.text(manifest.path("subject"), "digest");
 		if (subject != null) {
-			metadata.put("subject", this.requireDigest(subject));
+			this.requireDigest(subject);
 		}
-		if (manifest.path("annotations").isObject()) {
-			metadata.set("annotations", manifest.get("annotations"));
-		}
-		return metadata;
+		return manifestMetadata(manifest, mediaType);
 	}
 	
 	private void deleteManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
@@ -635,9 +783,13 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void tags(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ, image);
-		SortedSet<String> tags = new TreeSet<>(this.services.packages().tags(repository.name(), image).keySet());
-		if (tags.isEmpty() && this.services.packages().versions(repository.name(), image).isEmpty()) {
+		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, image);
+		RepositoryClass kind = this.classOf(repository);
+		if (kind == RepositoryClass.REMOTE && this.remoteTagList(ctx, repository, image)) {
+			return;
+		}
+		SortedSet<String> tags = this.tagNames(repository, kind, principal, image);
+		if (tags == null) {
 			throw error(404, "NAME_UNKNOWN", "Unknown image " + this.clientName(ctx, repository, image));
 		}
 		ObjectNode root = Json.object();
@@ -646,22 +798,106 @@ public class OciHandler extends FormatHandler {
 		page(ctx, tags, this.registryUrl(ctx, repository) + image + "/tags/list").forEach(list::add);
 		json(ctx, 200, root);
 	}
+	
+	/**
+	 * Returns all tags of an image: the stored tags of a local repository, the upstream tags of a remote repository (the cached tags while the upstream
+	 * does not answer), or the union of the tags of the members of a virtual repository that allow the caller to read the image.<br>
+	 *
+	 * @return The tags, null if the image is unknown
+	 */
+	@Nullable
+	private SortedSet<String> tagNames(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image) throws Exception {
+		if (kind == RepositoryClass.VIRTUAL) {
+			SortedSet<String> union = null;
+			for (RepositoryAccess member : this.members(repository, principal, image)) {
+				SortedSet<String> tags = this.tagNames(member.repository(), this.classOf(member.repository()), principal, image);
+				if (tags != null) {
+					union = union == null ? new TreeSet<>() : union;
+					union.addAll(tags);
+				}
+			}
+			return union;
+		}
+		if (kind == RepositoryClass.REMOTE) {
+			SortedSet<String> tags = this.upstreamTags(this.remoteConfig(repository), image);
+			if (tags != null) {
+				return tags;
+			}
+		}
+		SortedSet<String> tags = new TreeSet<>(this.services.packages().tags(repository.name(), image).keySet());
+		return tags.isEmpty() && this.services.packages().versions(repository.name(), image).isEmpty() ? null : tags;
+	}
 	//endregion
 	
 	private void referrers(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ, image);
+		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, image);
 		this.requireDigest(digest);
 		String artifactType = ctx.queryParam("artifactType");
+		Map<String, JsonNode> descriptors = this.referrerDescriptors(repository, this.classOf(repository), principal, image, digest, artifactType);
+		if (descriptors == null) {
+			// Clients fall back to the tag schema of the referrers, which is resolved through the upstream like any other tag
+			throw error(404, "NAME_UNKNOWN", "The upstream of " + repository.name() + " does not support the referrers api");
+		}
 		ObjectNode root = Json.object();
 		root.put("schemaVersion", 2);
 		root.put("mediaType", OCI_INDEX);
 		ArrayNode manifests = root.putArray("manifests");
+		descriptors.values().forEach(manifests::add);
+		if (artifactType != null) {
+			ctx.header("OCI-Filters-Applied", "artifactType");
+		}
+		ctx.status(200).contentType(OCI_INDEX).result(Json.write(root));
+		// Jetty appends a charset to +json types, oras compares the media type of the referrers response literally
+		ctx.res().setCharacterEncoding(null);
+		ctx.res().setHeader("Content-Type", OCI_INDEX);
+	}
+	
+	/**
+	 * Returns the descriptors of the manifests that refer to a manifest by digest: the stored referrers of a local repository, the referrers the upstream
+	 * of a remote repository lists (the cached ones while it does not answer), or the referrers of all members of a virtual repository, the first member wins per digest.<br>
+	 *
+	 * @return The descriptors by digest, null if the upstream of a remote repository does not support the referrers api
+	 */
+	@Nullable
+	private Map<String, JsonNode> referrerDescriptors(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String digest,
+													  @Nullable String artifactType) throws Exception {
+		Map<String, JsonNode> descriptors = new LinkedHashMap<>();
+		if (kind == RepositoryClass.VIRTUAL) {
+			for (RepositoryAccess member : this.members(repository, principal, image)) {
+				Map<String, JsonNode> found = this.referrerDescriptors(member.repository(), this.classOf(member.repository()), principal, image, digest, artifactType);
+				if (found != null) {
+					found.forEach(descriptors::putIfAbsent);
+				}
+			}
+			return descriptors;
+		}
+		if (kind == RepositoryClass.REMOTE) {
+			String query = artifactType == null ? null : "artifactType=" + java.net.URLEncoder.encode(artifactType, java.nio.charset.StandardCharsets.UTF_8);
+			ProxyService.Response response = this.upstream.open(this.remoteConfig(repository), "GET", image, "referrers/" + digest, query, Map.of("Accept", OCI_INDEX));
+			if (response != null) {
+				try (response) {
+					if (response.status() != 200) {
+						return null;
+					}
+					for (JsonNode descriptor : Json.parse(response.body().readNBytes(MAX_UPSTREAM_DOCUMENT)).path("manifests")) {
+						String referrer = Json.text(descriptor, "digest");
+						// The filter is applied here as well, an upstream may ignore it
+						if (referrer != null && (artifactType == null || artifactType.equals(Json.text(descriptor, "artifactType")))) {
+							descriptors.putIfAbsent(referrer, descriptor);
+						}
+					}
+					return descriptors;
+				} catch (IOException | JacksonException e) {
+					LOGGER.warn("Failed to read the referrers of {} from the upstream of {}: {}", image, repository.name(), e.getMessage());
+				}
+			}
+		}
 		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
 			ObjectNode metadata = Json.parseObject(version.metadata());
 			if (!digest.equals(Json.text(metadata, "subject")) || (artifactType != null && !artifactType.equals(Json.text(metadata, "artifactType")))) {
 				continue;
 			}
-			ObjectNode descriptor = manifests.addObject();
+			ObjectNode descriptor = Json.object();
 			descriptor.put("mediaType", Json.text(metadata, "mediaType", OCI_MANIFEST));
 			descriptor.put("digest", version.version());
 			descriptor.put("size", metadata.path("size").asLong());
@@ -671,14 +907,9 @@ public class OciHandler extends FormatHandler {
 			if (metadata.has("annotations")) {
 				descriptor.set("annotations", metadata.get("annotations"));
 			}
+			descriptors.put(version.version(), descriptor);
 		}
-		if (artifactType != null) {
-			ctx.header("OCI-Filters-Applied", "artifactType");
-		}
-		ctx.status(200).contentType(OCI_INDEX).result(Json.write(root));
-		// Jetty appends a charset to +json types, oras compares the media type of the referrers response literally
-		ctx.res().setCharacterEncoding(null);
-		ctx.res().setHeader("Content-Type", OCI_INDEX);
+		return descriptors;
 	}
 	
 	//region Blobs
@@ -689,13 +920,9 @@ public class OciHandler extends FormatHandler {
 				if (!access.allows(AccessLevel.READ, image)) {
 					throw access.forbidden(AccessLevel.READ, image);
 				}
-				FileEntity file = this.services.artifacts().get(repository.name(), blobPath(this.requireDigest(digest)));
-				// Blobs are shared by all images of the repository, a caller restricted to some images only reads the blobs their manifests reference
-				if (file == null || (!access.allows(AccessLevel.READ) && !this.referencedBy(repository, image, digest))) {
+				if (!this.serveBlob(ctx, access, this.classOf(repository), image, this.requireDigest(digest))) {
 					throw error(404, "BLOB_UNKNOWN", "Unknown blob " + digest);
 				}
-				ctx.header("Docker-Content-Digest", digest);
-				this.services.artifacts().serve(ctx, file, BLOB_CONTENT_TYPE);
 			}
 			case "DELETE" -> {
 				this.authorize(ctx, repository, AccessLevel.DELETE);
@@ -717,6 +944,33 @@ public class OciHandler extends FormatHandler {
 			}
 			default -> throw HttpError.methodNotAllowed();
 		}
+	}
+	
+	/**
+	 * Serves a blob: the stored blob of a local repository, the cached or upstream blob of a remote repository,
+	 * or the blob of the first member of a virtual repository that allows the caller to read the image and has it.<br>
+	 * Blobs are shared by all images of a repository, a caller restricted to some images only reads the stored blobs their manifests reference,
+	 * a remote repository asks the upstream for the blob of the image instead, which answers only for a blob of that image.<br>
+	 *
+	 * @return true if the request was served
+	 */
+	private boolean serveBlob(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull RepositoryClass kind, @NonNull String image, @NonNull String digest) throws Exception {
+		RepositoryEntity repository = access.repository();
+		if (kind == RepositoryClass.VIRTUAL) {
+			for (RepositoryAccess member : this.members(repository, access.principal(), image)) {
+				if (this.serveBlob(ctx, member, this.classOf(member.repository()), image, digest)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		FileEntity file = this.services.artifacts().get(repository.name(), blobPath(digest));
+		if (file != null && (access.allows(AccessLevel.READ) || this.referencedBy(repository, image, digest))) {
+			ctx.header("Docker-Content-Digest", digest);
+			this.services.artifacts().serve(ctx, file, BLOB_CONTENT_TYPE);
+			return true;
+		}
+		return kind == RepositoryClass.REMOTE && this.remoteBlob(ctx, repository, this.remoteConfig(repository), image, digest, file != null);
 	}
 	
 	private void startUpload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image) throws Exception {
@@ -874,6 +1128,281 @@ public class OciHandler extends FormatHandler {
 			Files.deleteIfExists(session.file);
 		} catch (IOException ignored) {}
 	}
+	//endregion
+	
+	//region Remote repositories
+	
+	/**
+	 * Resolves a manifest of a remote repository. A tag is resolved to a digest at the upstream, a manifest is fetched by digest, checked against the digest
+	 * and cached with its version if the repository caches, the cached manifest of a digest is served without asking the upstream again.<br>
+	 *
+	 * @return The manifest, null if the upstream does not know it
+	 * @throws HttpError 502 if the upstream manifest does not match its digest or is no supported manifest
+	 */
+	@Nullable
+	private ResolvedManifest remoteManifest(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference, @Nullable String accept) throws Exception {
+		RemoteConfigEntity remote = this.remoteConfig(repository);
+		// Without an Accept header a registry may answer with a legacy schema 1 manifest, every supported type is accepted instead
+		String acceptHeader = accept == null || accept.isBlank() ? String.join(", ", OCI_INDEX, OCI_MANIFEST, DOCKER_MANIFEST_LIST, DOCKER_MANIFEST) : accept;
+		boolean byDigest = DIGEST.matcher(reference).matches();
+		String digest = byDigest ? reference : this.remoteTag(repository, remote, image, reference, accept, acceptHeader);
+		if (digest == null) {
+			return null;
+		}
+		String path = manifestPath(image, digest);
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		if (cached != null) {
+			if (!byDigest) {
+				this.updateTag(repository, image, reference, digest);
+			}
+			return new ResolvedManifest(digest, cached.contentType(), new RemoteContent.RemoteFile(cached, true), null);
+		}
+		ProxyService.Response response = this.upstream.open(remote, "GET", image, "manifests/" + digest, null, Map.of("Accept", acceptHeader));
+		if (response == null) {
+			return null;
+		}
+		byte[] body;
+		String contentType;
+		try (response) {
+			if (response.status() != 200) {
+				return null;
+			}
+			body = response.body().readNBytes((int) MAX_MANIFEST_SIZE + 1);
+			contentType = response.contentType();
+		} catch (IOException e) {
+			LOGGER.warn("Failed to read the manifest {} of {} from the upstream of {}: {}", digest, image, repository.name(), e.getMessage());
+			return null;
+		}
+		if (body.length > MAX_MANIFEST_SIZE || !digest.equals(sha256(body))) {
+			throw error(502, "MANIFEST_INVALID", "The upstream manifest " + digest + " of " + image + " does not match its digest");
+		}
+		JsonNode manifest;
+		String mediaType;
+		try {
+			manifest = Json.parse(body);
+			if (!manifest.isObject()) {
+				throw error(400, "MANIFEST_INVALID", "not an object");
+			}
+			mediaType = mediaType(contentType, manifest);
+		} catch (JacksonException | HttpError e) {
+			throw error(502, "MANIFEST_INVALID", "The upstream manifest " + digest + " of " + image + " is no supported manifest");
+		}
+		if (!remote.cacheEnabled()) {
+			return new ResolvedManifest(digest, mediaType, null, body);
+		}
+		ObjectNode metadata = manifestMetadata(manifest, mediaType);
+		metadata.put("size", body.length);
+		StoredBlob blob = this.services.artifacts().upload(body);
+		RemoteContent.RemoteFile file = this.remoteContent.store(repository, path, blob, mediaType, new RemoteContent.CachedVersion(image, digest, Json.write(metadata), null));
+		if (!byDigest && file.cached()) {
+			this.updateTag(repository, image, reference, digest);
+		}
+		return new ResolvedManifest(digest, mediaType, file, null);
+	}
+	
+	/**
+	 * Resolves a tag of a remote repository to a digest. The digest is stored as metadata document and used until it is older than the time to live,
+	 * then the upstream is asked again with a {@code HEAD} request, which Docker Hub does not count towards its pull limit.
+	 * The stored digest is used while the upstream does not answer, as for the metadata of the other types.<br>
+	 * A stored digest of a media type the client does not accept is resolved again with the {@code Accept} header of the client.<br>
+	 *
+	 * @return The digest, null if the tag is unknown
+	 */
+	@Nullable
+	private String remoteTag(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String image, @NonNull String tag, @Nullable String accept, @NonNull String acceptHeader) throws Exception {
+		String key = "tags/" + image + ":" + tag;
+		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.name(), key);
+		ObjectNode entry = null;
+		if (stored != null) {
+			try {
+				entry = Json.parseObject(stored.content());
+			} catch (JacksonException ignored) {}
+		}
+		String storedDigest = entry == null ? null : Json.text(entry, "digest");
+		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
+		if (storedDigest != null && stored.fetchedAt().plus(ttl).isAfter(Instant.now()) && accepts(accept, Json.text(entry, "mediaType"))) {
+			return storedDigest;
+		}
+		String digest = null;
+		String mediaType = null;
+		ProxyService.Response response = this.upstream.open(remote, "HEAD", image, "manifests/" + tag, null, Map.of("Accept", acceptHeader));
+		boolean found = false;
+		if (response != null) {
+			try (response) {
+				found = response.status() == 200;
+				digest = found ? response.header("Docker-Content-Digest") : null;
+				mediaType = found ? response.contentType() : null;
+			}
+		}
+		if (found && (digest == null || !DIGEST.matcher(digest).matches())) {
+			// A registry that sends no digest with the manifest, the digest is computed from the manifest
+			digest = null;
+			ProxyService.Response manifest = this.upstream.open(remote, "GET", image, "manifests/" + tag, null, Map.of("Accept", acceptHeader));
+			if (manifest != null) {
+				try (manifest) {
+					byte[] body = manifest.status() == 200 ? manifest.body().readNBytes((int) MAX_MANIFEST_SIZE + 1) : null;
+					if (body != null && body.length <= MAX_MANIFEST_SIZE) {
+						digest = sha256(body);
+						mediaType = manifest.contentType();
+					}
+				} catch (IOException e) {
+					LOGGER.warn("Failed to read the manifest {}:{} from the upstream of {}: {}", image, tag, repository.name(), e.getMessage());
+				}
+			}
+		}
+		if (digest == null || !DIGEST.matcher(digest).matches()) {
+			return storedDigest;
+		}
+		ObjectNode value = Json.object();
+		value.put("digest", digest);
+		if (mediaType != null) {
+			value.put("mediaType", mediaType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT));
+		}
+		this.services.repositories().storeRemoteMetadata(new RemoteMetadataEntity(repository.name(), key, Json.write(value), "application/json", remote.url(), null, null, Instant.now()));
+		return digest;
+	}
+	
+	/**
+	 * Points the tag of a cached image to the digest it resolved to, so the web ui shows the tags of the cached images.<br>
+	 */
+	private void updateTag(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest) throws SqlException {
+		if (!digest.equals(this.services.packages().tags(repository.name(), image).get(tag)) && this.services.packages().get(repository.name(), image, digest) != null) {
+			this.services.packages().setTag(repository.name(), image, tag, digest);
+		}
+	}
+	
+	/**
+	 * Serves a blob of the upstream of a remote repository. With caching the blob is stored, checked against its digest and served from the cache,
+	 * without caching, for a {@code HEAD} request and for a blob that is cached but not readable by the caller it is streamed,
+	 * the client checks the digest of every blob it pulls.<br>
+	 *
+	 * @param cached Whether the blob is cached already, it is then streamed instead of being stored again
+	 * @return true if the request was served, false if the upstream does not have the blob
+	 * @throws HttpError 502 if the upstream blob does not match its digest
+	 */
+	private boolean remoteBlob(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String image, @NonNull String digest, boolean cached) throws Exception {
+		boolean head = Requests.isHead(ctx);
+		ProxyService.Response response = this.upstream.open(remote, head ? "HEAD" : "GET", image, "blobs/" + digest, null, Map.of());
+		if (response == null) {
+			return false;
+		}
+		if (response.status() != 200) {
+			response.closeQuietly();
+			return false;
+		}
+		ctx.header("Docker-Content-Digest", digest);
+		if (head || cached || !remote.cacheEnabled()) {
+			ctx.status(200).contentType(BLOB_CONTENT_TYPE);
+			if (response.contentLength() >= 0) {
+				ctx.header("Content-Length", String.valueOf(response.contentLength()));
+			}
+			if (head) {
+				response.closeQuietly();
+			} else {
+				ctx.result(response.body());
+			}
+			return true;
+		}
+		StoredBlob blob;
+		try (response) {
+			blob = this.services.artifacts().upload(response.body());
+		} catch (IOException | HttpError e) {
+			LOGGER.warn("Failed to cache the blob {} from the upstream of {}: {}", digest, repository.name(), e.getMessage());
+			throw error(502, "BLOB_UNKNOWN", "The blob " + digest + " could not be fetched from the upstream");
+		}
+		if (!digest.equals("sha256:" + blob.sha256())) {
+			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
+			throw error(502, "DIGEST_INVALID", "The upstream blob " + digest + " does not match its digest");
+		}
+		RemoteContent.RemoteFile file = this.remoteContent.store(repository, blobPath(digest), blob, BLOB_CONTENT_TYPE, null);
+		this.remoteContent.serve(ctx, file, BLOB_CONTENT_TYPE);
+		return true;
+	}
+	
+	/**
+	 * Passes the tag list of a remote repository to the upstream, with the page size and the last tag of the client, the next page links the repository.<br>
+	 *
+	 * @return true if the upstream answered, false to list the cached tags instead
+	 */
+	private boolean remoteTagList(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image) throws Exception {
+		StringBuilder query = new StringBuilder();
+		for (String parameter : List.of("n", "last")) {
+			String value = ctx.queryParam(parameter);
+			if (value != null) {
+				query.append(query.isEmpty() ? "" : "&").append(parameter).append('=').append(java.net.URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8));
+			}
+		}
+		ProxyService.Response response = this.upstream.open(this.remoteConfig(repository), "GET", image, "tags/list", query.toString(), Map.of("Accept", "application/json"));
+		if (response == null) {
+			return false;
+		}
+		JsonNode body;
+		try (response) {
+			if (response.status() != 200) {
+				return false;
+			}
+			body = Json.parse(response.body().readNBytes(MAX_UPSTREAM_DOCUMENT));
+		} catch (IOException | JacksonException e) {
+			LOGGER.warn("Failed to read the tags of {} from the upstream of {}: {}", image, repository.name(), e.getMessage());
+			return false;
+		}
+		ObjectNode root = Json.object();
+		root.put("name", this.clientName(ctx, repository, image));
+		ArrayNode list = root.putArray("tags");
+		for (JsonNode tag : body.path("tags")) {
+			if (tag.isString()) {
+				list.add(tag.asString());
+			}
+		}
+		String next = nextQuery(response.header("Link"));
+		if (next != null) {
+			ctx.header("Link", "<" + this.registryUrl(ctx, repository) + image + "/tags/list?" + next + ">; rel=\"next\"");
+		}
+		json(ctx, 200, root);
+		return true;
+	}
+	
+	/**
+	 * Reads all tags of an image from the upstream, following the pages of the tag list.<br>
+	 *
+	 * @return The tags, null if the upstream does not answer or does not know the image
+	 */
+	@Nullable
+	private SortedSet<String> upstreamTags(@NonNull RemoteConfigEntity remote, @NonNull String image) {
+		SortedSet<String> tags = new TreeSet<>();
+		String query = null;
+		for (int page = 0; page < MAX_UPSTREAM_TAG_PAGES; page++) {
+			ProxyService.Response response = this.upstream.open(remote, "GET", image, "tags/list", query, Map.of("Accept", "application/json"));
+			if (response == null) {
+				return page == 0 ? null : tags;
+			}
+			try (response) {
+				if (response.status() != 200) {
+					return page == 0 ? null : tags;
+				}
+				for (JsonNode tag : Json.parse(response.body().readNBytes(MAX_UPSTREAM_DOCUMENT)).path("tags")) {
+					if (tag.isString()) {
+						tags.add(tag.asString());
+					}
+				}
+				query = nextQuery(response.header("Link"));
+			} catch (IOException | JacksonException e) {
+				return page == 0 ? null : tags;
+			}
+			if (query == null) {
+				break;
+			}
+		}
+		return tags;
+	}
+	
+	/**
+	 * A manifest found in a repository or at its upstream.<br>
+	 *
+	 * @param file The stored, cached or fetched file, null if the manifest was fetched without caching it
+	 * @param content The manifest, set if it was fetched without caching it
+	 */
+	private record ResolvedManifest(@NonNull String digest, @NonNull String mediaType, RemoteContent.@Nullable RemoteFile file, byte @Nullable [] content) {}
 	//endregion
 	
 	/**

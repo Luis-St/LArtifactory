@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 
 /**
  * Fetches the content of remote repositories from their upstream.<br>
@@ -60,6 +61,19 @@ final class RemoteContent {
 	 */
 	@Nullable
 	Document document(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String key, @NonNull URI uri, @NonNull Map<String, String> headers, int maxSize) throws SqlException {
+		return this.document(repository, remote, key, uri, headers, maxSize, null);
+	}
+	
+	/**
+	 * Returns a metadata document of a remote repository like {@link #document(RepositoryEntity, RemoteConfigEntity, String, URI, Map, int)},
+	 * a fetched document that the validator rejects is not stored, so it never replaces a valid stored copy.<br>
+	 *
+	 * @param validator Checks a fetched document and throws an {@link IllegalArgumentException} with the reason if it is not valid, null accepts every document
+	 * @throws HttpError 502 if the fetched document is not valid and no stored copy exists
+	 */
+	@Nullable
+	Document document(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String key, @NonNull URI uri, @NonNull Map<String, String> headers, int maxSize,
+					  @Nullable Consumer<String> validator) throws SqlException {
 		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.name(), key);
 		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
 		if (stored != null && stored.fetchedAt().plus(ttl).isAfter(Instant.now())) {
@@ -94,8 +108,20 @@ final class RemoteContent {
 			LOGGER.warn("Upstream metadata {} of {} exceeds {} bytes", uri, repository.name(), maxSize);
 			return stored == null ? null : Document.of(stored);
 		}
+		String content = new String(data, StandardCharsets.UTF_8);
+		if (validator != null) {
+			try {
+				validator.accept(content);
+			} catch (IllegalArgumentException e) {
+				LOGGER.warn("Upstream metadata {} of {} is not valid: {}", uri, repository.name(), e.getMessage());
+				if (stored == null) {
+					throw HttpError.of(502, "Upstream metadata " + key + " of " + repository.name() + " is not valid: " + e.getMessage());
+				}
+				return Document.of(stored);
+			}
+		}
 		String url = response.uri().toString().length() <= MAX_URL_LENGTH ? response.uri().toString() : uri.toString();
-		RemoteMetadataEntity fetched = new RemoteMetadataEntity(repository.name(), key, new String(data, StandardCharsets.UTF_8), response.contentType(), url,
+		RemoteMetadataEntity fetched = new RemoteMetadataEntity(repository.name(), key, content, response.contentType(), url,
 			response.etag(), response.lastModified(), Instant.now());
 		this.services.repositories().storeRemoteMetadata(fetched);
 		return Document.of(fetched);
@@ -188,6 +214,17 @@ final class RemoteContent {
 			}
 		}
 		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : fallbackType;
+		return this.store(repository, path, blob, contentType, version);
+	}
+	
+	/**
+	 * Records a fetched blob as cached file of a remote repository, with its package version if it belongs to one.<br>
+	 * A file that would exceed the storage quota of the repository is not cached but still returned,
+	 * because a build should not fail only because the cache is full. Its blob is removed by the maintenance job.<br>
+	 * A file a concurrent request cached first is returned instead.<br>
+	 */
+	@NonNull
+	RemoteFile store(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable CachedVersion version) throws SqlException {
 		String packageName = version == null ? null : version.packageName();
 		String versionName = version == null ? null : version.version();
 		try {
@@ -204,7 +241,7 @@ final class RemoteContent {
 				throw e;
 			}
 			LOGGER.info("Not caching {} in {}, the storage quota of the repository is exhausted", path, repository.name());
-			return new RemoteFile(new FileEntity(repository.name(), path, packageName, versionName, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, Instant.now(), null), false);
+			return new RemoteFile(uncached(repository, path, blob, contentType, packageName, versionName), false);
 		} catch (SqlException e) {
 			if (!SqlErrors.isUniqueViolation(e)) {
 				throw e;
@@ -217,7 +254,15 @@ final class RemoteContent {
 			return new RemoteFile(concurrent, true);
 		}
 	}
-
+	
+	/**
+	 * Describes a fetched blob that is served without recording it as a file of the repository, it has no download statistics.<br>
+	 */
+	@NonNull
+	static FileEntity uncached(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version) {
+		return new FileEntity(repository.name(), path, packageName, version, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, Instant.now(), null);
+	}
+	
 	/**
 	 * Streams an upstream file to the client without storing it, the upstream response is closed once the response was written.<br>
 	 */

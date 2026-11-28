@@ -8,7 +8,7 @@ import {latestLabel} from '../inventory';
 import {href, navigate, versionHref} from '../router';
 import {useSession} from '../session';
 import {ociImage, setupSnippets} from '../setup';
-import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS} from '../types';
+import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
@@ -630,15 +630,18 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 	const [cacheEnabled, setCacheEnabled] = useState(remote.cacheEnabled);
 	const [username, setUsername] = useState(remote.username ?? '');
 	const [password, setPassword] = useState('');
+	const [upstreamKey, setUpstreamKey] = useState(remote.upstreamKey ?? '');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
-	const dirty = url !== remote.url || cacheEnabled !== remote.cacheEnabled || username !== (remote.username ?? '') || password !== '';
+	const keyChanged = repository.type === 'debian' && upstreamKey.trim() !== (remote.upstreamKey ?? '');
+	const dirty = url !== remote.url || cacheEnabled !== remote.cacheEnabled || username !== (remote.username ?? '') || password !== '' || keyChanged;
 	
 	const send = async (changes: { username: string; password?: string }, message: string) => {
 		setBusy(true);
 		setError(undefined);
 		try {
-			await api.updateRepository(repository.name, {remote: {url: url.trim(), cacheEnabled, ...changes}});
+			// An empty key removes it, an unchanged key is not sent
+			await api.updateRepository(repository.name, {remote: {url: url.trim(), cacheEnabled, ...changes, ...(keyChanged ? {upstreamKey: upstreamKey.trim()} : {})}});
 			notify(message);
 			setPassword('');
 			onSaved();
@@ -676,6 +679,11 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 						{remote.username && remote.hasPassword && <Button small variant="ghost" className="danger-text" disabled={busy} onClick={removePassword}>Remove password only</Button>}
 						<span className="muted small">Removing takes effect right away.</span>
 					</div>
+				)}
+				{repository.type === 'debian' && (
+					<Field label="Upstream key" hint={UPSTREAM_KEY_HINT}>
+						<textarea value={upstreamKey} onChange={event => setUpstreamKey(event.target.value)} rows={4} spellCheck={false} placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"/>
+					</Field>
 				)}
 				<Toggle checked={cacheEnabled} onChange={setCacheEnabled} label="Cache artifacts" description="Store fetched artifacts locally on first download"/>
 				{error && <ErrorBox error={error}/>}

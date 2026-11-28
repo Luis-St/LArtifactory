@@ -1243,7 +1243,7 @@
       "post" : {
         "tags" : [ "Repositories" ],
         "summary" : "Create a repository",
-        "description" : "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Remote (remote) and virtual (members) repositories: maven, generic, pypi, npm, nuget, cargo",
+        "description" : "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Every type can be a remote (remote) or a virtual (members) repository",
         "operationId" : "createRepository",
         "requestBody" : {
           "content" : {
@@ -2601,6 +2601,9 @@
           },
           "password" : {
             "type" : "string"
+          },
+          "upstreamKey" : {
+            "type" : "string"
           }
         }
       },
@@ -3344,6 +3347,9 @@
           },
           "hasPassword" : {
             "type" : "boolean"
+          },
+          "upstreamKey" : {
+            "type" : "string"
           }
         },
         "required" : [ "cacheEnabled", "hasPassword" ]
