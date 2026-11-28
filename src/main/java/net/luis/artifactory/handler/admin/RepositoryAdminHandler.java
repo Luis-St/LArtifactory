@@ -115,11 +115,12 @@ public class RepositoryAdminHandler {
 	}
 	
 	/**
-	 * npm and Cargo forbid overwriting a published version, their clients and caches assume a version never changes,
+	 * npm, Cargo and Go forbid overwriting a published version, their clients and caches assume a version never changes,
 	 * so the handlers of these types never redeploy and the flag is rejected instead of silently ignored.<br>
+	 * A changed Go module would additionally fail the checksum of every {@code go.sum} that already lists the version.<br>
 	 */
 	private static void requireRedeploySupported(@NonNull RepositoryType type, @Nullable Boolean allowRedeploy) {
-		if (Boolean.TRUE.equals(allowRedeploy) && (type == RepositoryType.NPM || type == RepositoryType.CARGO)) {
+		if (Boolean.TRUE.equals(allowRedeploy) && (type == RepositoryType.NPM || type == RepositoryType.CARGO || type == RepositoryType.GO)) {
 			throw HttpError.badRequest(type.id() + " repositories do not support redeploys, published versions are immutable");
 		}
 	}
@@ -202,7 +203,7 @@ public class RepositoryAdminHandler {
 	
 	@OpenApi(
 		summary = "Create a repository",
-		description = "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Every type can be a remote (remote) or a virtual (members) repository",
+		description = "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian, go. Every type can be a remote (remote) or a virtual (members) repository",
 		operationId = "createRepository",
 		path = "/api/repositories",
 		methods = HttpMethod.POST,

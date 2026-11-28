@@ -253,6 +253,13 @@ export const api = {
 };
 
 /**
+ * Escapes a Go module path or version for the module proxy protocol, every upper case letter becomes ! and the lower case letter.
+ */
+export function goEscape(value: string): string {
+	return value.replace(/[A-Z]/g, letter => `!${letter.toLowerCase()}`);
+}
+
+/**
  * Maps the stored path of a file to the url path the format handler of the repository serves it at.
  */
 function downloadPath(repository: Pick<Repository, 'type'>, file: FileEntry): string {
@@ -267,6 +274,9 @@ function downloadPath(repository: Pick<Repository, 'type'>, file: FileEntry): st
 			return `v3-flatcontainer/${encodePath(file.path)}`;
 		case 'cargo':
 			return file.packageName && file.version ? `api/v1/crates/${enc(file.packageName)}/${enc(file.version)}/download` : encodePath(file.path);
+		case 'go':
+			// Stored unescaped as {module}/@v/{version}.{zip,mod,info}, the proxy protocol escapes upper case letters
+			return encodePath(goEscape(file.path));
 		case 'oci': {
 			// Blobs are stored as blobs/sha256/{hex} and shared by all images, manifests as {image}/manifests/sha256/{hex}
 			const blob = /^blobs\/sha256\/([a-f0-9]{64})$/.exec(file.path);

@@ -1,6 +1,6 @@
 # LArtifactory
 Artifact repository server built with Java 25, Javalin, HikariCP, Log4j2 and LUtils.
-It hosts packages for Maven/Gradle, PyPI, npm, NuGet, Cargo, Docker/OCI images, Debian (apt) and generic files with token based authentication.
+It hosts packages for Maven/Gradle, PyPI, npm, NuGet, Cargo, Go modules, Docker/OCI images, Debian (apt) and generic files with token based authentication.
 ## Requirements
 
 - JDK 25
@@ -137,12 +137,14 @@ Repositories are created with the management api, every repository has one of th
 | `npm`     | `{base}/npm/{repo}/`                                              | publish, dist-tags, deprecate, unpublish, search, legacy login       |
 | `nuget`   | `{base}/nuget/{repo}/v3/index.json`                               | V3 feed: flat container, registrations, search, push, unlist/relist  |
 | `cargo`   | `sparse+{base}/cargo/{repo}/index/`                               | Sparse index: publish, download, yank/unyank, search, owners         |
+| `go`      | `GOPROXY={base}/go/{repo}`                                        | Module proxy protocol: upload, list, info, mod, zip, latest, delete  |
 | `oci`     | `{host}/{repo}/{image}` (docker), `{base}/v2/`                    | OCI distribution api: push, pull, tags, referrers, catalog, delete   |
 | `debian`  | `deb {base}/debian/{repo} {distribution} {component}`             | Signed APT repository: upload, `Packages`, `InRelease`, by-hash      |
 
 Released versions are immutable: uploading a different file over an existing release returns `409 Conflict`
 (Maven snapshots can always be redeployed, repositories can allow redeploys with `allowRedeploy`).
-`npm` and `cargo` repositories reject `allowRedeploy`, because both ecosystems forbid overwriting a published version and their clients cache versions forever.
+`npm`, `cargo` and `go` repositories reject `allowRedeploy`, because these ecosystems forbid overwriting a published version and their clients cache versions forever.
+Go additionally records the checksum of every version in `go.sum` and in the public checksum database, a changed version fails every build that resolved it before.
 Checksum sidecars (`file.sha1`) are a Maven feature, a `generic` repository stores a file named `file.sha256` like any other file.
 
 ### Local, remote and virtual repositories
@@ -196,11 +198,12 @@ The package formats are proxied with their own protocol, the upstream url is the
 | `pypi`   | `https://pypi.org/simple`, a url without path gets `/simple`   | project pages (PEP 503 html and PEP 691 json), files                        |
 | `nuget`  | `https://api.nuget.org/v3/index.json`                          | service index, flat container, nuspecs, registrations, search, autocomplete |
 | `cargo`  | `https://index.crates.io` or `sparse+https://index.crates.io/` | `config.json`, sparse index files, crate downloads, search                  |
+| `go`     | `https://proxy.golang.org`                                     | version lists, `@latest`, `.info`, `.mod`, `.zip`, checksum database        |
 | `oci`    | `https://registry-1.docker.io`, `https://ghcr.io`              | manifests and indexes, blobs, tag lists, referrers                          |
 | `debian` | `http://deb.debian.org/debian`                                 | `Release`, `InRelease`, `Packages` and the other indexes, pool files        |
 
 OCI and Debian repositories are described in [Remote and virtual OCI repositories](#remote-and-virtual-oci-repositories) and [Remote and virtual Debian repositories](#remote-and-virtual-debian-repositories),
-the rest of this section applies to the other package formats.
+the rest of this section applies to the other package formats, Go repositories additionally follow [Remote and virtual Go repositories](#remote-and-virtual-go-repositories).
 
 ```bash
 # A virtual npm registry that serves the internal packages first and everything else from the public registry
@@ -217,7 +220,7 @@ The documents are stored whether the repository caches artifacts or not, because
 They are kept in a table of their own instead of as files of the repository, because they are rewritten for every request,
 would show up in the file lists and would count towards the storage quota, which limits the cached artifacts.
 Changing the upstream url drops the stored documents, because the documents of another upstream link other artifacts.
-Artifacts (tarballs, wheels and source distributions, `.nupkg` files and crates) never change once published,
+Artifacts (tarballs, wheels and source distributions, `.nupkg` files, crates and Go module zips) never change once published,
 so with `cacheEnabled` an artifact is stored on its first download and served without asking the upstream again, otherwise it is streamed on every request.
 A cached artifact is recorded as a version of its package, so cached packages show up in the package lists, the search and the statistics like published ones.
 It can be deleted with `DELETE /api/repositories/{name}/packages` or in the web ui with the `DELETE` level, and it is fetched again on the next request.
@@ -237,6 +240,7 @@ The upstream credentials are only sent to the scheme, host and port of the upstr
 An artifact has to match the checksum its metadata declares (the `integrity` or `shasum` of npm, the hash of a PyPI link, the `cksum` of a Cargo index line),
 otherwise it is rejected with `502 Bad Gateway` and not cached, because a changed artifact behind an unchanged checksum is either corrupt or tampered with.
 NuGet feeds declare no checksum in the flat container, their packages are taken as they are.
+A Go module proxy declares no checksum either, the go command verifies every module against `go.sum` and the checksum database itself.
 Registrations that a NuGet upstream sends gzip encoded, as nuget.org always does, are decoded.
 
 A remote PyPI repository lists only the projects it cached in its project list, because the project list of pypi.org has hundreds of thousands of entries and pip never reads it.
@@ -258,6 +262,8 @@ A virtual repository merges the metadata of the members that allow the caller to
 - NuGet: the versions of the flat container are the union of all members, and the registration items of all members,
   including pages an upstream only references, are merged into one inlined page where the first member wins per version.
 - Cargo: the index lines of all members, the first member wins per version, versions that only differ in their build metadata are one version as for Cargo.
+- Go: the version list is the union of all members, the `.info`, `.mod` and `.zip` of a version come from the first member that has it,
+  and `@latest` is the latest of the versions the members select by the rules of the go command, the first member wins if several select the same version.
 - Searches query every member and list a package found in several members once with the result of the first.
 
 A download from a virtual repository is served by the first member that has the file, all download urls point to the virtual repository.
@@ -385,6 +391,37 @@ and a virtual repository better combines internal repositories with small extern
 Only members the caller can read as a whole are merged, a member the caller can only read in part is left out like the indexes of a local repository.
 A file of the pool is served by the first member that has it and allows the caller to read its package.
 
+### Remote and virtual Go repositories
+A remote Go repository proxies an upstream module proxy, its upstream url is the url of `GOPROXY`, such as `https://proxy.golang.org` or `{base}/go/{repo}` of another instance.
+
+```bash
+# A remote repository of the public module proxy and a virtual repository that serves the internal modules first
+curl -u admin:password -X POST https://repo.example.com/api/repositories -H 'Content-Type: application/json' \
+	-d '{"name":"go-proxy","type":"go","remote":{"url":"https://proxy.golang.org","cacheEnabled":true}}'
+curl -u admin:password -X POST https://repo.example.com/api/repositories -H 'Content-Type: application/json' \
+	-d '{"name":"go-all","type":"go","members":["go-local","go-proxy"]}'
+go env -w GOPROXY=https://repo.example.com/go/go-all
+```
+
+The version list and `@latest` of a module are metadata documents with the time to live and the stale fallback of the other formats, because both change with every release upstream.
+The `.info`, `.mod` and `.zip` of a canonical version never change, so with `cacheEnabled` they are cached as files of the version on their first request and never fetched again.
+The `.info` of a query, such as a branch name in `@v/main.info`, is a metadata document like the list, because the upstream resolves it to another version once the branch moved.
+The module path is sent to the upstream escaped as the protocol requires, the cached files are stored unescaped like uploaded ones.
+
+The go command asks the next proxy of `GOPROXY` only if a proxy answers `404` or `410`, any other error stops the resolution.
+A remote repository therefore passes these two answers of its upstream on and answers `502` if the upstream does not answer and nothing is stored,
+because an outage answered with `404` would make the go command fall back to the next proxy or to `direct` without notice,
+which fetches the module from another source than the one configured and can send internal module paths to a public proxy.
+A virtual repository skips a member that does not answer and answers `502` only if no member has the module and one of them did not answer,
+so one broken member does not hide a module another member has.
+
+A remote repository also proxies the checksum database of its upstream below `sumdb/{name}/`, as `proxy.golang.org` does for `sum.golang.org`.
+Clients that can only reach this server then keep verifying public modules, instead of turning the verification off with `GOSUMDB=off`, which would remove the protection against a tampered upstream.
+The answers are passed through without caching them, because the go command verifies the signed tree heads and tiles itself and keeps them in its own module cache.
+The go command asks `sumdb/{name}/supported` first and connects to the checksum database directly if the proxy answers `404` or `410`,
+which a local repository answers, because it has no upstream, and a remote repository answers if its upstream does not proxy the database.
+A virtual repository proxies the database through its first remote member that the caller can read.
+
 ### Storage quotas
 A repository can have a storage quota, the setting `storage.max-size` in bytes, which limits the total size of its files.
 The size is the sum of the file sizes, as shown in the web ui, even where identical content is stored once,
@@ -460,6 +497,15 @@ index = "sparse+https://repo.example.com/cargo/cargo-local/index/"
 ```bash
 cargo login --registry lartifactory <token>
 cargo publish --registry lartifactory
+```
+
+**Go** (`GONOSUMDB` keeps the internal modules away from the public checksum database, the token goes into `~/.netrc`)
+
+```bash
+go env -w GOPROXY=https://repo.example.com/go/go-local,https://proxy.golang.org
+go env -w GONOSUMDB=example.com/team/*
+printf 'machine repo.example.com\nlogin ci\npassword <token>\n' >> ~/.netrc
+curl -u ci:<token> -T module.zip https://repo.example.com/go/go-local/example.com/team/lib/@v/v1.2.0.zip
 ```
 
 **Docker / OCI** (the first component of the image name is the repository)
@@ -545,6 +591,66 @@ Of a configured key, the newest subkey that may sign (key flag `S`, not revoked,
 because apt rejects a signature of a key that is only allowed to certify.
 apt sends credentials only from `/etc/apt/auth.conf.d`, and over plain http only if the `machine` entry includes the `http://` scheme.
 
+### Go modules
+A `go` repository implements the module proxy protocol of `GOPROXY`, so the go command resolves modules from it without access to their version control system.
+It serves `{module}/@v/list`, `{module}/@v/{version}.info`, `.mod` and `.zip` and `{module}/@latest` below `{base}/go/{repo}/`.
+Module paths and versions are case sensitive, so the protocol escapes every upper case letter as `!` and the lower case letter, `github.com/!azure/sdk` stands for `github.com/Azure/sdk`.
+The module path is the package and the module version its version, which makes modules show up in the web ui like the packages of the other types.
+A version consists of its zip, its `go.mod` and its `.info`, stored unescaped at `{module}/@v/{version}.zip`, `.mod` and `.info`, so the file list shows the names users know.
+The list contains no pseudo-versions, because the protocol requires it, and `@latest` selects the version the way the go command selects it from a list:
+the highest release, otherwise the highest pre-release, otherwise the highest pseudo-version, and a `+incompatible` version only if no compatible version of the same kind exists.
+Only the download of the zip is counted, because the go command fetches the `go.mod` of every module of the module graph, also of the modules it never builds.
+
+Go has no publish command, so a version is uploaded as its module zip with `PUT {base}/go/{repo}/{module}/@v/{version}.zip`,
+the module path and the version escaped as in the protocol, because the same url then reads and writes a version.
+The zip contains the files of the module below `{module}@{version}/`, the layout of `golang.org/x/mod/zip` that the go command downloads.
+`git archive` builds such a zip from a tag of a repository that contains one module.
+A `multipart/form-data` body carries the zip in the part `zip` and optionally the `go.mod` in `mod` and the `.info` in `info`.
+
+```bash
+git archive --format=zip --prefix=example.com/team/lib@v1.2.0/ -o lib.zip v1.2.0
+curl -u ci:<token> -T lib.zip https://repo.example.com/go/go-local/example.com/team/lib/@v/v1.2.0.zip
+# The same upload with the time of the commit in the .info
+curl -u ci:<token> -X PUT -F zip=@lib.zip -F "info={\"Time\":\"$(git log -1 --format=%cI v1.2.0)\"}" https://repo.example.com/go/go-local/example.com/team/lib/@v/v1.2.0.zip
+```
+
+Without `mod` the `go.mod` is taken from the zip, and a module without one gets the `go.mod` the go command synthesizes for it, `module {path}`.
+An uploaded `mod` has to equal the `go.mod` of the zip, because the go command reads the module graph from the `.mod`, builds with the zip and checks both against `go.sum`,
+so it is only needed for a module without `go.mod` that wants another one than the synthesized.
+Without `info` the `.info` has the time of the upload, an uploaded `info` can name the `Time` of the commit and an `Origin`, which `go list -m -json` shows.
+The upload is checked like the go command checks a downloaded module, because a version the go command rejects would only fail later in every build that resolves it:
+
+- The module path follows the rules of `golang.org/x/mod`, the first element is a lower case host name with a dot and a major version suffix `/vN` starts at `/v2`.
+- The version is canonical, `v1.2.3`, a pre-release or a pseudo-version without build metadata except `+incompatible`, and its major version fits the major version suffix of the path.
+- `+incompatible` marks a version from `v2` on of a module without major version suffix, it is only accepted for a zip without `go.mod`, as the go command requires.
+- Every file is below `{module}@{version}/`, has a clean path with the characters the go command accepts and no name that is reserved on Windows, and no two paths differ only in case.
+- The zip and the sum of its uncompressed files have at most 500 MiB, the `go.mod` and the `LICENSE` at most 16 MiB, the limits of the go command.
+- The module directive of the `go.mod` names the uploaded module.
+
+A violation is rejected with `400` and the reason.
+Only the `go.mod` is read from the zip, the other files are never extracted, so a zip that declares wrong sizes can not make the server decompress more than the `go.mod`.
+Released versions are immutable, uploading another zip as an existing version answers `409`.
+Uploading the identical zip again answers `200` and changes nothing, so a retried CI job does not fail.
+A version is deleted with `DELETE {base}/go/{repo}/{module}/@v/{version}` or `DELETE /api/repositories/{name}/packages` and the `DELETE` level.
+Deleting is meant for a version that was uploaded by mistake and that nobody resolved yet.
+The checksum of a version stays in every `go.sum` that lists it, and for a public module path in the checksum database,
+so a version uploaded again with other content fails the builds that know the old one, and a broken release gets a new version and a `retract` directive instead.
+
+`GOPROXY` is a list of proxies separated by commas, the go command asks the next one only if a proxy answers `404` or `410`.
+A local repository is therefore listed before the public proxy, while a virtual repository with a remote member of the public proxy replaces both.
+`direct` at the end of the list makes the go command clone a module that no proxy has from its version control system, which internal modules usually do not need.
+The go command verifies every module against the checksum database `sum.golang.org` unless `GONOSUMDB` matches its path.
+The checksum database does not know internal modules and answers that it can not find them, so `GONOSUMDB` has to cover the internal module paths, for example `example.com/team/*`.
+`GOPRIVATE` sets `GONOSUMDB` as well, but also `GONOPROXY`, which makes the go command bypass every proxy for these modules,
+so it only works with this server together with `GONOPROXY=none`.
+`GOFLAGS=-insecure` was removed from the go command and `GOINSECURE` only applies to modules cloned from version control, a proxy url with `http://` needs neither.
+
+The go command sends credentials only over https, from `~/.netrc` (or the file in `NETRC`), and since Go 1.24 from the command of `GOAUTH`.
+The `login` is the user name and the `password` an access token, the `machine` is the host of the server and includes the port unless it is 443, because the go command looks the entry up by host and port.
+Over http the go command neither sends a `.netrc` entry nor credentials in the proxy url (`refusing to pass credentials to insecure URL`),
+so a server that is only reachable over http serves go clients from `publicRead` repositories only.
+This is checked by `test/go/test.sh` with go 1.24.
+
 ### One host per ecosystem
 With `ARTIFACTORY_HOST_REPOSITORIES` a repository can be served at the root of its own host, which allows urls like
 `https://npm.example.com/@scope%2fname` or `https://pypi.example.com/simple/name/`:
@@ -618,6 +724,7 @@ Names are compared the way the format compares them, so `Acme_*` and `acme-*` ar
 | `npm`     | the package name in lower case, a scope is part of it   | `@scope/*`, `acme-*`                                 |
 | `nuget`   | the package id in lower case                            | `Acme.*`                                             |
 | `cargo`   | the crate name in lower case with `_` equal to `-`      | `acme-*`                                             |
+| `go`      | the module path, case sensitive                         | `example.com/team/**`                                |
 | `oci`     | the image name below the repository                     | `team/*`, `team/**`                                  |
 | `debian`  | the package name of the control file                    | `libacme*`                                           |
 
@@ -642,7 +749,7 @@ The generated indexes behave as follows when the caller may only read a part of 
 
 - `maven-metadata.xml` is served if the pattern covers its path and lists only the versions and plugins of readable files,
   so a build resolves the versions it may download and does not fail on the others.
-- npm packuments, the simple api of PyPI, the flat container and registrations of NuGet and the sparse index of Cargo exist per package
+- npm packuments, the simple api of PyPI, the flat container and registrations of NuGet, the sparse index of Cargo and the endpoints of a Go module exist per package
   and are served for the packages the caller may read, the PyPI project list, the npm, NuGet and Cargo searches and the OCI catalogs only list those.
 - OCI blobs are shared by all images of a repository, a caller restricted to some images reads a blob only if a manifest of the named image references it
   and gets no cross image mount, because a blob of another image would otherwise be readable by its digest and a mount would reveal that it exists.
@@ -784,6 +891,7 @@ A download is a `GET` that returns the file or a range starting at its first byt
 because `HEAD`, a revalidation answered with `304 Not Modified` and the further ranges of a resumed or parallel download transfer no new copy.
 Generated content such as Maven metadata, checksums and package indexes is not counted, and neither is a file of a remote repository that is streamed without caching it,
 because only stored files have statistics.
+Of a Go module only the zip is counted, the `go.mod` and the `.info` are metadata that the go command fetches for the whole module graph.
 A file of a virtual repository is counted at the member that stores it.
 Downloads are counted in memory and written in one batch every 10 seconds and when the server stops,
 because a database write per download would make every download wait for the database and contend on the row of a popular file.
@@ -840,7 +948,7 @@ Liveness never touches the database, so a database outage does not cause the con
 Readiness returns `503` while the database is unreachable, so load balancers stop sending traffic until it recovers.
 ### Repository tests
 `test/` contains a package for every repository type and a script that publishes, downloads, lists and installs them
-with the native clients (gradle, mvn, twine, pip, npm, dotnet, cargo, docker) against a running server:
+with the native clients (gradle, mvn, twine, pip, npm, dotnet, cargo, go, docker) against a running server:
 
 ```bash
 docker compose -f docker-compose.db.yml up -d

@@ -47,8 +47,9 @@ export function formatRelative(value: string | null | undefined): string {
  * Compares versions segment wise, numeric segments are compared as numbers.
  */
 export function compareVersions(first: string, second: string): number {
-	const a = first.split(/[.\-+]/);
-	const b = second.split(/[.\-+]/);
+	// Go versions start with a v, which would otherwise make every part a text
+	const a = first.replace(/^v(?=\d)/, '').split(/[.\-+]/);
+	const b = second.replace(/^v(?=\d)/, '').split(/[.\-+]/);
 	for (let i = 0; i < Math.max(a.length, b.length); i++) {
 		const x = a[i] ?? '';
 		const y = b[i] ?? '';

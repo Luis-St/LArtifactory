@@ -39,6 +39,7 @@
 	--type-npm: #c53030;
 	--type-nuget: #7c3aed;
 	--type-cargo: #a85a07;
+	--type-go: #4d7c0f;
 	--type-oci: #0e7490;
 	--type-debian: #be185d;
 	--font: system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, sans-serif;
@@ -82,6 +83,7 @@
 	--type-npm: #f87171;
 	--type-nuget: #a78bfa;
 	--type-cargo: #fbbf24;
+	--type-go: #a3e635;
 	--type-oci: #22d3ee;
 	--type-debian: #f472b6;
 	color-scheme: dark;

@@ -39,6 +39,13 @@ class VersionsTest {
 	}
 	
 	@Test
+	void goOrdersModuleVersions() {
+		List<String> versions = new ArrayList<>(List.of("v1.10.0", "v1.2.0", "v2.0.0+incompatible", "v1.2.0-rc.1", "v0.0.0-20260101120000-abcdef123456", "v1.2.1-0.20260102120000-abcdef123456"));
+		versions.sort(Versions.GO);
+		assertEquals(List.of("v0.0.0-20260101120000-abcdef123456", "v1.2.0-rc.1", "v1.2.0", "v1.2.1-0.20260102120000-abcdef123456", "v1.10.0", "v2.0.0+incompatible"), versions);
+	}
+	
+	@Test
 	void semverIgnoresBuildMetadata() {
 		assertEquals(0, Versions.SEMVER.compare("1.0.0+build.1", "1.0.0+build.2"));
 		assertFalse(Versions.isPrerelease("1.0.0+build-1"));

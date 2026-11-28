@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 /**
  * A pattern that restricts a grant to a part of a repository, matched against the subject of a request.<br>
  * <p>
- *     The subject is the package name for the types with package names (npm, PyPI, NuGet, Cargo, OCI images and Debian packages),
+ *     The subject is the package name for the types with package names (npm, PyPI, NuGet, Cargo, OCI images, Debian packages and Go modules),
  *     a grant then covers a package with all of its versions, files and tags. Maven and generic repositories are path based,
  *     their subject is the path of a file below the repository, which also covers a remote or virtual repository and generated
  *     content like {@code maven-metadata.xml}. A checksum sidecar of Maven has the subject of the file it belongs to.
@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  *     {@code *} matches any characters except {@code /}, {@code **} any characters including {@code /} and {@code ?} one character except {@code /}.
  *     {@code a/**} also matches {@code a} itself and {@code a/**}{@code /b} also {@code a/b}. Everything else matches literally.
  *     Pattern and subject are normalized the way the format compares names: lower case for npm, NuGet, Cargo and Debian, the PEP 503 form for PyPI,
- *     and {@code _} equal to {@code -} for Cargo. A Maven pattern without {@code /} is a group id with an optional {@code :artifactId},
+ *     and {@code _} equal to {@code -} for Cargo. Go module paths are case sensitive and are compared as they are. A Maven pattern without {@code /} is a group id with an optional {@code :artifactId},
  *     {@code com.example} covers everything below {@code com/example/} and {@code com.example:lib-*} the artifacts starting with {@code lib-} of that group.
  * </p>
  */
@@ -89,7 +89,7 @@ public final class AccessPattern {
 	@NonNull
 	public static String normalize(@NonNull RepositoryType type, @NonNull String value) {
 		return switch (type) {
-			case MAVEN, GENERIC, OCI -> value;
+			case MAVEN, GENERIC, OCI, GO -> value;
 			case NPM, NUGET, DEBIAN -> value.toLowerCase(Locale.ROOT);
 			case PYPI -> PYPI_SEPARATORS.matcher(value).replaceAll("-").toLowerCase(Locale.ROOT);
 			case CARGO -> value.toLowerCase(Locale.ROOT).replace('_', '-');

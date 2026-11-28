@@ -35,6 +35,10 @@ public final class Versions {
 	 * Versions that do not follow PEP 440 are older than all valid versions and are compared as text.<br>
 	 */
 	public static final Comparator<String> PEP440 = Versions::comparePep440;
+	/**
+	 * Compares Go module versions, semantic versions with a leading {@code v}, the build suffix {@code +incompatible} is ignored like any build metadata.<br>
+	 */
+	public static final Comparator<String> GO = (first, second) -> compareSemver(stripV(first), stripV(second));
 	
 	private Versions() {}
 	
@@ -307,6 +311,11 @@ public final class Versions {
 	
 	public static boolean isPrerelease(@NonNull String version) {
 		return stripBuild(version).contains("-");
+	}
+	
+	@NonNull
+	private static String stripV(@NonNull String version) {
+		return version.startsWith("v") ? version.substring(1) : version;
 	}
 	
 	@NonNull

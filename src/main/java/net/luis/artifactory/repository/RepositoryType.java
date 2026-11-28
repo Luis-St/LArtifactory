@@ -14,7 +14,8 @@ public enum RepositoryType {
 	NUGET("nuget"),
 	CARGO("cargo"),
 	OCI("oci"),
-	DEBIAN("debian");
+	DEBIAN("debian"),
+	GO("go");
 	
 	private final String id;
 	

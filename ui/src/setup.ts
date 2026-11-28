@@ -99,6 +99,31 @@ function allSetupSnippets(repository: Repository, username: string): Snippet[] {
 				{title: 'Publish', code: `cargo publish --registry ${id}`},
 				{title: 'Cargo.toml dependency', code: `[dependencies]\nmy-crate = { version = "1.0", registry = "${id}" }`},
 			];
+		case 'go': {
+			const module = 'example.com/my-org/my-module';
+			// A local repository only has the internal modules, the public ones come from the public proxy, which is only asked for a module this one does not have
+			const proxy = repository.kind === 'LOCAL' ? `${url},https://proxy.golang.org` : url;
+			// Internal modules are not in the public checksum database, a remote repository only serves public ones and proxies the database
+			const environment = repository.kind === 'REMOTE'
+				? `go env -w GOPROXY=${proxy}`
+				: `go env -w GOPROXY=${proxy}\n# Internal modules are not in the public checksum database\ngo env -w GONOSUMDB=example.com/my-org/*`;
+			const snippets: Snippet[] = [{title: 'Environment', code: environment}];
+			if (!open) {
+				snippets.push({
+					title: 'Credentials',
+					code: `# ~/.netrc, the go command sends credentials over https only, the machine includes a port other than 443\nmachine ${goHost(url)}\nlogin ${username}\npassword <token>`,
+				});
+			}
+			snippets.push(
+				{title: 'go get', code: `go get ${module}@latest`},
+				{
+					title: 'Upload',
+					code: `# The zip contains the module below {module}@{version}/, git archive builds it from a tag\ngit archive --format=zip --prefix=${module}@v1.0.0/ -o module.zip v1.0.0\ncurl -u ${username}:<token> -T module.zip ${url}/${module}/@v/v1.0.0.zip`,
+				},
+				{title: 'Delete', code: `curl -u ${username}:<token> -X DELETE ${url}/${module}/@v/v1.0.0`},
+			);
+			return snippets;
+		}
 		case 'oci': {
 			const image = `${ociImage(repository)}/my-image`;
 			if (repository.kind !== 'LOCAL') {
@@ -149,6 +174,17 @@ function allSetupSnippets(repository: Repository, username: string): Snippet[] {
 }
 
 /**
+ * The host of a repository url with a port other than the default one, the go command looks up the .netrc machine with it.
+ */
+function goHost(url: string): string {
+	try {
+		return new URL(url).host;
+	} catch {
+		return url;
+	}
+}
+
+/**
  * The registry host of an OCI repository, Docker only talks to /v2/ at the root of a host.
  */
 export function ociRegistry(url: string): string {
@@ -195,6 +231,11 @@ export function installSnippets(repository: Repository, name: string, version: s
 			return [
 				{title: '.NET CLI', code: `dotnet add package ${name} --version ${version} --source ${url}/v3/index.json`},
 				{title: 'PackageReference', code: `<PackageReference Include="${name}" Version="${version}" />`},
+			];
+		case 'go':
+			return [
+				{title: 'go get', code: `go get ${name}@${version}`},
+				{title: 'go.mod', code: `require ${name} ${version}`},
 			];
 		case 'cargo':
 			return [

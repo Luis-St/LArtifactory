@@ -385,6 +385,15 @@ public class ArtifactService {
 	}
 	
 	/**
+	 * Records a file that belongs to a file published in the same transaction, such as the {@code go.mod} and the {@code .info} of a Go module zip,
+	 * like {@link #insert} but without a publish event of its own, because the event of the published file already announces the version.<br>
+	 */
+	@NonNull
+	public FileEntity insertCompanion(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @NonNull String packageName, @NonNull String version, @Nullable String createdBy) throws SqlException {
+		return this.put(work, repository, path, blob, contentType, packageName, version, null, createdBy, false, false);
+	}
+	
+	/**
 	 * Records a cached copy of an artifact fetched from a remote repository, without firing a publish webhook.<br>
 	 */
 	@NonNull
@@ -522,7 +531,12 @@ public class ArtifactService {
 		this.serve(ctx, file, file.contentType(), false);
 	}
 	
-	private void serve(@NonNull Context ctx, @NonNull FileEntity file, @NonNull String contentType, boolean count) throws IOException {
+	/**
+	 * Writes the file to the response like {@link #serve(Context, FileEntity, String)}.<br>
+	 *
+	 * @param count Whether the download counts, false for metadata a client fetches besides the artifact itself, such as the {@code go.mod} of a Go module
+	 */
+	public void serve(@NonNull Context ctx, @NonNull FileEntity file, @NonNull String contentType, boolean count) throws IOException {
 		if (!this.blobStore.exists(file.sha256())) {
 			throw HttpError.notFound("Content of " + file.path() + " is missing from storage");
 		}

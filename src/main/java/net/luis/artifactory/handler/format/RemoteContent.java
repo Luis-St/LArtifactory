@@ -74,10 +74,25 @@ final class RemoteContent {
 	@Nullable
 	Document document(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String key, @NonNull URI uri, @NonNull Map<String, String> headers, int maxSize,
 					  @Nullable Consumer<String> validator) throws SqlException {
+		return this.lookup(repository, remote, key, uri, headers, maxSize, validator).document();
+	}
+	
+	/**
+	 * Returns a metadata document of a remote repository like {@link #document(RepositoryEntity, RemoteConfigEntity, String, URI, Map, int, Consumer)},
+	 * and tells a document the upstream does not have apart from an upstream that does not answer.<br>
+	 * Protocols such as the Go module proxy protocol treat {@code 404} and {@code 410} as "not found, ask the next source",
+	 * so an unreachable upstream must not be answered like a missing document.<br>
+	 *
+	 * @return The document and, if there is none, whether the upstream answered that it does not exist
+	 * @throws HttpError 502 if the fetched document is not valid and no stored copy exists
+	 */
+	@NonNull
+	Lookup lookup(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String key, @NonNull URI uri, @NonNull Map<String, String> headers, int maxSize,
+				  @Nullable Consumer<String> validator) throws SqlException {
 		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.name(), key);
 		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
 		if (stored != null && stored.fetchedAt().plus(ttl).isAfter(Instant.now())) {
-			return Document.of(stored);
+			return Lookup.of(stored);
 		}
 		Map<String, String> request = new HashMap<>(headers);
 		request.put("Accept-Encoding", "gzip");
@@ -86,27 +101,33 @@ final class RemoteContent {
 		} else if (stored != null && stored.lastModified() != null) {
 			request.put("If-Modified-Since", stored.lastModified());
 		}
-		ProxyService.Response response = this.services.proxy().open(remote, uri, request);
+		ProxyService.Response response = this.services.proxy().send(remote, "GET", uri, request, null);
+		if (response != null && response.status() != 200 && response.status() != 304) {
+			response.closeQuietly();
+			int status = response.status();
+			// A stored copy is still used, an outdated document is more useful than a failed build
+			return stored != null ? Lookup.of(stored) : new Lookup(null, status == 404 || status == 410 ? status : 0);
+		}
 		if (response == null) {
-			return stored == null ? null : Document.of(stored);
+			return stored == null ? Lookup.UNAVAILABLE : Lookup.of(stored);
 		}
 		byte[] data;
 		try (response) {
 			if (response.status() == 304) {
 				if (stored == null) {
-					return null;
+					return Lookup.UNAVAILABLE;
 				}
 				this.services.repositories().touchRemoteMetadata(repository.name(), key);
-				return Document.of(stored);
+				return Lookup.of(stored);
 			}
 			data = response.body().readNBytes(maxSize + 1);
 		} catch (IOException e) {
 			LOGGER.warn("Failed to read {} from the upstream of {}: {}", uri, repository.name(), e.getMessage());
-			return stored == null ? null : Document.of(stored);
+			return stored == null ? Lookup.UNAVAILABLE : Lookup.of(stored);
 		}
 		if (data.length > maxSize) {
 			LOGGER.warn("Upstream metadata {} of {} exceeds {} bytes", uri, repository.name(), maxSize);
-			return stored == null ? null : Document.of(stored);
+			return stored == null ? Lookup.UNAVAILABLE : Lookup.of(stored);
 		}
 		String content = new String(data, StandardCharsets.UTF_8);
 		if (validator != null) {
@@ -117,14 +138,14 @@ final class RemoteContent {
 				if (stored == null) {
 					throw HttpError.of(502, "Upstream metadata " + key + " of " + repository.name() + " is not valid: " + e.getMessage());
 				}
-				return Document.of(stored);
+				return Lookup.of(stored);
 			}
 		}
 		String url = response.uri().toString().length() <= MAX_URL_LENGTH ? response.uri().toString() : uri.toString();
 		RemoteMetadataEntity fetched = new RemoteMetadataEntity(repository.name(), key, content, response.contentType(), url,
 			response.etag(), response.lastModified(), Instant.now());
 		this.services.repositories().storeRemoteMetadata(fetched);
-		return Document.of(fetched);
+		return Lookup.of(fetched);
 	}
 
 	/**
@@ -155,6 +176,44 @@ final class RemoteContent {
 		return true;
 	}
 
+	/**
+	 * Serves an artifact of a remote repository like {@link #serveArtifact}, but tells an artifact the upstream does not have apart from an upstream that does not answer.<br>
+	 * No digest is checked, the format has to declare none or the client verifies the artifact itself.<br>
+	 *
+	 * @param count Whether a download of the cached file counts towards its download statistics
+	 * @return 200 if the request was served, 404 or 410 if the upstream answered so, 502 if the upstream did not answer or the artifact could not be fetched
+	 */
+	int serveArtifactWithStatus(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri,
+								@Nullable CachedVersion version, @NonNull String contentType, boolean count) throws Exception {
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		if (cached != null) {
+			this.serve(ctx, new RemoteFile(cached, count), contentType);
+			return 200;
+		}
+		ProxyService.Response response = this.services.proxy().send(remote, "GET", uri, Map.of(), null);
+		if (response == null) {
+			return 502;
+		}
+		if (response.status() != 200) {
+			response.closeQuietly();
+			return response.status() == 404 || response.status() == 410 ? response.status() : 502;
+		}
+		if (!remote.cacheEnabled()) {
+			this.pass(ctx, response, path, contentType);
+			return 200;
+		}
+		StoredBlob blob;
+		try (response) {
+			blob = this.services.artifacts().upload(response.body());
+		} catch (IOException | HttpError e) {
+			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			return 502;
+		}
+		RemoteFile file = this.store(repository, path, blob, contentType, version);
+		this.serve(ctx, count ? file : new RemoteFile(file.file(), false), contentType);
+		return 200;
+	}
+	
 	/**
 	 * Writes a file of a remote repository to the response, a file that was not cached has no download statistics.<br>
 	 */
@@ -271,21 +330,30 @@ final class RemoteContent {
 		if (response == null) {
 			return false;
 		}
+		this.pass(ctx, response, path, fallbackType);
+		return true;
+	}
+	
+	/**
+	 * Writes an open upstream response to the client without storing it, the upstream response is closed once the response was written.<br>
+	 *
+	 * @param path The path the file is served at, its name becomes the name of the download, null for a response that is no file
+	 */
+	void pass(@NonNull Context ctx, ProxyService.@NonNull Response response, @Nullable String path, @NonNull String fallbackType) {
 		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : fallbackType;
 		ctx.status(200).contentType(contentType);
 		ctx.header("X-Content-Type-Options", "nosniff");
-		ctx.header("Content-Disposition", "attachment; filename=\"" + PathRepositoryHandler.fileName(path).replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
+		if (path != null) {
+			ctx.header("Content-Disposition", "attachment; filename=\"" + PathRepositoryHandler.fileName(path).replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
+		}
 		if (response.contentLength() >= 0) {
 			ctx.header("Content-Length", String.valueOf(response.contentLength()));
 		}
 		if (Requests.isHead(ctx)) {
-			try {
-				response.close();
-			} catch (IOException ignored) {}
-			return true;
+			response.closeQuietly();
+			return;
 		}
 		ctx.result(response.body());
-		return true;
 	}
 
 	/**
@@ -338,6 +406,25 @@ final class RemoteContent {
 		}
 	}
 
+	/**
+	 * The result of a lookup of a metadata document.<br>
+	 *
+	 * @param document The document, null if the upstream has none or did not answer
+	 * @param missing 404 or 410 if the upstream answered that the document does not exist, 0 otherwise
+	 */
+	record Lookup(@Nullable Document document, int missing) {
+		
+		/**
+		 * The upstream did not answer and no stored copy exists.<br>
+		 */
+		static final Lookup UNAVAILABLE = new Lookup(null, 0);
+		
+		@NonNull
+		private static Lookup of(@NonNull RemoteMetadataEntity entity) {
+			return new Lookup(Document.of(entity), 0);
+		}
+	}
+	
 	/**
 	 * The package version a cached artifact belongs to, it is recorded like a published version so cached packages show up in the package lists.<br>
 	 *

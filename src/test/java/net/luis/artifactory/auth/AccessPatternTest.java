@@ -76,6 +76,10 @@ class AccessPatternTest {
 		assertTrue(matches(RepositoryType.OCI, "team/*", "team/app"));
 		assertFalse(matches(RepositoryType.OCI, "team/*", "team/sub/app"));
 		assertTrue(matches(RepositoryType.OCI, "team/**", "team/sub/app"));
+		assertTrue(matches(RepositoryType.GO, "example.com/team/**", "example.com/team/lib/v2"));
+		assertTrue(matches(RepositoryType.GO, "example.com/team/**", "example.com/team"));
+		assertFalse(matches(RepositoryType.GO, "example.com/team/*", "example.com/team/lib/v2"));
+		assertFalse(matches(RepositoryType.GO, "github.com/azure/**", "github.com/Azure/sdk"), "go module paths are case sensitive");
 	}
 	
 	@Test
