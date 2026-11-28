@@ -1,6 +1,8 @@
 import {useMemo, useState} from 'react';
 import {api, ApiError, downloadFile} from '../api';
+import {DocumentsCard} from '../components/documents';
 import {Icon} from '../components/icons';
+import {PromoteDialog} from '../components/promote';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHeader, SnippetTabs, Spinner, Stat, Stats, TypeBadge} from '../components/ui';
@@ -19,7 +21,7 @@ type Column = 'version' | 'published' | 'by' | 'files' | 'size' | 'downloads';
  * One package of a repository: how to install it, its versions and the files of the selected version.
  */
 export function PackageDetail({repositoryName, packageName, params}: { repositoryName: string; packageName: string; params: URLSearchParams }) {
-	const {notify} = useSession();
+	const {notify, principal} = useSession();
 	const repository = useAsync(() => api.repository(repositoryName), [repositoryName]);
 	// Only this package is loaded, with its versions, tags and the files of all versions
 	const packages = useAsync(() => api.pkg(repositoryName, packageName).catch(error => {
@@ -30,6 +32,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 	}), [repositoryName, packageName]);
 	const files = {data: packages.data?.files, error: packages.error, reload: packages.reload};
 	const [deleting, setDeleting] = useState<{ version?: string } | null>(null);
+	const [promoting, setPromoting] = useState(false);
 	
 	const repo = repository.data;
 	const pkg = packages.data ?? undefined;
@@ -103,7 +106,10 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 				crumbs={crumbs}
 				title={<span className="cell-inline package-title">{pkg.name} <TypeBadge type={repo.type}/></span>}
 				subtitle={<>Package in <a className="link" href={back.href}>{repositoryName}</a>{repo.description ? ` · ${repo.description}` : ''}</>}
-				actions={canDelete && <Button variant="ghost" className="danger-text" onClick={() => setDeleting({})}><Icon name="trash" size={15}/>Delete package</Button>}
+				actions={<>
+					{principal && repo.kind !== 'VIRTUAL' && <Button onClick={() => setPromoting(true)}><Icon name="promote" size={15}/>Promote</Button>}
+					{canDelete && <Button variant="ghost" className="danger-text" onClick={() => setDeleting({})}><Icon name="trash" size={15}/>Delete package</Button>}
+				</>}
 			/>
 			
 			<Stats>
@@ -178,6 +184,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 							<Pagination paging={paging} noun="versions"/>
 						</div>
 					</Card>
+					{selected && <DocumentsCard repository={repo} target={{packageName: pkg.name, version: selected.version}}/>}
 				</div>
 				
 				{selected && (
@@ -227,6 +234,10 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 				)}
 			</div>
 			
+			{promoting && (
+				<PromoteDialog repository={repo} packageName={pkg.name} versions={versions.map(version => version.version)} selected={selected ? [selected.version] : []}
+							   onClose={() => setPromoting(false)} onPromoted={result => result.mode === 'move' && packages.reload()}/>
+			)}
 			{deleting && (
 				<ConfirmDialog
 					title={deleting.version ? `Delete ${oci ? 'manifest' : 'version'}` : 'Delete package'}

@@ -710,7 +710,6 @@ public class DebianHandler extends FormatHandler {
 	
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<String> segments) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
-		Principal principal = access.principal();
 		String distribution = requireName("distribution", segments.get(1));
 		String component = requireName("component", segments.get(2));
 		
@@ -718,6 +717,25 @@ public class DebianHandler extends FormatHandler {
 		try (InputStream input = ctx.bodyInputStream()) {
 			blob = this.services.artifacts().upload(input);
 		}
+		Published published = this.publish(access, distribution, component, blob);
+		ObjectNode response = Json.object();
+		response.put("path", published.path());
+		response.put("package", published.packageName());
+		response.put("version", published.version());
+		response.put("architecture", published.architecture());
+		response.put("distribution", distribution);
+		response.put("component", component);
+		json(ctx, published.stored() ? 201 : 200, response);
+	}
+	
+	/**
+	 * Publishes a package into the pool of a distribution and component, its name, version and architecture are read from its control file.<br>
+	 * The blob is released if the package is rejected or already stored.<br>
+	 */
+	@NonNull
+	private Published publish(@NonNull RepositoryAccess access, @NonNull String distribution, @NonNull String component, @NonNull StoredBlob blob) throws Exception {
+		RepositoryEntity repository = access.repository();
+		Principal principal = access.principal();
 		try {
 			Control control;
 			try (InputStream input = this.services.artifacts().blobStore().open(blob.sha256())) {
@@ -746,15 +764,7 @@ public class DebianHandler extends FormatHandler {
 			if (!stored) {
 				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
 			}
-			
-			ObjectNode response = Json.object();
-			response.put("path", path);
-			response.put("package", packageName);
-			response.put("version", version);
-			response.put("architecture", architecture);
-			response.put("distribution", distribution);
-			response.put("component", component);
-			json(ctx, stored ? 201 : 200, response);
+			return new Published(path, packageName, version, architecture, stored);
 		} catch (InvalidPackageException e) {
 			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
 			throw HttpError.badRequest(e.getMessage());
@@ -766,6 +776,75 @@ public class DebianHandler extends FormatHandler {
 			throw e;
 		}
 	}
+	
+	/**
+	 * Publishes a {@code .deb} of the web ui into the distribution and the component of the fields {@code distribution} and {@code component}.<br>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		Upload.Part file = upload.requireFile("file");
+		String distribution = requireName("distribution", upload.requireField("distribution"));
+		String component = requireName("component", Objects.requireNonNullElse(upload.field("component"), "main"));
+		Published published = this.publish(upload.access(), distribution, component, file.blob());
+		return new Upload.Result(published.packageName(), published.version(), List.of(published.path()), published.stored());
+	}
+	
+	/**
+	 * Promotes the packages of a version, of every distribution and architecture, into the pool of the target.<br>
+	 * The distribution and the component of the request move them into another one, a cached package of a remote repository has no
+	 * distribution in its path, so it needs the distribution of the request.<br>
+	 */
+	@Override
+	protected @NonNull PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
+		PromotedVersion plan = super.planPromotion(promotion, packageName, version);
+		if (promotion.distribution() != null) {
+			requireName("distribution", promotion.distribution());
+		}
+		if (promotion.component() != null) {
+			requireName("component", promotion.component());
+		}
+		List<PromotedFile> files = new ArrayList<>();
+		for (PromotedFile file : plan.files()) {
+			ObjectNode metadata = Json.parseObject(file.metadata());
+			String distribution = promotion.distribution() != null ? promotion.distribution() : Json.text(metadata, "distribution");
+			String component = promotion.component() != null ? promotion.component() : Json.text(metadata, "component");
+			String architecture = Json.text(metadata, "architecture");
+			if (distribution == null) {
+				throw HttpError.badRequest("The package " + file.path() + " belongs to no distribution, name the distribution to copy it into");
+			}
+			if (component == null || architecture == null) {
+				throw HttpError.conflict("The package " + file.path() + " has no component or architecture");
+			}
+			metadata.put("distribution", distribution);
+			metadata.put("component", component);
+			files.add(new PromotedFile(poolPath(distribution, component, packageName, version, architecture), file.blob(), CONTENT_TYPE, packageName, version, Json.write(metadata), file.source(), true));
+		}
+		return plan.withFiles(files);
+	}
+	
+	/**
+	 * Promotes while no upload or delete changes the versions of the target or the source, like an upload.<br>
+	 */
+	@Override
+	public Promotion.@NonNull Result promote(@NonNull Promotion promotion) throws Exception {
+		String target = promotion.target().repository().name();
+		String source = promotion.source().repository().name();
+		// Locked in the order of the names, so two promotions in opposite directions can not wait for each other
+		Object first = this.repositoryLocks.computeIfAbsent(target.compareTo(source) <= 0 ? target : source, _ -> new Object());
+		Object second = this.repositoryLocks.computeIfAbsent(target.compareTo(source) <= 0 ? source : target, _ -> new Object());
+		synchronized (first) {
+			synchronized (second) {
+				return super.promote(promotion);
+			}
+		}
+	}
+	
+	/**
+	 * A published package.<br>
+	 *
+	 * @param stored Whether it was stored, false if the identical file was already stored
+	 */
+	private record Published(@NonNull String path, @NonNull String packageName, @NonNull String version, @NonNull String architecture, boolean stored) {}
 	
 	/**
 	 * Stores the package in one transaction.<br>

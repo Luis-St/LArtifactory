@@ -6,6 +6,7 @@ import net.luis.artifactory.auth.AccessLevel;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.SqlErrors;
+import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
@@ -39,6 +40,10 @@ public class CargoHandler extends FormatHandler {
 	private static final Pattern CRATE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{0,63}");
 	private static final Pattern CRATE_VERSION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}");
 	private static final int MAX_DOCUMENT_SIZE = 16 * 1024 * 1024;
+	/**
+	 * The registry of crates.io as the index names it in the dependencies of crates of other registries.<br>
+	 */
+	private static final String CRATES_IO_INDEX = "https://github.com/rust-lang/crates.io-index";
 	
 	public CargoHandler(@NonNull Services services) {
 		super(services);
@@ -595,7 +600,6 @@ public class CargoHandler extends FormatHandler {
 	}
 	
 	private void publish(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, byte @NonNull [] body) throws Exception {
-		Principal principal = access.principal();
 		ByteBuffer buffer = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN);
 		
 		JsonNode payload;
@@ -620,6 +624,24 @@ public class CargoHandler extends FormatHandler {
 			throw cargoError(400, "Invalid publish request body");
 		}
 		
+		this.checkPublish(access, payload);
+		StoredBlob blob = this.services.artifacts().upload(crate);
+		this.publish(access, payload, blob);
+		
+		ObjectNode root = Json.object();
+		ObjectNode warnings = root.putObject("warnings");
+		warnings.putArray("invalid_categories");
+		warnings.putArray("invalid_badges");
+		warnings.putArray("other");
+		json(ctx, 200, root);
+	}
+	
+	/**
+	 * Checks the metadata of a publish against the rules of the registry: a valid name and version, the level on the crate,
+	 * no other crate whose name only differs in {@code -} and {@code _} and no version that only differs in its build metadata.<br>
+	 */
+	private void checkPublish(@NonNull RepositoryAccess access, @NonNull JsonNode payload) throws Exception {
+		RepositoryEntity repository = access.repository();
 		String name = Json.text(payload, "name");
 		String version = Json.text(payload, "vers");
 		if (name == null || !CRATE_NAME.matcher(name).matches()) {
@@ -650,8 +672,17 @@ public class CargoHandler extends FormatHandler {
 				throw cargoError(400, "crate was previously named `" + existingName + "`");
 			}
 		}
-		
-		StoredBlob blob = this.services.artifacts().upload(crate);
+	}
+	
+	/**
+	 * Records a published crate with its index line.<br>
+	 */
+	private Upload.@NonNull Result publish(@NonNull RepositoryAccess access, @NonNull JsonNode payload, @NonNull StoredBlob blob) throws Exception {
+		RepositoryEntity repository = access.repository();
+		Principal principal = access.principal();
+		String name = Objects.requireNonNull(Json.text(payload, "name"));
+		String version = Objects.requireNonNull(Json.text(payload, "vers"));
+		String key = name.toLowerCase(Locale.ROOT);
 		ObjectNode line = indexLine(payload, name, version, blob.sha256());
 		try {
 			this.services.artifacts().transaction(work -> {
@@ -664,13 +695,155 @@ public class CargoHandler extends FormatHandler {
 			}
 			throw e;
 		}
-		
-		ObjectNode root = Json.object();
-		ObjectNode warnings = root.putObject("warnings");
-		warnings.putArray("invalid_categories");
-		warnings.putArray("invalid_badges");
-		warnings.putArray("other");
-		json(ctx, 200, root);
+		return new Upload.Result(key, version, List.of(cratePath(key, version)), true);
+	}
+	
+	/**
+	 * Builds the metadata {@code cargo publish} sends from the normalized {@code Cargo.toml} that {@code cargo package} writes into a crate.<br>
+	 * <p>
+	 *     The dependencies of {@code [dependencies]}, {@code [dev-dependencies]}, {@code [build-dependencies]} and of their {@code [target.*]} variants are listed
+	 *     with their requirement, features, optional and default features flags and a rename. A dependency without version (a path dependency) is left out,
+	 *     {@code cargo package} removes those of a publishable crate, and the {@code registry-index} of a dependency of another registry is kept.
+	 * </p>
+	 */
+	@NonNull
+	static ObjectNode payloadOf(@NonNull ObjectNode manifest) {
+		JsonNode pkg = manifest.path("package");
+		ObjectNode payload = Json.object();
+		payload.put("name", Json.text(pkg, "name"));
+		payload.put("vers", Json.text(pkg, "version"));
+		ArrayNode deps = payload.putArray("deps");
+		addDependencies(deps, manifest, null);
+		for (Map.Entry<String, JsonNode> target : manifest.path("target").properties()) {
+			addDependencies(deps, target.getValue(), target.getKey());
+		}
+		payload.set("features", manifest.path("features").isObject() ? manifest.get("features") : Json.object());
+		for (String[] field : new String[][] { { "links", "links" }, { "rust-version", "rust_version" }, { "description", "description" }, { "license", "license" },
+			{ "repository", "repository" }, { "homepage", "homepage" }, { "documentation", "documentation" } }) {
+			String value = Json.text(pkg, field[0]);
+			if (value != null) {
+				payload.put(field[1], value);
+			}
+		}
+		return payload;
+	}
+	
+	private static void addDependencies(@NonNull ArrayNode deps, @NonNull JsonNode table, @Nullable String target) {
+		for (String[] section : new String[][] { { "dependencies", "normal" }, { "dev-dependencies", "dev" }, { "dev_dependencies", "dev" }, { "build-dependencies", "build" }, { "build_dependencies", "build" } }) {
+			for (Map.Entry<String, JsonNode> entry : table.path(section[0]).properties()) {
+				JsonNode value = entry.getValue();
+				String requirement = value.isString() ? value.asString() : Json.text(value, "version");
+				if (requirement == null) {
+					continue;
+				}
+				ObjectNode dep = deps.addObject();
+				String renamed = value.isObject() ? Json.text(value, "package") : null;
+				dep.put("name", renamed != null ? renamed : entry.getKey());
+				if (renamed != null) {
+					dep.put("explicit_name_in_toml", entry.getKey());
+				}
+				dep.put("version_req", requirement);
+				dep.set("features", value.path("features").isArray() ? value.get("features") : Json.array());
+				dep.put("optional", value.path("optional").asBoolean(false));
+				JsonNode defaults = value.has("default-features") ? value.get("default-features") : value.path("default_features");
+				dep.put("default_features", defaults.isBoolean() ? defaults.asBoolean() : true);
+				if (target != null) {
+					dep.put("target", target);
+				}
+				dep.put("kind", section[1]);
+				String registry = Json.text(value, "registry-index");
+				if (registry != null) {
+					dep.put("registry", registry);
+				}
+			}
+		}
+	}
+	
+	/**
+	 * Publishes a {@code .crate} of the web ui like {@code cargo publish}, the metadata is read from the {@code Cargo.toml} of the crate.<br>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		Upload.Part file = upload.requireFile("file");
+		if (!file.fileName().toLowerCase(Locale.ROOT).endsWith(".crate")) {
+			throw HttpError.badRequest(file.fileName() + " is not a crate (.crate), build it with cargo package");
+		}
+		Map<String, byte[]> entries;
+		try {
+			entries = PackageArchive.tar(this.services.artifacts().blobStore().path(file.blob().sha256()), name -> PackageArchive.depth(name) == 1 && name.endsWith("/Cargo.toml"), MAX_DOCUMENT_SIZE);
+		} catch (java.io.IOException e) {
+			throw HttpError.badRequest(file.fileName() + " is not a readable crate: " + e.getMessage());
+		}
+		if (entries.isEmpty()) {
+			throw HttpError.badRequest(file.fileName() + " contains no Cargo.toml");
+		}
+		ObjectNode manifest;
+		try {
+			manifest = net.luis.artifactory.util.Toml.parse(new String(entries.values().iterator().next(), java.nio.charset.StandardCharsets.UTF_8));
+		} catch (IllegalArgumentException e) {
+			throw HttpError.badRequest("The Cargo.toml of " + file.fileName() + " is not valid: " + e.getMessage());
+		}
+		ObjectNode payload = payloadOf(manifest);
+		try {
+			this.checkPublish(upload.access(), payload);
+		} catch (HttpError e) {
+			FileEntity existing = this.services.artifacts().get(upload.repository().name(), cratePath(Objects.requireNonNullElse(Json.text(payload, "name"), "").toLowerCase(Locale.ROOT), Objects.requireNonNullElse(Json.text(payload, "vers"), "")));
+			if (e.status() == 409 && existing != null && existing.sha256().equals(file.blob().sha256())) {
+				return new Upload.Result(existing.packageName(), existing.version(), List.of(existing.path()), false);
+			}
+			throw HttpError.of(e.status(), e.getMessage());
+		}
+		try {
+			return this.publish(upload.access(), payload, file.blob());
+		} catch (HttpError e) {
+			throw HttpError.of(e.status(), e.getMessage());
+		}
+	}
+	
+	/**
+	 * Applies the rules of a publish to a promoted crate: no crate of the target whose name only differs in {@code -} and {@code _}
+	 * and no version of it that only differs in the build metadata.<br>
+	 */
+	@Override
+	protected void checkPromotion(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
+		String target = promotion.target().repository().name();
+		String key = Objects.requireNonNull(plan.packageName());
+		String version = Objects.requireNonNull(plan.version());
+		for (String other : this.services.packages().packageNames(target)) {
+			if (!other.equals(key) && canonicalName(other).equals(canonicalName(key))) {
+				throw HttpError.conflict("crate `" + key + "` conflicts with the crate `" + other + "` of repository " + target);
+			}
+		}
+		for (PackageVersionEntity entity : this.services.packages().versions(work, target, key)) {
+			if (!entity.version().equals(version) && stripBuild(entity.version()).equals(stripBuild(version))) {
+				throw HttpError.conflict("crate version `" + version + "` conflicts with the version `" + entity.version() + "` of repository " + target);
+			}
+		}
+	}
+	
+	/**
+	 * Promotes a crate with its index line. The dependencies of a cached crate name no registry when they come from the upstream itself,
+	 * in the target they would resolve against the target, so they get the registry of the upstream.<br>
+	 */
+	@Override
+	protected @NonNull PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
+		PromotedVersion plan = super.planPromotion(promotion, packageName, version);
+		if (promotion.sourceKind() != RepositoryClass.REMOTE || plan.metadata() == null) {
+			return plan;
+		}
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(promotion.source().repository().name());
+		if (remote == null) {
+			return plan;
+		}
+		String url = remote.url();
+		String registry = url.contains("index.crates.io") || url.contains("github.com/rust-lang/crates.io-index") ? CRATES_IO_INDEX : "sparse+" + (url.endsWith("/") ? url : url + "/");
+		ObjectNode line = Json.parseObject(plan.metadata());
+		for (JsonNode dep : line.path("deps")) {
+			if (dep instanceof ObjectNode node && Json.text(node, "registry") == null) {
+				node.put("registry", registry);
+			}
+		}
+		return plan.withMetadata(Json.write(line));
 	}
 	
 	private void yank(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version, boolean yanked) throws Exception {

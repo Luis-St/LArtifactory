@@ -208,6 +208,22 @@ public final class Tables {
 	public static final SqlColumn<GrantEntity, String> GRANT_LEVEL = GRANTS.column("level", SqlTypes.STRING.configure(SqlParameter.length(16)), GrantEntity::level, SqlColumnBuilder::notNull);
 	public static final SqlCompositePrimaryKey<GrantEntity> GRANT_PK = GRANTS.compositePrimaryKey(GRANT_REPOSITORY, GRANT_SUBJECT_TYPE, GRANT_SUBJECT, GRANT_PATTERN);
 	
+	public static final SqlTable<PackageDocumentEntity> PACKAGE_DOCUMENTS = SqlTable.create(PackageDocumentEntity.class, "package_documents");
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_REPOSITORY = PACKAGE_DOCUMENTS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), PackageDocumentEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_PACKAGE = PACKAGE_DOCUMENTS.column("package_name", SqlTypes.STRING.configure(SqlParameter.length(256)), PackageDocumentEntity::packageName, col -> col.primaryKey().notNull());
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_VERSION = PACKAGE_DOCUMENTS.column("version", SqlTypes.STRING.configure(SqlParameter.length(128)), PackageDocumentEntity::version, col -> col.primaryKey().notNull());
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_FINGERPRINT = PACKAGE_DOCUMENTS.column("fingerprint", SqlTypes.STRING.configure(SqlParameter.length(64)), PackageDocumentEntity::fingerprint, SqlColumnBuilder::notNull);
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_README_NAME = PACKAGE_DOCUMENTS.column("readme_name", SqlTypes.STRING.configure(SqlParameter.length(256)), PackageDocumentEntity::readmeName);
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_README_FORMAT = PACKAGE_DOCUMENTS.column("readme_format", SqlTypes.STRING.configure(SqlParameter.length(16)), PackageDocumentEntity::readmeFormat);
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_README = PACKAGE_DOCUMENTS.column("readme", SqlTypes.TEXT, PackageDocumentEntity::readme);
+	public static final SqlColumn<PackageDocumentEntity, Boolean> DOCUMENT_README_TRUNCATED = PACKAGE_DOCUMENTS.column("readme_truncated", SqlTypes.BOOLEAN, PackageDocumentEntity::readmeTruncated, SqlColumnBuilder::notNull);
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_LICENSE_NAME = PACKAGE_DOCUMENTS.column("license_name", SqlTypes.STRING.configure(SqlParameter.length(256)), PackageDocumentEntity::licenseName);
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_LICENSE_FORMAT = PACKAGE_DOCUMENTS.column("license_format", SqlTypes.STRING.configure(SqlParameter.length(16)), PackageDocumentEntity::licenseFormat);
+	public static final SqlColumn<PackageDocumentEntity, String> DOCUMENT_LICENSE = PACKAGE_DOCUMENTS.column("license", SqlTypes.TEXT, PackageDocumentEntity::license);
+	public static final SqlColumn<PackageDocumentEntity, Boolean> DOCUMENT_LICENSE_TRUNCATED = PACKAGE_DOCUMENTS.column("license_truncated", SqlTypes.BOOLEAN, PackageDocumentEntity::licenseTruncated, SqlColumnBuilder::notNull);
+	public static final SqlColumn<PackageDocumentEntity, Instant> DOCUMENT_EXTRACTED_AT = PACKAGE_DOCUMENTS.column("extracted_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), PackageDocumentEntity::extractedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<PackageDocumentEntity> DOCUMENT_PK = PACKAGE_DOCUMENTS.compositePrimaryKey(DOCUMENT_REPOSITORY, DOCUMENT_PACKAGE, DOCUMENT_VERSION);
+	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>
 	 * Every later schema change (new tables, columns, indexes) is a migration in {@link Migrations}.<br>

@@ -31,6 +31,7 @@ public record Services(
 	@NonNull RepositorySettingsService repositorySettings,
 	@NonNull JobScheduler scheduler,
 	@NonNull DownloadStatisticsService downloads,
+	@NonNull DocumentService documents,
 	@NonNull SqlDatabase database
 ) {
 	
@@ -53,6 +54,7 @@ public record Services(
 		Objects.requireNonNull(repositorySettings, "Repository settings service must not be null");
 		Objects.requireNonNull(scheduler, "Job scheduler must not be null");
 		Objects.requireNonNull(downloads, "Download statistics service must not be null");
+		Objects.requireNonNull(documents, "Document service must not be null");
 		Objects.requireNonNull(database, "Database must not be null");
 	}
 }

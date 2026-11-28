@@ -101,7 +101,8 @@ public class Application {
 		DownloadStatisticsService downloads = new DownloadStatisticsService(database, settings);
 		ArtifactService artifactService = new ArtifactService(database, blobStore, webhookService, auditService, repositorySettings, downloads);
 		TokenUsageService tokenUsageService = new TokenUsageService(userService);
-		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads);
+		DocumentService documents = new DocumentService(database);
+		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads, documents);
 		int backfilled = repositoryService.backfillKinds();
 		if (backfilled > 0) {
 			LOGGER.info("Stored the class of {} existing repositories", backfilled);
@@ -127,6 +128,7 @@ public class Application {
 			repositorySettings,
 			new JobScheduler(database, settings, repositorySettings, repositoryService),
 			downloads,
+			documents,
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
@@ -139,7 +141,7 @@ public class Application {
 	}
 	
 	/**
-	 * Removes orphaned blobs, stale temporary files, expired sessions, expired audit entries and the download statistics of deleted files.<br>
+	 * Removes orphaned blobs, stale temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions.<br>
 	 * Its interval defaults to {@code ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES}, administrators can change it and disable the job in the settings.<br>
 	 */
 	@NonNull
@@ -151,11 +153,12 @@ public class Application {
 			int ociBlobs = OciHandler.collectGarbage(services, OCI_BLOB_MIN_AGE);
 			int audit = services.audit().prune(services.config().auditRetentionDays());
 			int statistics = services.downloads().prune();
+			int documents = services.documents().prune();
 			services.auth().cleanup();
 			services.security().cleanup();
 			return "Removed " + blobs + " orphaned blobs, " + temporary + " temporary files, " + sessions + " expired sessions, " + ociBlobs + " unreferenced OCI blobs, "
-				+ audit + " expired audit entries and the statistics of " + statistics + " deleted files";
-		}).description("Removes orphaned blobs, temporary files, expired sessions, expired audit entries and the download statistics of deleted files")
+				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files and the documents of " + documents + " deleted versions";
+		}).description("Removes orphaned blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions")
 			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
 			.build();
 	}
@@ -174,6 +177,8 @@ public class Application {
 		var webhookAdminHandler = new WebhookAdminHandler(services);
 		var settingsAdminHandler = new SettingsAdminHandler(services);
 		var dispatcher = new RepositoryDispatcher(services);
+		var promotionHandler = new PromotionHandler(services, dispatcher);
+		var uploadHandler = new UploadHandler(services, dispatcher);
 		
 		return Javalin.create(config -> {
 			config.startup.showJavalinBanner = false;
@@ -347,6 +352,9 @@ public class Application {
 			config.routes.patch("/api/repositories/{name}/settings", repositoryAdminHandler::updateSettings);
 			config.routes.get("/api/repositories/{name}/packages/<package>", browseHandler::pkg);
 			config.routes.get("/api/repositories/{name}/tree", browseHandler::tree);
+			config.routes.get("/api/repositories/{name}/documents", browseHandler::documents);
+			config.routes.post("/api/repositories/{name}/promote", promotionHandler::promote);
+			config.routes.post("/api/repositories/{name}/upload", uploadHandler::upload);
 			config.routes.get("/api/summary", browseHandler::summary);
 			config.routes.get("/api/packages", browseHandler::packages);
 			config.routes.get("/api/files", browseHandler::files);

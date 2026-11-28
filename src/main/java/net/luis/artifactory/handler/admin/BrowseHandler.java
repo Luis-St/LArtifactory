@@ -9,6 +9,7 @@ import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.database.entity.PackageVersionEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.response.*;
+import net.luis.artifactory.handler.format.PackageDocuments;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.*;
 import net.luis.utils.io.database.Sql;
@@ -568,6 +569,63 @@ public class BrowseHandler {
 			: this.services.artifacts().listDirectory(access.repository().name(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
 		List<String> folders = listing.directories().stream().map(folder -> folder.endsWith("/") ? folder.substring(0, folder.length() - 1) : folder).toList();
 		ctx.json(new TreeResponse(prefix, folders, fileResponses(this.services, listing.files())));
+	}
+	
+	@OpenApi(
+		summary = "The README and the LICENSE of a package version, or of a folder of a generic repository",
+		description = "The documents are extracted from the files of the version on the first request and kept until its files change, "
+			+ "the format is markdown for Markdown files and text for everything else, a document longer than 256 KiB is cut off",
+		operationId = "getDocuments",
+		path = "/api/repositories/{name}/documents",
+		methods = HttpMethod.GET,
+		tags = "Repositories",
+		pathParams = @OpenApiParam(name = "name", required = true),
+		queryParams = {
+			@OpenApiParam(name = "package", description = "The package, required except for generic repositories"),
+			@OpenApiParam(name = "version", description = "The version, required except for generic repositories"),
+			@OpenApiParam(name = "path", description = "The folder of a generic repository, empty for the root")
+		},
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = DocumentsResponse.class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void documents(@NonNull Context ctx) throws Exception {
+		RepositoryAccess access = this.readableRepository(ctx);
+		RepositoryEntity repository = access.repository();
+		RepositoryType type = access.type();
+		if (type == RepositoryType.GENERIC) {
+			String prefix = text(ctx, "path");
+			while (prefix.startsWith("/")) {
+				prefix = prefix.substring(1);
+			}
+			if (!prefix.isEmpty() && !prefix.endsWith("/")) {
+				prefix += "/";
+			}
+			var listing = access.allows(AccessLevel.READ) ? this.services.artifacts().listDirectory(repository.name(), prefix)
+				: this.services.artifacts().listDirectory(repository.name(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
+			ctx.json(DocumentsResponse.of(PackageDocuments.folder(listing.files(), this.services.artifacts().blobStore()::path)));
+			return;
+		}
+		String name = text(ctx, "package");
+		String version = text(ctx, "version");
+		if (name.isEmpty() || version.isEmpty()) {
+			throw HttpError.badRequest("Missing query parameter package or version");
+		}
+		PackageVersionEntity entity = access.allowsVersion(AccessLevel.READ, name, version) ? this.services.packages().get(repository.name(), name, version) : null;
+		if (entity == null) {
+			throw HttpError.notFound("No such version: " + name + " " + version);
+		}
+		List<FileEntity> files = this.services.artifacts().listByVersion(repository.name(), name, version);
+		List<FileEntity> visible = files.stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
+		DocumentService.Documents documents;
+		if (visible.size() == files.size()) {
+			documents = this.services.documents().documents(repository.name(), name, version, files, () -> PackageDocuments.extract(type, entity, files, this.services.artifacts().blobStore()::path));
+		} else {
+			// The documents of files the caller may not read are not shown, the stored documents belong to all files
+			documents = PackageDocuments.extract(type, entity, visible, this.services.artifacts().blobStore()::path);
+		}
+		ctx.json(DocumentsResponse.of(documents));
 	}
 	
 	@OpenApi(

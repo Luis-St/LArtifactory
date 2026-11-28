@@ -31,6 +31,7 @@ public class AuditService {
 	public static final String REPOSITORY_UPDATE = "repository.update";
 	public static final String REPOSITORY_DELETE = "repository.delete";
 	public static final String PACKAGE_DELETE = "package.delete";
+	public static final String PACKAGE_PROMOTE = "package.promote";
 	public static final String USER_CREATE = "user.create";
 	public static final String USER_UPDATE = "user.update";
 	public static final String USER_DELETE = "user.delete";

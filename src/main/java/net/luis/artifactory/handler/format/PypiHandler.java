@@ -24,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.time.format.DateTimeFormatter;
@@ -160,22 +161,6 @@ public class PypiHandler extends FormatHandler {
 	@NonNull
 	private static String fileName(@NonNull FileEntity file) {
 		return file.path().substring(file.path().lastIndexOf('/') + 1);
-	}
-	
-	@NonNull
-	private static String required(@NonNull Context ctx, @NonNull String field) {
-		String value = ctx.formParam(field);
-		if (value == null || value.isBlank()) {
-			throw HttpError.badRequest("Missing field: " + field);
-		}
-		return value.strip();
-	}
-	
-	private static void putIfPresent(@NonNull Context ctx, @NonNull ObjectNode node, @NonNull String field) {
-		String value = ctx.formParam(field);
-		if (value != null && !value.isBlank()) {
-			node.put(field, value.strip());
-		}
 	}
 	
 	@Override
@@ -703,7 +688,6 @@ public class PypiHandler extends FormatHandler {
 	
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
-		Principal principal = access.principal();
 		if (!ctx.isMultipartFormData()) {
 			throw HttpError.badRequest("Expected multipart/form-data upload");
 		}
@@ -712,20 +696,64 @@ public class PypiHandler extends FormatHandler {
 		if (action != null && !"file_upload".equals(action)) {
 			throw HttpError.badRequest("Unsupported action: " + action);
 		}
-		String name = required(ctx, "name");
-		String declaredVersion = required(ctx, "version");
-		if (!VERSION.matcher(declaredVersion).matches()) {
-			throw HttpError.badRequest("Invalid version: " + declaredVersion);
-		}
+		Map<String, String> form = new HashMap<>();
+		ctx.formParamMap().forEach((name, values) -> {
+			if (!values.isEmpty()) {
+				form.put(name, values.getFirst());
+			}
+		});
 		UploadedFile content = ctx.uploadedFile("content");
 		if (content == null) {
 			throw HttpError.badRequest("Missing file content");
 		}
-		String fileName = content.filename();
+		// Checked before the file is stored, the upload of a file that already exists is rejected without reading it
+		this.checkUpload(access, form, content.filename());
+		StoredBlob blob;
+		try (InputStream input = content.content()) {
+			blob = this.services.artifacts().upload(input);
+		}
+		this.publish(access, form, content.filename(), blob);
+		text(ctx, 200, "OK");
+	}
+	
+	@Nullable
+	private static String formValue(@NonNull Map<String, String> form, @NonNull String field) {
+		String value = form.get(field);
+		return value == null || value.isBlank() ? null : value.strip();
+	}
+	
+	@NonNull
+	private static String required(@NonNull Map<String, String> form, @NonNull String field) {
+		String value = formValue(form, field);
+		if (value == null) {
+			throw HttpError.badRequest("Missing field: " + field);
+		}
+		return value;
+	}
+	
+	private static void putIfPresent(@NonNull Map<String, String> form, @NonNull ObjectNode node, @NonNull String field) {
+		String value = formValue(form, field);
+		if (value != null) {
+			node.put(field, value);
+		}
+	}
+	
+	/**
+	 * Checks the fields of an upload and the file name against the project, and that the file does not exist unless the repository allows redeploys.<br>
+	 *
+	 * @return The path of the file
+	 */
+	@NonNull
+	private String checkUpload(@NonNull RepositoryAccess access, @NonNull Map<String, String> form, @NonNull String fileName) throws Exception {
+		RepositoryEntity repository = access.repository();
+		String name = required(form, "name");
+		String declaredVersion = required(form, "version");
+		if (!VERSION.matcher(declaredVersion).matches()) {
+			throw HttpError.badRequest("Invalid version: " + declaredVersion);
+		}
 		if (fileName.contains("/") || fileName.contains("\\") || !FILE_NAME.matcher(fileName).matches()) {
 			throw HttpError.badRequest("Invalid file name: " + fileName);
 		}
-		
 		String normalized = normalize(name);
 		if (!access.allows(AccessLevel.WRITE, normalized)) {
 			throw access.forbidden(AccessLevel.WRITE, normalized);
@@ -735,37 +763,47 @@ public class PypiHandler extends FormatHandler {
 		if (!matchesProject(fileName, name, declaredVersion)) {
 			throw HttpError.badRequest("File name " + fileName + " does not match project " + name + " " + declaredVersion);
 		}
-		String version = this.releaseVersion(repository, normalized, declaredVersion);
 		String path = "packages/" + fileName;
 		FileEntity existing = this.services.artifacts().get(repository.name(), path);
 		if (existing != null && !repository.allowRedeploy()) {
 			throw HttpError.conflict("File already exists: " + fileName);
 		}
-		
-		StoredBlob blob;
-		try (InputStream input = content.content()) {
-			blob = this.services.artifacts().upload(input);
-		}
-		String sha256 = ctx.formParam("sha256_digest");
-		String md5 = ctx.formParam("md5_digest");
-		if ((sha256 != null && !sha256.isBlank() && !sha256.strip().equalsIgnoreCase(blob.sha256())) || (md5 != null && !md5.isBlank() && !md5.strip().equalsIgnoreCase(blob.md5()))) {
-			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
-			throw HttpError.badRequest("sha256_digest does not match uploaded content");
-		}
-		
-		ObjectNode fileMetadata = Json.object();
-		putIfPresent(ctx, fileMetadata, "requires_python");
-		putIfPresent(ctx, fileMetadata, "filetype");
-		putIfPresent(ctx, fileMetadata, "pyversion");
-		putIfPresent(ctx, fileMetadata, "metadata_version");
-		ObjectNode versionMetadata = Json.object();
-		versionMetadata.put("name", name);
-		putIfPresent(ctx, versionMetadata, "summary");
-		putIfPresent(ctx, versionMetadata, "author");
-		putIfPresent(ctx, versionMetadata, "license");
-		putIfPresent(ctx, versionMetadata, "home_page");
-		
+		return path;
+	}
+	
+	/**
+	 * Records an uploaded distribution file with the metadata of the upload form, the fields of the legacy upload api that twine sends.<br>
+	 * The blob is released if the upload is rejected.<br>
+	 *
+	 * @return The path of the file
+	 */
+	@NonNull
+	private String publish(@NonNull RepositoryAccess access, @NonNull Map<String, String> form, @NonNull String fileName, @NonNull StoredBlob blob) throws Exception {
+		RepositoryEntity repository = access.repository();
+		Principal principal = access.principal();
 		try {
+			String path = this.checkUpload(access, form, fileName);
+			String name = required(form, "name");
+			String normalized = normalize(name);
+			String version = this.releaseVersion(repository, normalized, required(form, "version"));
+			String sha256 = formValue(form, "sha256_digest");
+			String md5 = formValue(form, "md5_digest");
+			if ((sha256 != null && !sha256.equalsIgnoreCase(blob.sha256())) || (md5 != null && !md5.equalsIgnoreCase(blob.md5()))) {
+				throw HttpError.badRequest("sha256_digest does not match uploaded content");
+			}
+			
+			ObjectNode fileMetadata = Json.object();
+			putIfPresent(form, fileMetadata, "requires_python");
+			putIfPresent(form, fileMetadata, "filetype");
+			putIfPresent(form, fileMetadata, "pyversion");
+			putIfPresent(form, fileMetadata, "metadata_version");
+			ObjectNode versionMetadata = Json.object();
+			versionMetadata.put("name", name);
+			putIfPresent(form, versionMetadata, "summary");
+			putIfPresent(form, versionMetadata, "author");
+			putIfPresent(form, versionMetadata, "license");
+			putIfPresent(form, versionMetadata, "home_page");
+			
 			this.services.artifacts().transaction(work -> {
 				// Checked again inside the transaction, the file may have been uploaded since the check above
 				if (!repository.allowRedeploy() && this.services.artifacts().get(work, repository.name(), path) != null) {
@@ -775,12 +813,64 @@ public class PypiHandler extends FormatHandler {
 				this.services.packages().upsert(work, repository.name(), normalized, version, Json.write(versionMetadata), username(principal));
 				return null;
 			});
-		} catch (SqlException e) {
+			return path;
+		} catch (HttpError | SqlException e) {
+			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
 			if (SqlErrors.isUniqueViolation(e)) {
 				throw HttpError.conflict("File already exists: " + fileName);
 			}
 			throw e;
 		}
-		text(ctx, 200, "OK");
+	}
+	
+	/**
+	 * Publishes a wheel or a source distribution of the web ui, the fields twine sends are read from the core metadata of the file.<br>
+	 * An identical file that is already stored is not an error, so a repeated upload of the web ui succeeds.<br>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		Upload.Part file = upload.requireFile("file");
+		String fileName = file.fileName();
+		String lower = fileName.toLowerCase(Locale.ROOT);
+		if (!lower.endsWith(".whl") && SDIST_EXTENSIONS.stream().noneMatch(lower::endsWith)) {
+			throw HttpError.badRequest(fileName + " is neither a wheel nor a source distribution (.tar.gz, .zip)");
+		}
+		PythonMetadata metadata;
+		try {
+			metadata = PythonMetadata.of(this.services.artifacts().blobStore().path(file.blob().sha256()), fileName);
+		} catch (IOException e) {
+			throw HttpError.badRequest(fileName + " is not a readable distribution: " + e.getMessage());
+		}
+		if (metadata == null || metadata.get("Name") == null || metadata.get("Version") == null) {
+			throw HttpError.badRequest(fileName + " contains no core metadata with Name and Version (METADATA or PKG-INFO)");
+		}
+		Map<String, String> form = new HashMap<>();
+		form.put("name", Objects.requireNonNull(metadata.get("Name")));
+		form.put("version", Objects.requireNonNull(metadata.get("Version")));
+		putIfPresent(form, "summary", metadata.get("Summary"));
+		putIfPresent(form, "author", Objects.requireNonNullElse(metadata.get("Author"), Objects.requireNonNullElse(metadata.get("Author-email"), "")));
+		putIfPresent(form, "license", Objects.requireNonNullElse(metadata.get("License-Expression"), Objects.requireNonNullElse(metadata.get("License"), "")).lines().findFirst().orElse(""));
+		putIfPresent(form, "home_page", metadata.get("Home-page"));
+		putIfPresent(form, "requires_python", metadata.get("Requires-Python"));
+		putIfPresent(form, "metadata_version", metadata.get("Metadata-Version"));
+		boolean wheel = lower.endsWith(".whl");
+		form.put("filetype", wheel ? "bdist_wheel" : "sdist");
+		String[] parts = fileName.substring(0, fileName.length() - (wheel ? 4 : 0)).split("-");
+		form.put("pyversion", wheel && parts.length >= 5 ? parts[parts.length - 3] : "source");
+		
+		String path = "packages/" + fileName;
+		FileEntity existing = this.services.artifacts().get(upload.repository().name(), path);
+		if (existing != null && existing.sha256().equals(file.blob().sha256())) {
+			return new Upload.Result(normalize(form.get("name")), this.releaseVersion(upload.repository(), normalize(form.get("name")), form.get("version")), List.of(path), false);
+		}
+		this.publish(upload.access(), form, fileName, file.blob());
+		String normalized = normalize(form.get("name"));
+		return new Upload.Result(normalized, this.releaseVersion(upload.repository(), normalized, form.get("version")), List.of(path), true);
+	}
+	
+	private static void putIfPresent(@NonNull Map<String, String> form, @NonNull String field, @Nullable String value) {
+		if (value != null && !value.isBlank()) {
+			form.put(field, value.strip());
+		}
 	}
 }

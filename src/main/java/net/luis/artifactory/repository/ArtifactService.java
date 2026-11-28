@@ -410,6 +410,25 @@ public class ArtifactService {
 		return this.put(work, repository, path, blob, contentType, packageName, version, metadata, "remote-cache", false, true);
 	}
 	
+	/**
+	 * Records the content of a stored file under a path of another repository, for a promotion. The content is not copied, blobs are content addressed,
+	 * and no publish event is fired, the promotion is announced as a whole.<br>
+	 *
+	 * @param replace Whether a file at the path is replaced, otherwise a file at the path makes the insert fail with a unique violation
+	 */
+	@NonNull
+	public FileEntity copy(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata, @Nullable String createdBy, boolean replace) throws SqlException {
+		return this.put(work, repository, path, blob, contentType, packageName, version, metadata, createdBy, false, replace);
+	}
+	
+	/**
+	 * The stored content of a file.<br>
+	 */
+	@NonNull
+	public static StoredBlob blobOf(@NonNull FileEntity file) {
+		return new StoredBlob(file.sha256(), file.sha1(), file.md5(), file.sha512(), file.size());
+	}
+	
 	@NonNull
 	private FileEntity put(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata, @Nullable String createdBy, boolean notify, boolean replace) throws SqlException {
 		FileEntity file = new FileEntity(repository, path, packageName, version, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, metadata, Instant.now(), createdBy);

@@ -249,7 +249,26 @@ public final class Migrations {
 		}, (builder, _) -> builder.dropTable(REMOTE_METADATA)),
 		migration(Version.of(2, 4, 0), "Upstream signing keys of remote Debian repositories", (builder, _) -> {
 			builder.addColumn(REMOTE_UPSTREAM_KEY, SqlTypes.TEXT);
-		}, (builder, _) -> builder.dropColumn(REMOTE_UPSTREAM_KEY))
+		}, (builder, _) -> builder.dropColumn(REMOTE_UPSTREAM_KEY)),
+		migration(Version.of(2, 5, 0), "README and LICENSE documents extracted from package versions", (builder, _) -> {
+			// A table of its own instead of columns of package versions, the documents are a cache that is filled on the first view of a version
+			builder.createTable(PACKAGE_DOCUMENTS, table -> table
+				.column(DOCUMENT_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(DOCUMENT_PACKAGE, SqlTypes.STRING.configure(SqlParameter.length(256)), SqlMigrationColumnBuilder::notNull)
+				.column(DOCUMENT_VERSION, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(DOCUMENT_FINGERPRINT, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(DOCUMENT_README_NAME, SqlTypes.STRING.configure(SqlParameter.length(256)))
+				.column(DOCUMENT_README_FORMAT, SqlTypes.STRING.configure(SqlParameter.length(16)))
+				.column(DOCUMENT_README, SqlTypes.TEXT)
+				.column(DOCUMENT_README_TRUNCATED, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(DOCUMENT_LICENSE_NAME, SqlTypes.STRING.configure(SqlParameter.length(256)))
+				.column(DOCUMENT_LICENSE_FORMAT, SqlTypes.STRING.configure(SqlParameter.length(16)))
+				.column(DOCUMENT_LICENSE, SqlTypes.TEXT)
+				.column(DOCUMENT_LICENSE_TRUNCATED, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(DOCUMENT_EXTRACTED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(DOCUMENT_REPOSITORY, DOCUMENT_PACKAGE, DOCUMENT_VERSION)
+			);
+		}, (builder, _) -> builder.dropTable(PACKAGE_DOCUMENTS))
 	);
 	
 	private Migrations() {}

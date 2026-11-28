@@ -403,7 +403,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		
 		boolean immutable = !repository.allowRedeploy() && !this.isMutable(path);
 		try {
-			this.store(ctx, repository, path, blob, username(principal), immutable);
+			this.store(repository, path, blob, username(principal), immutable);
 		} catch (HttpError | SqlException e) {
 			this.services.artifacts().releaseBlobs(List.of(fakeFile(repository, blob)));
 			// A concurrent upload to the same path committed first
@@ -452,7 +452,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	/**
 	 * Records the uploaded file, an immutable path is checked with {@link #alreadyStored} in the same transaction.<br>
 	 */
-	protected void store(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @Nullable String username, boolean immutable) throws Exception {
+	protected void store(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @Nullable String username, boolean immutable) throws Exception {
 		this.services.artifacts().transaction(work -> {
 			if (!this.alreadyStored(work, repository, path, blob, immutable)) {
 				this.record(work, repository, path, blob, contentType(path), null, null, null, username, immutable);
@@ -527,6 +527,89 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 			return null;
 		});
 		ctx.status(204);
+	}
+	
+	/**
+	 * Splits a path of an upload or a promotion into its segments, rejecting what the protocol rejects in a url.<br>
+	 *
+	 * @return The path without leading and trailing slashes
+	 * @throws HttpError 400 if a segment is empty, {@code .}, {@code ..} or contains a backslash
+	 */
+	@NonNull
+	protected static String requireValidPath(@Nullable String path) {
+		String trimmed = path == null ? "" : path.strip();
+		while (trimmed.startsWith("/")) {
+			trimmed = trimmed.substring(1);
+		}
+		while (trimmed.endsWith("/")) {
+			trimmed = trimmed.substring(0, trimmed.length() - 1);
+		}
+		if (trimmed.isEmpty()) {
+			throw HttpError.badRequest("Missing path");
+		}
+		for (String segment : trimmed.split("/", -1)) {
+			if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment) || segment.contains("\\")) {
+				throw HttpError.badRequest("Invalid path: " + path);
+			}
+		}
+		return trimmed;
+	}
+	
+	/**
+	 * Stores an uploaded file of the web ui like a {@code PUT} of the path: the caller needs the level on the path,
+	 * a released file is immutable and a file at a reserved path (a checksum sidecar, generated metadata) is rejected.<br>
+	 *
+	 * @return Whether the file was stored, false if the identical file is already stored at the path
+	 */
+	protected boolean storeUpload(@NonNull Upload upload, @NonNull String path, @NonNull StoredBlob blob) throws Exception {
+		RepositoryEntity repository = upload.repository();
+		if (!upload.access().allows(AccessLevel.WRITE, path)) {
+			throw upload.access().forbidden(AccessLevel.WRITE, path);
+		}
+		if ((this.checksumSidecars() && checksumExtension(path) != null) || this.isReservedUpload(path)) {
+			throw HttpError.badRequest("The server generates " + fileName(path) + ", it can not be uploaded");
+		}
+		boolean immutable = !repository.allowRedeploy() && !this.isMutable(path);
+		FileEntity existing = this.services.artifacts().get(repository.name(), path);
+		if (existing != null && existing.sha256().equals(blob.sha256())) {
+			return false;
+		}
+		if (existing != null && immutable) {
+			throw HttpError.conflict(this.conflictMessage(path));
+		}
+		try {
+			this.store(repository, path, blob, upload.username(), immutable);
+		} catch (SqlException e) {
+			if (immutable && SqlErrors.isUniqueViolation(e)) {
+				throw HttpError.conflict(this.conflictMessage(path));
+			}
+			throw e;
+		}
+		return true;
+	}
+	
+	/**
+	 * Whether the server generates the file at the path, so it is not accepted as an upload of the web ui.<br>
+	 */
+	protected boolean isReservedUpload(@NonNull String path) {
+		return false;
+	}
+	
+	@Override
+	protected boolean mayReplace(@NonNull RepositoryEntity target, @NonNull String path) {
+		return target.allowRedeploy() || this.isMutable(path);
+	}
+	
+	@Override
+	protected void removePromoted(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
+		RepositoryEntity source = promotion.source().repository();
+		List<FileEntity> deleted = new ArrayList<>();
+		for (PromotedFile file : plan.files()) {
+			if (file.source() != null && this.services.artifacts().delete(work, source.name(), file.source().path())) {
+				deleted.add(file.source());
+			}
+		}
+		this.afterDelete(work, source, deleted);
 	}
 	
 	/**

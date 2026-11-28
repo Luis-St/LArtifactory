@@ -15,6 +15,7 @@ const ACTIONS: { id: string; label: string }[] = [
 	{id: 'repository.update', label: 'Repository updated'},
 	{id: 'repository.delete', label: 'Repository deleted'},
 	{id: 'package.delete', label: 'Package deleted'},
+	{id: 'package.promote', label: 'Package promoted'},
 	{id: 'user.create', label: 'User created'},
 	{id: 'user.update', label: 'User updated'},
 	{id: 'user.delete', label: 'User deleted'},

@@ -3,10 +3,14 @@ package net.luis.artifactory.handler.format;
 import io.javalin.http.Context;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.AccessLevel;
+import net.luis.artifactory.auth.AccessPattern;
 import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.FileEntity;
+import net.luis.artifactory.database.entity.PackageVersionEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
+import net.luis.artifactory.http.HttpError;
+import net.luis.artifactory.repository.ArtifactService;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
@@ -45,6 +49,12 @@ public class MavenHandler extends PathRepositoryHandler {
 	private static final int MAX_REMOTE_METADATA_SIZE = 4 * 1024 * 1024;
 	private static final String PLUGIN_DESCRIPTOR = "META-INF/maven/plugin.xml";
 	private static final Pattern SNAPSHOT_FILE = Pattern.compile("^(\\d{8}\\.\\d{6})-(\\d+)(?:-([^.]+))?\\.(.+)$");
+	private static final Pattern COORDINATE = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
+	private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}");
+	private static final Pattern CLASSIFIER = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}");
+	private static final Pattern EXTENSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9.]{0,31}");
+	private static final DateTimeFormatter SNAPSHOT_TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd.HHmmss").withZone(ZoneOffset.UTC);
+	private static final int MAX_POM_SIZE = 4 * 1024 * 1024;
 	
 	public MavenHandler(@NonNull Services services) {
 		super(services);
@@ -369,10 +379,10 @@ public class MavenHandler extends PathRepositoryHandler {
 	}
 	
 	@Override
-	protected void store(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @Nullable String username, boolean immutable) throws Exception {
+	protected void store(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @Nullable String username, boolean immutable) throws Exception {
 		Coordinates coordinates = parseCoordinates(path);
 		if (coordinates == null) {
-			super.store(ctx, repository, path, blob, username, immutable);
+			super.store(repository, path, blob, username, immutable);
 			return;
 		}
 		
@@ -427,6 +437,237 @@ public class MavenHandler extends PathRepositoryHandler {
 		}
 	}
 	
+	//region Uploads of the web ui
+	
+	/**
+	 * The extension of an uploaded file, {@code tar.gz} and the other double extensions of archives count as one.<br>
+	 */
+	@NonNull
+	static String extension(@NonNull String fileName) {
+		String lower = fileName.toLowerCase(Locale.ROOT);
+		for (String double_ : List.of("tar.gz", "tar.bz2", "tar.xz", "tar.zst")) {
+			if (lower.endsWith("." + double_)) {
+				return double_;
+			}
+		}
+		int dot = fileName.lastIndexOf('.');
+		return dot < 0 ? "" : fileName.substring(dot + 1);
+	}
+	
+	/**
+	 * Reads the coordinates and the packaging of a pom, the group and version of the parent apply if the pom has none of its own.<br>
+	 *
+	 * @throws HttpError 400 if the pom is not valid xml
+	 */
+	@NonNull
+	static Pom readPom(byte @NonNull [] data) {
+		try {
+			Element root = MavenMetadata.parse(data).getDocumentElement();
+			if (!"project".equals(root.getTagName())) {
+				throw HttpError.badRequest("The pom has no project element");
+			}
+			Element parent = MavenMetadata.child(root, "parent");
+			String groupId = MavenMetadata.childText(root, "groupId");
+			String version = MavenMetadata.childText(root, "version");
+			return new Pom(groupId != null ? groupId : MavenMetadata.childText(parent, "groupId"), MavenMetadata.childText(root, "artifactId"),
+				version != null ? version : MavenMetadata.childText(parent, "version"), MavenMetadata.childText(root, "packaging"));
+		} catch (HttpError e) {
+			throw e;
+		} catch (Exception e) {
+			throw HttpError.badRequest("The pom is not valid xml: " + e.getMessage());
+		}
+	}
+	
+	/**
+	 * Reads the coordinates a Maven build writes into a jar, {@code META-INF/maven/{groupId}/{artifactId}/pom.properties}.<br>
+	 *
+	 * @return The coordinates, null if the archive has none or the properties of more than one artifact (a shaded jar)
+	 */
+	@Nullable
+	private Pom embeddedPom(@NonNull StoredBlob blob) {
+		try {
+			Map<String, byte[]> entries = PackageArchive.zip(this.services.artifacts().blobStore().path(blob.sha256()),
+				name -> name.startsWith("META-INF/maven/") && name.endsWith("/pom.properties") && PackageArchive.depth(name) == 4, 64 * 1024);
+			if (entries.size() != 1) {
+				return null;
+			}
+			Properties properties = new Properties();
+			properties.load(new java.io.ByteArrayInputStream(entries.values().iterator().next()));
+			return new Pom(properties.getProperty("groupId"), properties.getProperty("artifactId"), properties.getProperty("version"), null);
+		} catch (Exception e) {
+			// Not a zip, the coordinates have to be entered
+			return null;
+		}
+	}
+	
+	@Nullable
+	private static String first(@Nullable String @NonNull ... values) {
+		for (String value : values) {
+			if (value != null && !value.isBlank()) {
+				return value.strip();
+			}
+		}
+		return null;
+	}
+	
+	@NonNull
+	private static String require(@Nullable String value, @NonNull String field, @NonNull Pattern pattern) {
+		if (value == null) {
+			throw HttpError.badRequest("Missing " + field + ", enter it or upload a pom");
+		}
+		if (!pattern.matcher(value).matches() || value.contains("..")) {
+			throw HttpError.badRequest("Invalid " + field + ": " + value);
+		}
+		return value;
+	}
+	
+	/**
+	 * A minimal pom with the coordinates and the packaging, for an upload without pom, Maven and Gradle resolve a dependency without its pom only with a warning.<br>
+	 */
+	@NonNull
+	static String minimalPom(@NonNull String groupId, @NonNull String artifactId, @NonNull String version, @NonNull String packaging) {
+		StringBuilder xml = new StringBuilder();
+		xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+		xml.append("<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" ");
+		xml.append("xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n");
+		xml.append("  <modelVersion>4.0.0</modelVersion>\n");
+		xml.append("  <groupId>").append(escapeXml(groupId)).append("</groupId>\n");
+		xml.append("  <artifactId>").append(escapeXml(artifactId)).append("</artifactId>\n");
+		xml.append("  <version>").append(escapeXml(version)).append("</version>\n");
+		if (!"jar".equals(packaging)) {
+			xml.append("  <packaging>").append(escapeXml(packaging)).append("</packaging>\n");
+		}
+		xml.append("</project>\n");
+		return xml.toString();
+	}
+	
+	/**
+	 * Publishes a main artifact, its pom and additional files with a classifier (sources, javadoc) like a {@code mvn deploy}.<br>
+	 * <p>
+	 *     The coordinates are taken from the fields {@code groupId}, {@code artifactId}, {@code version} and {@code packaging},
+	 *     a missing one from the uploaded pom or the {@code pom.properties} of the main artifact. Without a pom a minimal pom is generated.
+	 *     Additional files are the parts {@code extra0}, {@code extra1} and so on with the fields {@code extra0.classifier} and {@code extra0.extension}.
+	 *     A snapshot gets a timestamp and the next build number like a deploy of Maven, so clients resolve the newest one.
+	 *     Checksums and {@code maven-metadata.xml} are generated by the server as for every other upload.
+	 * </p>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		RepositoryEntity repository = upload.repository();
+		Upload.Part main = upload.file("file");
+		Upload.Part pomPart = upload.file("pom");
+		Pom pom = null;
+		if (pomPart != null) {
+			if (pomPart.blob().size() > MAX_POM_SIZE) {
+				throw HttpError.badRequest("The pom is larger than " + MAX_POM_SIZE + " bytes");
+			}
+			pom = readPom(this.services.artifacts().blobStore().read(pomPart.blob().sha256()));
+		}
+		Pom embedded = pom == null && main != null ? this.embeddedPom(main.blob()) : null;
+		String groupId = require(first(upload.field("groupId"), pom == null ? null : pom.groupId(), embedded == null ? null : embedded.groupId()), "groupId", COORDINATE);
+		String artifactId = require(first(upload.field("artifactId"), pom == null ? null : pom.artifactId(), embedded == null ? null : embedded.artifactId()), "artifactId", COORDINATE);
+		String version = require(first(upload.field("version"), pom == null ? null : pom.version(), embedded == null ? null : embedded.version()), "version", VERSION);
+		String packaging = require(first(upload.field("packaging"), pom == null ? null : pom.packaging(), main == null ? "pom" : extension(main.fileName()), "jar"), "packaging", COORDINATE);
+		if (pom != null) {
+			// The pom describes the artifact, coordinates that differ from it would publish an artifact whose pom names another one
+			for (String[] check : List.of(new String[] { "groupId", groupId, pom.groupId() }, new String[] { "artifactId", artifactId, pom.artifactId() }, new String[] { "version", version, pom.version() })) {
+				if (check[2] != null && !check[2].equals(check[1])) {
+					throw HttpError.badRequest("The " + check[0] + " " + check[1] + " differs from the " + check[0] + " " + check[2] + " of the pom");
+				}
+			}
+		}
+		
+		String fileVersion = version;
+		String directory = groupId.replace('.', '/') + "/" + artifactId + "/" + version + "/";
+		if (version.endsWith("-SNAPSHOT")) {
+			String base = version.substring(0, version.length() - "-SNAPSHOT".length());
+			int build = this.snapshotFiles(repository, directory.substring(0, directory.length() - 1), artifactId, base).stream().mapToInt(SnapshotFile::buildNumber).max().orElse(0) + 1;
+			fileVersion = base + "-" + SNAPSHOT_TIMESTAMP.format(Instant.now()) + "-" + build;
+		}
+		String prefix = directory + artifactId + "-" + fileVersion;
+		Map<String, StoredBlob> files = new LinkedHashMap<>();
+		if (main != null) {
+			String extension = require(extension(main.fileName()), "extension of " + main.fileName(), EXTENSION);
+			files.put(prefix + "." + extension, main.blob());
+		}
+		StoredBlob pomBlob = pomPart != null ? pomPart.blob() : this.services.artifacts().upload(minimalPom(groupId, artifactId, version, packaging).getBytes(StandardCharsets.UTF_8));
+		files.put(prefix + ".pom", pomBlob);
+		for (int index = 0; upload.file("extra" + index) != null; index++) {
+			Upload.Part extra = Objects.requireNonNull(upload.file("extra" + index));
+			String classifier = upload.field("extra" + index + ".classifier");
+			String extension = require(first(upload.field("extra" + index + ".extension"), extension(extra.fileName())), "extension of " + extra.fileName(), EXTENSION);
+			String path = classifier == null ? prefix + "." + extension : prefix + "-" + require(classifier, "classifier", CLASSIFIER) + "." + extension;
+			if (files.containsKey(path)) {
+				throw HttpError.badRequest("Two files of the upload are stored as " + fileName(path) + ", give them different classifiers or extensions");
+			}
+			files.put(path, extra.blob());
+		}
+		
+		// Every file is checked before the first one is stored, so a conflict does not leave a half published version
+		boolean immutable = !repository.allowRedeploy() && !version.endsWith("-SNAPSHOT");
+		for (Map.Entry<String, StoredBlob> file : files.entrySet()) {
+			if (!upload.access().allows(AccessLevel.WRITE, file.getKey())) {
+				throw upload.access().forbidden(AccessLevel.WRITE, file.getKey());
+			}
+			FileEntity existing = this.services.artifacts().get(repository.name(), file.getKey());
+			if (immutable && existing != null && !existing.sha256().equals(file.getValue().sha256())) {
+				throw HttpError.conflict(this.conflictMessage(file.getKey()));
+			}
+		}
+		boolean created = false;
+		for (Map.Entry<String, StoredBlob> file : files.entrySet()) {
+			created |= this.storeUpload(upload, file.getKey(), file.getValue());
+		}
+		return new Upload.Result(groupId + ":" + artifactId, version, List.copyOf(files.keySet()), created);
+	}
+	
+	@Override
+	protected boolean isReservedUpload(@NonNull String path) {
+		return fileName(path).startsWith(METADATA);
+	}
+	//endregion
+	
+	//region Promotion
+	
+	/**
+	 * Promotes the files of the folder of a version, also the cached files of a remote repository, which have no version of their own.<br>
+	 * Checksum sidecars and {@code maven-metadata.xml} are generated by the target, they are not copied.<br>
+	 */
+	@Override
+	@NonNull
+	protected PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
+		RepositoryEntity source = promotion.source().repository();
+		int colon = packageName.lastIndexOf(':');
+		if (colon <= 0 || !promotion.source().allowsVersion(AccessLevel.READ, packageName, version) || version.contains("/")) {
+			throw HttpError.notFound("No such version " + packageName + " " + version + " in repository " + source.name());
+		}
+		String folder = AccessPattern.mavenFolder(packageName) + "/" + version + "/";
+		List<PromotedFile> files = new ArrayList<>();
+		for (FileEntity file : this.services.artifacts().list(source.name(), folder)) {
+			String name = file.path().substring(folder.length());
+			if (name.contains("/") || checksumExtension(name) != null || name.startsWith(METADATA)) {
+				continue;
+			}
+			Coordinates coordinates = parseCoordinates(file.path());
+			if (coordinates == null || !coordinates.packageName().equals(packageName)) {
+				continue;
+			}
+			StoredBlob blob = ArtifactService.blobOf(file);
+			// A cached jar of a remote repository was never read, the plugin descriptor of a Maven plugin is needed for the metadata of its group
+			String metadata = file.metadata() == null && name.endsWith(".jar") ? this.pluginDescriptor(blob) : file.metadata();
+			files.add(new PromotedFile(file.path(), blob, contentType(file.path()), coordinates.packageName(), coordinates.version(), metadata, file, true));
+		}
+		if (files.isEmpty()) {
+			throw HttpError.notFound("No such version " + packageName + " " + version + " in repository " + source.name());
+		}
+		PackageVersionEntity entity = this.services.packages().get(source.name(), packageName, version);
+		ObjectNode metadata = Json.object();
+		metadata.put("groupId", packageName.substring(0, colon));
+		metadata.put("artifactId", packageName.substring(colon + 1));
+		return new PromotedVersion(packageName, version, entity, entity == null ? Json.write(metadata) : entity.metadata(), files, Map.of());
+	}
+	//endregion
+	
 	@Override
 	protected void afterDelete(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull List<FileEntity> deleted) throws SqlException {
 		Set<List<String>> versions = new HashSet<>();
@@ -456,6 +697,11 @@ public class MavenHandler extends PathRepositoryHandler {
 			return this.version.endsWith("-SNAPSHOT");
 		}
 	}
+	
+	/**
+	 * The coordinates and the packaging of a pom, each null if the pom does not declare it.<br>
+	 */
+	record Pom(@Nullable String groupId, @Nullable String artifactId, @Nullable String version, @Nullable String packaging) {}
 	
 	private record SnapshotFile(@NonNull String timestamp, int buildNumber, @Nullable String classifier, @NonNull String extension, @NonNull FileEntity file) {}
 }

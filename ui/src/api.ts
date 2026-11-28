@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type FileEntry, type Group, type Health, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type Summary, type Token, type Tree, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type Summary, type Token, type Tree, type UploadResult, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -201,6 +201,21 @@ export const api = {
 	tree: (name: string, prefix: string) => request<Tree>('GET', `/api/repositories/${enc(name)}/tree${query({prefix})}`),
 	deletePackage: (name: string, pkg: string, version?: string) =>
 		request<void>('DELETE', `/api/repositories/${enc(name)}/packages${query({package: pkg, version})}`),
+		// The README and LICENSE of a version, or of a folder of a generic repository
+		documents: (name: string, target: { packageName: string; version: string } | { path: string }) => request<Documents>('GET', `/api/repositories/${enc(name)}/documents${query('path' in target
+			? {path: target.path}
+			: {package: target.packageName, version: target.version})}`),
+		// Copies or moves versions (or a path of a generic repository) into a local repository of the same type
+		promote: (name: string, body: {
+			target: string;
+			mode: 'copy' | 'move';
+			packageName?: string;
+			versions?: string[];
+			path?: string;
+			targetPath?: string;
+			distribution?: string;
+			component?: string;
+		}) => request<PromoteResult>('POST', `/api/repositories/${enc(name)}/promote`, body),
 	summary: (repository?: string) => request<Summary>('GET', `/api/summary${query({repository})}`),
 	allPackages: (filter: { type?: string; repository?: string; q?: string }, page: PageRequest) => requestPage<PackageSummary>('/api/packages', {...filter, ...page}),
 	allFiles: (filter: { type?: string; repository?: string; q?: string }, page: PageRequest) => requestPage<FileEntry>('/api/files', {...filter, ...page}),
@@ -318,4 +333,55 @@ export async function downloadFile(repository: Pick<Repository, 'type' | 'name'>
  */
 export async function deleteFile(repository: Pick<Repository, 'type' | 'name'>, file: FileEntry): Promise<void> {
 	await send('DELETE', filePath(repository, file));
+}
+
+/**
+ * Uploads files with the web ui upload endpoint, which publishes them like the native client of the repository type.
+ * XMLHttpRequest instead of fetch, only it reports the progress of a request body.
+ */
+export function uploadFiles(repository: string, fields: Record<string, string>, files: { name: string; file: File }[], onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<UploadResult> {
+	const form = new FormData();
+	for (const [name, value] of Object.entries(fields)) {
+		if (value.trim() !== '') {
+			form.append(name, value.trim());
+		}
+	}
+	for (const {name, file} of files) {
+		form.append(name, file, file.name);
+	}
+	return new Promise((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', `/api/repositories/${enc(repository)}/upload`);
+		for (const [name, value] of Object.entries(headers())) {
+			xhr.setRequestHeader(name, value);
+		}
+		xhr.upload.onprogress = event => {
+			if (event.lengthComputable) {
+				onProgress?.(event.loaded / event.total);
+			}
+		};
+		xhr.onload = () => {
+			if (xhr.status >= 200 && xhr.status < 300) {
+				resolve(JSON.parse(xhr.responseText) as UploadResult);
+				return;
+			}
+			if (xhr.status === 401 && authorization && unauthorizedListener) {
+				unauthorizedListener();
+			}
+			let message = xhr.responseText || `${xhr.status} ${xhr.statusText}`;
+			try {
+				const json = JSON.parse(xhr.responseText);
+				if (json && typeof json.error === 'string') {
+					message = json.description ? `${json.error}: ${json.description}` : json.error;
+				}
+			} catch {
+				// Plain text error
+			}
+			reject(new ApiError(xhr.status, message));
+		};
+		xhr.onerror = () => reject(new ApiError(0, 'The upload failed, the server could not be reached'));
+		xhr.onabort = () => reject(new ApiError(0, 'The upload was cancelled'));
+		signal?.addEventListener('abort', () => xhr.abort());
+		xhr.send(form);
+	});
 }

@@ -78,7 +78,7 @@ public class WebhookAdminHandler {
 	
 	@OpenApi(
 		summary = "Create a webhook",
-		description = "Events: artifact.published, artifact.deleted, package.deleted, repository.created, repository.deleted (empty = all)",
+		description = "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted (empty = all)",
 		operationId = "createWebhook",
 		path = "/api/webhooks",
 		methods = HttpMethod.POST,

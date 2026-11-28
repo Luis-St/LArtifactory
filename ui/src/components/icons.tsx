@@ -2,7 +2,7 @@ import type {ReactNode} from 'react';
 
 export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'groups' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
-	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play';
+	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote';
 
 const PATHS: Record<IconName, ReactNode> = {
 	overview: <>
@@ -169,6 +169,14 @@ const PATHS: Record<IconName, ReactNode> = {
 		<circle cx="12" cy="12" r="6.5"/>
 	</>,
 	play: <path d="M7 5v14l11-7z"/>,
+	upload: <>
+		<path d="M12 15V4M7 9l5-5 5 5"/>
+		<path d="M4 19h16"/>
+	</>,
+	promote: <>
+		<path d="M5 12h11M12 7l5 5-5 5"/>
+		<path d="M20 5v14"/>
+	</>,
 };
 
 export function Icon({name, size = 18}: { name: IconName; size?: number }) {

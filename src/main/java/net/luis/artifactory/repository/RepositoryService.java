@@ -25,6 +25,7 @@ public class RepositoryService {
 	private final ArtifactService artifactService;
 	private final RepositorySettingsService settings;
 	private final DownloadStatisticsService downloads;
+	private final DocumentService documents;
 	// Bounded LRU cache: repository lookups use request supplied names (including misses), an unbounded cache would
 	// let an attacker exhaust memory by requesting endless distinct repository names.
 	private final Map<String, RepositoryClass> kinds = new ConcurrentHashMap<>();
@@ -35,11 +36,12 @@ public class RepositoryService {
 		}
 	});
 	
-	public RepositoryService(@NonNull SqlDatabase database, @NonNull ArtifactService artifactService, @NonNull RepositorySettingsService settings, @NonNull DownloadStatisticsService downloads) {
+	public RepositoryService(@NonNull SqlDatabase database, @NonNull ArtifactService artifactService, @NonNull RepositorySettingsService settings, @NonNull DownloadStatisticsService downloads, @NonNull DocumentService documents) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.artifactService = Objects.requireNonNull(artifactService, "Artifact service must not be null");
 		this.settings = Objects.requireNonNull(settings, "Repository settings must not be null");
 		this.downloads = Objects.requireNonNull(downloads, "Download statistics must not be null");
+		this.documents = Objects.requireNonNull(documents, "Document service must not be null");
 	}
 	
 	@NonNull
@@ -190,9 +192,10 @@ public class RepositoryService {
 			// Remove the repository both as a virtual repository and as a member of other virtual repositories
 			work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
 			work.sql().from(REPOSITORY_KINDS).delete().where(Sql.equalTo(KIND_REPOSITORY, name)).execute();
-			// Settings and statistics would otherwise apply again to a new repository of the same name
+			// Settings, statistics and documents would otherwise apply again to a new repository of the same name
 			this.settings.delete(work.sql(), name);
 			this.downloads.delete(work.sql(), name);
+			this.documents.delete(work.sql(), name);
 			// Webhooks scoped to the repository would otherwise apply again to a new repository of the same name
 			for (String webhook : work.sql().from(WEBHOOKS).select(WEBHOOK_ID).where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).fetch()) {
 				work.sql().from(WEBHOOK_DELIVERIES).delete().where(Sql.equalTo(DELIVERY_WEBHOOK, webhook)).execute();

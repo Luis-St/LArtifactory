@@ -109,6 +109,8 @@ The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview 
 lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, groups, permissions and tokens,
 including copy-ready client setup snippets for every repository.
 Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs and can manage webhooks.
+Users with the `WRITE` level upload artifacts of every type without a client tool, see [Uploads of the web ui](#uploads-of-the-web-ui),
+promote versions between repositories, see [Promotion](#promotion), and read the README and LICENSE of a version on its page, see [README and LICENSE](#readme-and-license).
 Users sign in with their password or an access token, and without signing in the ui can be browsed as a guest, which shows the public repositories only.
 Signing in creates a session (`POST /api/session`) and only the session token is kept in the browser, never the password or the access token.
 With "keep me signed in" the session is kept in `localStorage`, otherwise in `sessionStorage`, and signing out revokes it on the server.
@@ -831,6 +833,9 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET`                  | `/api/repositories/{name}/files`              | List files (`?prefix=&offset=&limit=`)                                                    |
 | `GET`                  | `/api/repositories/{name}/packages/{package}` | One package with its versions, tags and files                                             |
 | `GET`                  | `/api/repositories/{name}/tree`               | Direct content of a folder (`?prefix=`)                                                   |
+| `GET`                  | `/api/repositories/{name}/documents`          | README and LICENSE of a version (`?package=&version=`) or a generic folder (`?path=`)     |
+| `POST`                 | `/api/repositories/{name}/promote`            | Copy or move versions into a local repository of the same type, see [Promotion](#promotion) |
+| `POST`                 | `/api/repositories/{name}/upload`             | Upload without a package client (`multipart/form-data`), see [Uploads of the web ui](#uploads-of-the-web-ui) |
 | `GET`                  | `/api/summary`                                | Content counts per readable repository, newest versions, activity (`?repository=`)        |
 | `GET`                  | `/api/packages`                               | Packages of all readable repositories (`?type=&repository=&q=&sort=&dir=&offset=&limit=`) |
 | `GET`                  | `/api/files`                                  | Files of all readable repositories (`?type=&repository=&q=&sort=&dir=&offset=&limit=`)    |
@@ -901,7 +906,7 @@ The setting `downloads.statistics` turns the counting off, the stored counts are
 
 ### Audit log
 
-The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, jobs started by hand and package deletions),
+The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, jobs started by hand, package deletions and promotions),
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
 Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.
@@ -911,7 +916,7 @@ Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the mainten
 Webhooks notify external services when something changes. Each webhook has a target url, an optional repository scope
 (empty means all repositories), an optional set of event types (empty means all) and an optional signing secret.
 
-Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `repository.created`, `repository.deleted`.
+Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `repository.created`, `repository.deleted`.
 
 Deliveries are sent asynchronously as a JSON `POST` and retried a few times, the body is
 `{"event":..., "repository":..., "target":..., "timestamp":...}`.
@@ -922,6 +927,108 @@ Four deliveries run in parallel, so one slow target does not hold up the others,
 Webhooks scoped to a repository are deleted together with the repository.
 The url, the events, the repository scope and the secret can be changed with `PATCH /api/webhooks/{id}`, an empty `secret` removes it.
 The last delivery attempts are recorded and can be inspected in the web UI or via the API.
+
+### Promotion
+`POST /api/repositories/{source}/promote` copies or moves package versions into a local repository of the same type, for example from a staging repository into the releases,
+so a tested build is released without building or uploading it again.
+The body names the `target`, the `mode` (`copy` by default or `move`), the `packageName` and the `version` or several `versions`.
+
+```bash
+curl -u ci:<token> -X POST https://repo.example.com/api/repositories/maven-staging/promote -H 'Content-Type: application/json' \
+	-d '{"target": "maven-releases", "mode": "move", "packageName": "com.example:lib", "versions": ["1.4.0"]}'
+```
+
+The endpoint takes the package and the versions in the body instead of the path, because package names of npm, Go and OCI contain slashes that a path would have to encode.
+The caller needs `READ` on the versions in the source, `DELETE` for a move, and `WRITE` on them in the target, each checked with the patterns of its grants.
+The files are recorded in the target with the content of the source files, nothing is copied in the storage, because blobs are content addressed.
+All versions of one request are promoted in one transaction, a conflict of one version leaves the target unchanged.
+A file the target already stores with the same content is kept, so a repeated promotion answers `"changed": false` and changes nothing.
+A file the target stores with other content is a conflict (`409`) unless the target allows redeploys, the same rule as for an upload,
+and the storage quota of the target applies as well (`507`).
+The derived content of every format (Maven metadata and checksums, npm packuments, the PyPI simple index, NuGet registrations, Cargo index lines, OCI tags and catalogs,
+Debian indexes and Go version lists) is generated from the stored versions and files, so the target serves a promoted version right after the commit.
+
+- Maven promotes the files of the version folder, checksum sidecars and `maven-metadata.xml` are generated by the target.
+- npm copies the dist tags of the source that point to the version, `latest` only moves forward to a release above the current one,
+  because promoting an older version or a pre-release should not change what installs resolve.
+- OCI promotes a manifest with its config and layers, an index with its platform manifests, and the tags of the source that point to it.
+  A version can also be given as a tag, an existing tag of the target is only moved if it allows redeploys.
+- Debian promotes the packages of every architecture of the version, `distribution` and `component` move them into another one of the target.
+- Cargo rejects a crate whose name only differs in `-` and `_` from a crate of the target and a version that only differs in its build metadata, like a publish.
+- Yanked Cargo versions and unlisted NuGet versions stay yanked in the target, because new builds should not resolve them there either.
+- A generic repository has no packages, it promotes the file or folder of `path` to `targetPath`, the path of the source by default.
+  A caller that may only read a part of the folder promotes the files it can read.
+
+A remote repository is a source as well, its cached versions are copied, which turns a proxied dependency into an approved copy of the own repository.
+Only what is cached can be copied, an OCI image needs its layers, which are cached once the image was pulled through the repository.
+The cached version of a Go module needs its zip, a missing `go.mod` or `.info` is created from the zip like for an upload.
+Cached files of a remote Maven repository have no version, they are promoted by the folder of the version all the same.
+Dependencies of a cached crate that name no registry get the registry of the upstream, in the target they would otherwise resolve against the target.
+A cached Debian package has no distribution in its path, so it needs the `distribution` of the request.
+Versions are only moved out of a local repository, a moved cached file would only be fetched again.
+A promotion is audited as `package.promote` in the target and fires `package.promoted` with the target repository and `package@version` (or the path),
+a move additionally records `package.delete` and fires `package.deleted` in the source.
+The single event of a version instead of an `artifact.published` per file tells a receiver that a whole version arrived.
+The web ui offers the promotion on the page of a version, on the page of a package for several versions and in the file browser of a generic repository.
+
+### Uploads of the web ui
+Local repositories have an upload page in the web ui for the `WRITE` level, it publishes artifacts of every type without a client tool.
+It sends one `multipart/form-data` request per version (or per file of a generic repository) to `POST /api/repositories/{name}/upload`,
+which publishes it with the validation and storage of the protocol of the type, because a browser can not speak the protocols of npm, PyPI, Cargo or OCI.
+An upload is therefore checked like a publish of the native client, respects the immutability, the patterns of the grants, the storage quota and `ARTIFACTORY_MAX_UPLOAD_SIZE_MB`,
+and is audited and announced to webhooks like such a publish.
+The answer is `201` with the package and the version, or `200` if the identical files were already stored, so a repeated upload of the same files does not fail.
+The page shows the progress and the result of every request with a link to the version.
+
+| Type      | Fields and files                                                                                                                        |
+| --- | --- |
+| `maven`   | `file`, optional `pom`, `extra0` with `extra0.classifier` and `extra0.extension` and so on, `groupId`, `artifactId`, `version`, `packaging` |
+| `generic` | `file` and `path`, a dropped folder keeps its structure below the target folder                                                         |
+| `pypi`    | `file`, a wheel or a source distribution                                                                                                |
+| `npm`     | `file`, a tarball of `npm pack`, optional `tag` (default `latest`)                                                                      |
+| `nuget`   | `file`, a `.nupkg`                                                                                                                      |
+| `cargo`   | `file`, a crate of `cargo package`                                                                                                      |
+| `oci`     | `file`, a tarball of `docker save` or an OCI image layout, `image` and `tags`                                                           |
+| `debian`  | `file`, a `.deb`, `distribution` and `component` (default `main`)                                                                       |
+| `go`      | `zip`, `module`, `version`, optional `mod` and `info`, the same as the native upload                                                    |
+
+The metadata is read from the files where the format has it, because a form that asks for it again could contradict the file.
+PyPI takes the fields twine sends from the `METADATA` of a wheel or the `PKG-INFO` of a source distribution, NuGet the id and version from the nuspec,
+npm builds the publish document from the `package.json` of the tarball and Cargo the index line from the normalized `Cargo.toml` of the crate.
+Maven takes missing coordinates from the uploaded pom or the `pom.properties` that Maven writes into a jar, the web ui fills them in when a file is chosen.
+Without a pom a minimal pom with the coordinates and the packaging is generated, because Maven and Gradle only warn about a missing pom but tools that read it fail.
+A snapshot gets a timestamp and the next build number like a deploy of Maven, so clients resolve the newest snapshot.
+Every file of a Maven upload is checked before the first one is stored, so a conflict does not leave a half published version.
+An image tarball is read once, its files are stored as blobs and its manifests are recorded like a push.
+The older layout of `docker save` has no manifest, an OCI image manifest with uncompressed layers is generated for its config and layers.
+An index whose platform manifests are only partly in the tarball, as `docker save` writes it for a multi-platform image, is replaced by an index of the platforms it contains.
+Without `tags` the tags the tarball names are used.
+
+### README and LICENSE
+The pages of a package and of a version show the README and the LICENSE of the version, `GET /api/repositories/{name}/documents?package=&version=` returns them.
+Each format keeps them in another place:
+
+- npm: the `readme` of the published metadata, otherwise the README of the tarball, and its LICENSE
+- PyPI: the long description of the core metadata with its `Description-Content-Type`, the license files of the wheel or the source distribution, otherwise the declared license
+- NuGet: the files the nuspec names in `readme` and `license`, otherwise the README and LICENSE at the root of the package, or the license expression
+- Cargo: the files the `Cargo.toml` names in `readme` and `license-file`, otherwise those at the root of the crate, also `LICENSE-MIT` and `LICENSE-APACHE`
+- Maven: the README and LICENSE at the root or in `META-INF` of the sources jar or the jar
+- Go: the README and LICENSE at the root of the module zip
+- Debian: `usr/share/doc/{package}/copyright` as LICENSE and a README in that folder
+- Generic: the README and LICENSE in a folder, shown below the folder in the file browser (`?path=`)
+
+The names `README.md`, `README.txt`, `README`, `README.rst`, `LICENSE.md`, `LICENSE.txt`, `LICENSE`, `LICENCE` and `COPYING` are recognized without regard to case.
+A document is read up to 256 KiB and marked as truncated beyond, and only the selected entries of an archive are decompressed,
+so a large or crafted archive can not make the server extract more than that.
+The documents are extracted on the first view of a version and stored as text with a fingerprint of the files of the version, they are extracted again once the files change.
+Extracting on the first view instead of at upload time gives the versions that existed before, the cached versions of remote repositories and promoted versions their documents the same way,
+without a job that reads every artifact of an instance once.
+The maintenance job deletes the documents of deleted versions.
+The web ui renders Markdown files and shows every other document, also reStructuredText, as plain text.
+The Markdown is turned into elements of the page, never into html, so a README can not inject markup or script, raw html is removed and its text kept.
+Only absolute `http`, `https` and `mailto` links become links, they open in a new tab with `rel="noopener noreferrer nofollow"`,
+because relative links point into the archive of the package and anchors would collide with the routing of the web ui.
+Images are shown as a link to the image instead of being loaded, because the content security policy of the web ui blocks other origins and loading them would tell their host who views the package.
 
 ## Development
 

@@ -1198,7 +1198,6 @@ public class NugetHandler extends FormatHandler {
 	
 	private void push(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);
-		Principal principal = access.principal();
 		
 		StoredBlob blob;
 		if (ctx.isMultipartFormData()) {
@@ -1214,7 +1213,19 @@ public class NugetHandler extends FormatHandler {
 				blob = this.services.artifacts().upload(input);
 			}
 		}
-		
+		this.push(access, blob, false);
+		ctx.status(201);
+	}
+	
+	/**
+	 * Publishes a pushed package, its id and version are read from its nuspec. The blob is released if the package is rejected.<br>
+	 *
+	 * @param identicalIsUnchanged Whether pushing the identical package again succeeds without a change, the web ui retries uploads this way,
+	 * while {@code dotnet nuget push} expects a conflict for an existing version
+	 */
+	private Upload.@NonNull Result push(@NonNull RepositoryAccess access, @NonNull StoredBlob blob, boolean identicalIsUnchanged) throws Exception {
+		RepositoryEntity repository = access.repository();
+		Principal principal = access.principal();
 		Nuspec nuspec;
 		try {
 			nuspec = readNuspec(this.services.artifacts().blobStore().path(blob.sha256()).toFile());
@@ -1236,16 +1247,22 @@ public class NugetHandler extends FormatHandler {
 		metadata.put("listed", true);
 		String path = lowerId + "/" + lowerVersion + "/" + lowerId + "." + lowerVersion + ".nupkg";
 		
+		boolean created;
 		try {
-			this.services.artifacts().transaction(work -> {
+			created = this.services.artifacts().transaction(work -> {
 				if (this.services.packages().get(work, repository.name(), lowerId, lowerVersion) != null) {
+					FileEntity existing = this.services.artifacts().get(work, repository.name(), path);
+					if (identicalIsUnchanged && existing != null && existing.sha256().equals(blob.sha256())) {
+						return false;
+					}
 					if (!repository.allowRedeploy()) {
 						throw HttpError.conflict("Version " + version + " already exists; releases are immutable");
 					}
 					this.services.packages().delete(work, repository.name(), lowerId, lowerVersion);
 				}
 				this.services.artifacts().put(work, repository.name(), path, blob, "application/octet-stream", lowerId, lowerVersion, null, username(principal));
-				return this.services.packages().create(work, repository.name(), lowerId, lowerVersion, Json.write(metadata), username(principal));
+				this.services.packages().create(work, repository.name(), lowerId, lowerVersion, Json.write(metadata), username(principal));
+				return true;
 			});
 		} catch (HttpError | SqlException e) {
 			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
@@ -1254,7 +1271,19 @@ public class NugetHandler extends FormatHandler {
 			}
 			throw e;
 		}
-		ctx.status(201);
+		return new Upload.Result(lowerId, lowerVersion, List.of(path), created);
+	}
+	
+	/**
+	 * Publishes a {@code .nupkg} of the web ui like {@code dotnet nuget push}, the id and the version are read from its nuspec.<br>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		Upload.Part file = upload.requireFile("file");
+		if (!file.fileName().toLowerCase(Locale.ROOT).endsWith(".nupkg")) {
+			throw HttpError.badRequest(file.fileName() + " is not a NuGet package (.nupkg)");
+		}
+		return this.push(upload.access(), file.blob(), true);
 	}
 	
 	private void setListed(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String id, @NonNull String version, boolean listed) throws Exception {

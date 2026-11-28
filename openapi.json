@@ -1377,6 +1377,65 @@
         }
       }
     },
+    "/api/repositories/{name}/documents" : {
+      "get" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "The README and the LICENSE of a package version, or of a folder of a generic repository",
+        "description" : "The documents are extracted from the files of the version on the first request and kept until its files change, the format is markdown for Markdown files and text for everything else, a document longer than 256 KiB is cut off",
+        "operationId" : "getDocuments",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "package",
+          "in" : "query",
+          "description" : "The package, required except for generic repositories",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "version",
+          "in" : "query",
+          "description" : "The version, required except for generic repositories",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "path",
+          "in" : "query",
+          "description" : "The folder of a generic repository, empty for the root",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentsResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/repositories/{name}/files" : {
       "get" : {
         "tags" : [ "Repositories" ],
@@ -1577,6 +1636,94 @@
         }
       }
     },
+    "/api/repositories/{name}/promote" : {
+      "post" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "Copy or move package versions into a local repository of the same type",
+        "description" : "Requires READ on the versions of the source (and DELETE for a move) and WRITE on them in the target. The versions are promoted in one transaction with their files, metadata and tags, a file the target stores with other content is a conflict unless the target allows redeploys. A remote source promotes its cached versions, versions are only moved out of a local repository. A generic repository promotes a file or a folder (path, targetPath), a Debian package can be moved into another distribution and component, which a cached package of a remote repository needs",
+        "operationId" : "promote",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "description" : "The source repository",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PromoteRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PromoteResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "Forbidden",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "507" : {
+            "description" : "Insufficient Storage",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/repositories/{name}/settings" : {
       "get" : {
         "tags" : [ "Repositories" ],
@@ -1706,6 +1853,104 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/TreeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/upload" : {
+      "post" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "Upload artifacts to a local repository without a package client (web ui)",
+        "description" : "A multipart/form-data request that publishes one version (or for generic repositories one file) like the protocol of the type. Fields per type: maven file, pom, extra0 with extra0.classifier and extra0.extension, groupId, artifactId, version and packaging (read from the pom or the pom.properties of the jar if missing, a minimal pom is generated without pom); generic file and path; pypi, npm (tag), nuget, cargo file; oci file (a docker save or OCI layout tarball), image and tags; debian file, distribution and component; go zip, module, version and optionally mod and info. 201 if something was stored, 200 if the identical files were already stored",
+        "operationId" : "upload",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          },
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "Forbidden",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "405" : {
+            "description" : "Method Not Allowed",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413" : {
+            "description" : "Content Too Large",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "507" : {
+            "description" : "Insufficient Storage",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -2257,7 +2502,7 @@
       "post" : {
         "tags" : [ "Webhooks" ],
         "summary" : "Create a webhook",
-        "description" : "Events: artifact.published, artifact.deleted, package.deleted, repository.created, repository.deleted (empty = all)",
+        "description" : "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted (empty = all)",
         "operationId" : "createWebhook",
         "requestBody" : {
           "content" : {
@@ -2761,6 +3006,41 @@
           }
         }
       },
+      "PromoteRequest" : {
+        "type" : "object",
+        "properties" : {
+          "target" : {
+            "type" : "string"
+          },
+          "mode" : {
+            "type" : "string"
+          },
+          "packageName" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          },
+          "versions" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "path" : {
+            "type" : "string"
+          },
+          "targetPath" : {
+            "type" : "string"
+          },
+          "distribution" : {
+            "type" : "string"
+          },
+          "component" : {
+            "type" : "string"
+          }
+        }
+      },
       "UpdateGroupRequest" : {
         "type" : "object",
         "properties" : {
@@ -2886,6 +3166,35 @@
             "type" : "string"
           }
         }
+      },
+      "DocumentsResponse" : {
+        "type" : "object",
+        "properties" : {
+          "readme" : {
+            "$ref" : "#/components/schemas/DocumentResponse"
+          },
+          "license" : {
+            "$ref" : "#/components/schemas/DocumentResponse"
+          }
+        }
+      },
+      "DocumentResponse" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "format" : {
+            "type" : "string"
+          },
+          "content" : {
+            "type" : "string"
+          },
+          "truncated" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "truncated" ]
       },
       "ErrorResponse" : {
         "type" : "object",
@@ -3272,6 +3581,43 @@
         },
         "required" : [ "admin" ]
       },
+      "PromoteResponse" : {
+        "type" : "object",
+        "properties" : {
+          "source" : {
+            "type" : "string"
+          },
+          "target" : {
+            "type" : "string"
+          },
+          "mode" : {
+            "type" : "string"
+          },
+          "packageName" : {
+            "type" : "string"
+          },
+          "versions" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "path" : {
+            "type" : "string"
+          },
+          "targetPath" : {
+            "type" : "string"
+          },
+          "files" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "changed" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "files", "changed" ]
+      },
       "RecoveryCodesResponse" : {
         "type" : "object",
         "properties" : {
@@ -3624,6 +3970,30 @@
             }
           }
         }
+      },
+      "UploadResponse" : {
+        "type" : "object",
+        "properties" : {
+          "repository" : {
+            "type" : "string"
+          },
+          "packageName" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          },
+          "paths" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "created" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "created" ]
       },
       "UserAccessResponse" : {
         "type" : "object",

@@ -136,6 +136,7 @@ const EVENT_LABELS: Record<string, string> = {
 	'artifact.published': 'Artifact published',
 	'artifact.deleted': 'Artifact deleted',
 	'package.deleted': 'Package deleted',
+	'package.promoted': 'Package promoted',
 	'repository.created': 'Repository created',
 	'repository.deleted': 'Repository deleted',
 	'ping': 'Test delivery',

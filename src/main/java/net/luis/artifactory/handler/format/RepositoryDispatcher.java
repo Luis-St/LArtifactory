@@ -33,6 +33,14 @@ public class RepositoryDispatcher {
 	}
 	
 	/**
+	 * Returns the handler of a repository type, the management api publishes uploads of the web ui and promotions through it.<br>
+	 */
+	@NonNull
+	public FormatHandler handler(@NonNull RepositoryType type) {
+		return this.handlers.get(type);
+	}
+	
+	/**
 	 * Serves requests to hosts mapped to a repository ({@code ARTIFACTORY_HOST_REPOSITORIES}) at the root path.<br>
 	 * Registered as before handler, the endpoint handlers are skipped if the request was handled.<br>
 	 */

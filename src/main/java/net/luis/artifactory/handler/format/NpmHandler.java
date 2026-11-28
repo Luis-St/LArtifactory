@@ -25,7 +25,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -60,6 +59,10 @@ public class NpmHandler extends FormatHandler {
 	private static final List<String> ABBREVIATED_FIELDS = List.of("name", "version", "deprecated", "dependencies", "optionalDependencies", "devDependencies", "bundleDependencies",
 		"bundledDependencies", "peerDependencies", "peerDependenciesMeta", "acceptDependencies", "bin", "directories", "dist", "engines", "_hasShrinkwrap", "hasInstallScript", "cpu", "os", "libc", "funding", "license");
 	private static final Pattern TARBALL_FILE = Pattern.compile("[A-Za-z0-9._~+-]+\\.tgz");
+	/**
+	 * The maximum size of the {@code package.json} and the README of a tarball uploaded with the web ui.<br>
+	 */
+	private static final int MAX_PACKAGE_JSON_SIZE = 1024 * 1024;
 	private static final int MAX_PACKUMENT_SIZE = 64 * 1024 * 1024;
 	private static final int MAX_SEARCH_RESPONSE_SIZE = 4 * 1024 * 1024;
 	private static final int SEARCH_BATCH_SIZE = 100;
@@ -161,19 +164,6 @@ public class NpmHandler extends FormatHandler {
 		} catch (NumberFormatException e) {
 			return defaultValue;
 		}
-	}
-	
-	private static byte @NonNull [] digest(@NonNull String algorithm, byte @NonNull [] data) {
-		try {
-			return MessageDigest.getInstance(algorithm).digest(data);
-		} catch (java.security.NoSuchAlgorithmException e) {
-			throw new IllegalStateException(e);
-		}
-	}
-	
-	@NonNull
-	private static String hex(@NonNull String algorithm, byte @NonNull [] data) {
-		return HexFormat.of().formatHex(digest(algorithm, data));
 	}
 	
 	@NonNull
@@ -587,49 +577,77 @@ public class NpmHandler extends FormatHandler {
 		// leaves no partially published package behind
 		Map<String, ObjectNode> manifests = new LinkedHashMap<>();
 		Map<String, StoredBlob> blobs = new HashMap<>();
-		for (Map.Entry<String, JsonNode> entry : versionsNode.properties()) {
-			String version = entry.getKey();
-			if (!(entry.getValue() instanceof ObjectNode manifest)) {
-				throw npmError(400, "Invalid version manifest for " + version);
+		try {
+			for (Map.Entry<String, JsonNode> entry : versionsNode.properties()) {
+				String version = entry.getKey();
+				if (!(entry.getValue() instanceof ObjectNode manifest)) {
+					throw npmError(400, "Invalid version manifest for " + version);
+				}
+				byte[] tarball = findAttachment(body.get("_attachments"), name, version, versionsNode.size() == 1);
+				StoredBlob blob = this.services.artifacts().upload(tarball);
+				blobs.put(version, blob);
+				manifests.put(version, this.prepareManifest(repository, name, version, manifest, blob, body.get("readme")));
 			}
-			if (!SEMVER.matcher(version).matches()) {
-				throw npmError(400, "Invalid version: " + version + ", versions must be valid semver");
-			}
-			String manifestName = Json.text(manifest, "name", name);
-			String manifestVersion = Json.text(manifest, "version", version);
-			if (!manifestName.equals(name) || !manifestVersion.equals(version)) {
-				throw npmError(400, "Manifest " + manifestName + "@" + manifestVersion + " does not match " + name + "@" + version);
-			}
-			manifest.put("name", name);
-			manifest.put("version", version);
-			// The public registry answers a publish over an existing version with 403, npm retries a 409 as a revision conflict
-			if (this.services.packages().get(repository.name(), name, version) != null) {
-				throw npmError(403, "cannot modify pre-existing version: " + version);
-			}
-			
-			byte[] tarball = findAttachment(body.get("_attachments"), name, version, versionsNode.size() == 1);
-			ObjectNode dist = manifest.has("dist") && manifest.get("dist").isObject() ? (ObjectNode) manifest.get("dist") : manifest.putObject("dist");
-			String shasum = hex("SHA-1", tarball);
-			String integrity = "sha512-" + Base64.getEncoder().encodeToString(digest("SHA-512", tarball));
-			String declaredShasum = Json.text(dist, "shasum");
-			String declaredIntegrity = Json.text(dist, "integrity");
-			if ((declaredShasum != null && !declaredShasum.equalsIgnoreCase(shasum)) || (declaredIntegrity != null && declaredIntegrity.startsWith("sha512-") && !declaredIntegrity.equals(integrity))) {
-				throw npmError(400, "Declared digest does not match uploaded content");
-			}
-			dist.put("shasum", shasum);
-			dist.put("integrity", integrity);
-			dist.remove("tarball");
-			if (!manifest.has("readme") && body.has("readme")) {
-				manifest.set("readme", body.get("readme"));
-			}
-			manifest.remove("_id");
-			manifest.put("_id", name + "@" + version);
-			
-			blobs.put(version, this.services.artifacts().upload(tarball));
-			manifests.put(version, manifest);
+		} catch (RuntimeException e) {
+			this.releaseUploads(repository, blobs.values());
+			throw e;
+		}
+		this.commitVersions(repository, name, manifests, blobs, body.get("dist-tags"), principal);
+		
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), name);
+		ObjectNode response = ok();
+		response.put("id", name);
+		response.put("rev", revision(versions, this.services.packages().tags(repository.name(), name)));
+		json(ctx, 201, response);
+	}
+	
+	/**
+	 * Checks the manifest of a published version and completes it with the digests of its tarball, as the registry stores it.<br>
+	 *
+	 * @param readme The README of the publish document, kept if the manifest has none
+	 */
+	@NonNull
+	private ObjectNode prepareManifest(@NonNull RepositoryEntity repository, @NonNull String name, @NonNull String version, @NonNull ObjectNode manifest, @NonNull StoredBlob blob, @Nullable JsonNode readme) throws Exception {
+		if (!SEMVER.matcher(version).matches()) {
+			throw npmError(400, "Invalid version: " + version + ", versions must be valid semver");
+		}
+		String manifestName = Json.text(manifest, "name", name);
+		String manifestVersion = Json.text(manifest, "version", version);
+		if (!manifestName.equals(name) || !manifestVersion.equals(version)) {
+			throw npmError(400, "Manifest " + manifestName + "@" + manifestVersion + " does not match " + name + "@" + version);
+		}
+		manifest.put("name", name);
+		manifest.put("version", version);
+		// The public registry answers a publish over an existing version with 403, npm retries a 409 as a revision conflict
+		if (this.services.packages().get(repository.name(), name, version) != null) {
+			throw npmError(403, "cannot modify pre-existing version: " + version);
 		}
 		
-		JsonNode distTags = body.get("dist-tags");
+		ObjectNode dist = manifest.has("dist") && manifest.get("dist").isObject() ? (ObjectNode) manifest.get("dist") : manifest.putObject("dist");
+		String shasum = blob.sha1();
+		String integrity = "sha512-" + Base64.getEncoder().encodeToString(HexFormat.of().parseHex(blob.sha512()));
+		String declaredShasum = Json.text(dist, "shasum");
+		String declaredIntegrity = Json.text(dist, "integrity");
+		if ((declaredShasum != null && !declaredShasum.equalsIgnoreCase(shasum)) || (declaredIntegrity != null && declaredIntegrity.startsWith("sha512-") && !declaredIntegrity.equals(integrity))) {
+			throw npmError(400, "Declared digest does not match uploaded content");
+		}
+		dist.put("shasum", shasum);
+		dist.put("integrity", integrity);
+		dist.remove("tarball");
+		if (!manifest.has("readme") && readme != null) {
+			manifest.set("readme", readme);
+		}
+		manifest.remove("_id");
+		manifest.put("_id", name + "@" + version);
+		return manifest;
+	}
+	
+	/**
+	 * Records the versions with their tarballs and the dist tags in one transaction, the blobs are released if it fails.<br>
+	 * A tag can only point to a version that exists, and {@code latest} is set to the highest published version if the package has none.<br>
+	 */
+	private void commitVersions(@NonNull RepositoryEntity repository, @NonNull String name, @NonNull Map<String, ObjectNode> manifests, @NonNull Map<String, StoredBlob> blobs,
+								@Nullable JsonNode distTags, @Nullable Principal principal) throws Exception {
 		try {
 			this.services.artifacts().transaction(work -> {
 				for (Map.Entry<String, ObjectNode> entry : manifests.entrySet()) {
@@ -665,12 +683,134 @@ public class NpmHandler extends FormatHandler {
 			}
 			throw e;
 		}
-		
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), name);
-		ObjectNode response = ok();
-		response.put("id", name);
-		response.put("rev", revision(versions, this.services.packages().tags(repository.name(), name)));
-		json(ctx, 201, response);
+	}
+	
+	/**
+	 * Publishes a tarball of the web ui like {@code npm publish}, the manifest is the {@code package.json} of the tarball
+	 * and its README becomes the {@code readme} of the version. The field {@code tag} names the dist tag, {@code latest} by default.<br>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		RepositoryEntity repository = upload.repository();
+		Upload.Part file = upload.requireFile("file");
+		Map<String, byte[]> entries;
+		try {
+			entries = PackageArchive.tar(this.services.artifacts().blobStore().path(file.blob().sha256()),
+				entry -> PackageArchive.depth(entry) == 1 && ("package.json".equals(PackageArchive.fileName(entry)) || PackageDocuments.readmeRank(PackageArchive.fileName(entry)) >= 0), MAX_PACKAGE_JSON_SIZE);
+		} catch (java.io.IOException e) {
+			throw HttpError.badRequest(file.fileName() + " is not a readable npm tarball: " + e.getMessage());
+		}
+		byte[] packageJson = entries.entrySet().stream().filter(entry -> "package.json".equals(PackageArchive.fileName(entry.getKey()))).map(Map.Entry::getValue).findFirst().orElse(null);
+		if (packageJson == null) {
+			throw HttpError.badRequest(file.fileName() + " contains no package.json, build it with npm pack");
+		}
+		if (packageJson.length > MAX_PACKAGE_JSON_SIZE) {
+			throw HttpError.badRequest("The package.json of " + file.fileName() + " is too large");
+		}
+		ObjectNode manifest;
+		try {
+			JsonNode parsed = Json.parse(packageJson);
+			if (!(parsed instanceof ObjectNode object)) {
+				throw HttpError.badRequest("The package.json of " + file.fileName() + " is not a json object");
+			}
+			manifest = object;
+		} catch (JacksonException e) {
+			throw HttpError.badRequest("The package.json of " + file.fileName() + " is not valid json");
+		}
+		String name = Json.text(manifest, "name");
+		String version = Json.text(manifest, "version");
+		if (name == null || !NAME.matcher(name).matches()) {
+			throw HttpError.badRequest("Invalid package name in package.json: " + name);
+		}
+		if (version == null) {
+			throw HttpError.badRequest("The package.json of " + file.fileName() + " has no version");
+		}
+		if (!upload.access().allows(AccessLevel.WRITE, name)) {
+			throw upload.access().forbidden(AccessLevel.WRITE, name);
+		}
+		String tag = Objects.requireNonNullElse(upload.field("tag"), "latest");
+		if (!TAG.matcher(tag).matches()) {
+			throw HttpError.badRequest("Invalid dist tag: " + tag);
+		}
+		String path = name + "/-/" + tarballName(name, version);
+		FileEntity existing = this.services.artifacts().get(repository.name(), path);
+		if (existing != null && existing.sha256().equals(file.blob().sha256())) {
+			return new Upload.Result(name, version, List.of(path), false);
+		}
+		// npm answers 403 like the public registry, the management api answers a conflict like for the other types
+		if (this.services.packages().get(repository.name(), name, version) != null) {
+			throw HttpError.conflict("Version " + version + " of " + name + " already exists, published versions are immutable");
+		}
+		entries.entrySet().stream().filter(entry -> PackageDocuments.readmeRank(PackageArchive.fileName(entry.getKey())) >= 0)
+			.min(Comparator.comparingInt(entry -> PackageDocuments.readmeRank(PackageArchive.fileName(entry.getKey()))))
+			.filter(entry -> entry.getValue().length <= MAX_PACKAGE_JSON_SIZE)
+			.ifPresent(entry -> {
+				manifest.put("readme", new String(entry.getValue(), java.nio.charset.StandardCharsets.UTF_8));
+				manifest.put("readmeFilename", PackageArchive.fileName(entry.getKey()));
+			});
+		try {
+			ObjectNode prepared = this.prepareManifest(repository, name, version, manifest, file.blob(), null);
+			this.commitVersions(repository, name, Map.of(version, prepared), Map.of(version, file.blob()), Json.object().put(tag, version), upload.access().principal());
+		} catch (HttpError e) {
+			// The errors of the registry are json for npm, the management api answers its own error object
+			throw HttpError.of(e.status(), e.getMessage());
+		}
+		return new Upload.Result(name, version, List.of(path), true);
+	}
+	
+	/**
+	 * Promotes a version with the dist tags of the source that point to it.<br>
+	 */
+	@Override
+	protected @NonNull PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
+		PromotedVersion plan = super.planPromotion(promotion, packageName, version);
+		Map<String, String> tags = new LinkedHashMap<>();
+		this.services.packages().tags(promotion.source().repository().name(), packageName).forEach((tag, target) -> {
+			if (target.equals(version)) {
+				tags.put(tag, target);
+			}
+		});
+		return plan.withTags(tags);
+	}
+	
+	/**
+	 * Sets the dist tags of the source in the target. {@code latest} only moves forward: it points to the promoted version if the target has none
+	 * or if the version is a release above the current one, so promoting an older version or a pre-release does not change what installs resolve.<br>
+	 */
+	@Override
+	protected boolean promoteTags(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
+		String target = promotion.target().repository().name();
+		String name = Objects.requireNonNull(plan.packageName());
+		String version = Objects.requireNonNull(plan.version());
+		Map<String, String> current = this.services.packages().tags(work, target, name);
+		boolean changed = false;
+		for (String tag : plan.tags().keySet()) {
+			if (!"latest".equals(tag) && !version.equals(current.get(tag))) {
+				this.services.packages().setTag(work, target, name, tag, version);
+				changed = true;
+			}
+		}
+		String latest = current.get("latest");
+		boolean release = !version.split("\\+", 2)[0].contains("-");
+		if (latest == null || (!latest.equals(version) && release && Versions.SEMVER.compare(version, latest) > 0)) {
+			this.services.packages().setTag(work, target, name, "latest", version);
+			changed = true;
+		}
+		return changed;
+	}
+	
+	/**
+	 * Deletes a moved version from the source, {@code latest} then points to the highest remaining version.<br>
+	 */
+	@Override
+	protected void removePromoted(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
+		super.removePromoted(work, promotion, plan);
+		String source = promotion.source().repository().name();
+		String name = Objects.requireNonNull(plan.packageName());
+		List<String> remaining = this.services.packages().versions(work, source, name).stream().map(PackageVersionEntity::version).toList();
+		if (!remaining.isEmpty() && !this.services.packages().tags(work, source, name).containsKey("latest")) {
+			this.services.packages().setTag(work, source, name, "latest", remaining.stream().max(Versions.SEMVER).orElseThrow());
+		}
 	}
 	
 	/**

@@ -47,10 +47,11 @@ public class WebhookService {
 	public static final String ARTIFACT_PUBLISHED = "artifact.published";
 	public static final String ARTIFACT_DELETED = "artifact.deleted";
 	public static final String PACKAGE_DELETED = "package.deleted";
+	public static final String PACKAGE_PROMOTED = "package.promoted";
 	public static final String REPOSITORY_CREATED = "repository.created";
 	public static final String REPOSITORY_DELETED = "repository.deleted";
 	public static final String PING = "ping";
-	public static final List<String> EVENTS = List.of(ARTIFACT_PUBLISHED, ARTIFACT_DELETED, PACKAGE_DELETED, REPOSITORY_CREATED, REPOSITORY_DELETED);
+	public static final List<String> EVENTS = List.of(ARTIFACT_PUBLISHED, ARTIFACT_DELETED, PACKAGE_DELETED, PACKAGE_PROMOTED, REPOSITORY_CREATED, REPOSITORY_DELETED);
 	//endregion
 	
 	private final SqlDatabase database;

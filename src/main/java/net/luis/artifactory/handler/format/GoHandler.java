@@ -497,6 +497,24 @@ public class GoHandler extends FormatHandler {
 			}
 		}
 
+		Published published = this.publish(repository, module, version, zipBlob, uploadedMod, uploadedInfo, username(principal));
+		ObjectNode response = Json.object();
+		response.put("module", module);
+		response.put("version", version);
+		response.put("path", filePath(module, version, "zip"));
+		response.set("info", published.info());
+		json(ctx, published.stored() ? 201 : 200, response);
+	}
+	
+	/**
+	 * Publishes a version from its stored zip, checked like the go command checks a downloaded module, the blobs are released if it is rejected.<br>
+	 *
+	 * @param uploadedMod The uploaded {@code go.mod}, null to take it from the zip
+	 * @param uploadedInfo The uploaded {@code .info}, null for one with the time of the upload
+	 */
+	@NonNull
+	private Published publish(@NonNull RepositoryEntity repository, @NonNull String module, @NonNull String version, @NonNull StoredBlob zipBlob, byte @Nullable [] uploadedMod,
+							  byte @Nullable [] uploadedInfo, @Nullable String createdBy) throws Exception {
 		List<StoredBlob> blobs = new ArrayList<>(List.of(zipBlob));
 		try {
 			ModuleZip zip = GoModule.readZip(this.services.artifacts().blobStore().path(zipBlob.sha256()), module, version);
@@ -507,17 +525,12 @@ public class GoHandler extends FormatHandler {
 			StoredBlob infoBlob = this.services.artifacts().upload(Json.write(info).getBytes(StandardCharsets.UTF_8));
 			blobs.add(modBlob);
 			blobs.add(infoBlob);
-
-			boolean stored = this.store(repository, module, version, zipBlob, modBlob, infoBlob, Json.write(info), username(principal));
+			
+			boolean stored = this.store(repository, module, version, zipBlob, modBlob, infoBlob, Json.write(info), createdBy);
 			if (!stored) {
 				this.release(repository, blobs);
 			}
-			ObjectNode response = Json.object();
-			response.put("module", module);
-			response.put("version", version);
-			response.put("path", filePath(module, version, "zip"));
-			response.set("info", stored ? info : Json.parseObject(Objects.requireNonNull(this.services.packages().get(repository.name(), module, version)).metadata()));
-			json(ctx, stored ? 201 : 200, response);
+			return new Published(stored, stored ? info : Json.parseObject(Objects.requireNonNull(this.services.packages().get(repository.name(), module, version)).metadata()));
 		} catch (InvalidModuleException e) {
 			this.release(repository, blobs);
 			throw HttpError.badRequest(e.getMessage());
@@ -526,7 +539,98 @@ public class GoHandler extends FormatHandler {
 			throw e;
 		}
 	}
-
+	
+	/**
+	 * Publishes a module zip of the web ui like {@code PUT {module}/@v/{version}.zip}, with the module path and the version of the fields
+	 * {@code module} and {@code version} and the optional files {@code mod} and {@code info}.<br>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		RepositoryEntity repository = upload.repository();
+		String module = upload.requireField("module");
+		String version = upload.requireField("version");
+		if (!upload.access().allows(AccessLevel.WRITE, module)) {
+			throw upload.access().forbidden(AccessLevel.WRITE, module);
+		}
+		try {
+			GoModule.checkModulePath(module);
+		} catch (InvalidModuleException e) {
+			throw HttpError.badRequest(e.getMessage());
+		}
+		if (!GoModule.isCanonicalVersion(version)) {
+			throw HttpError.badRequest("Version " + version + " is not a canonical semantic version such as v1.2.3, v1.2.3-rc.1 or a pseudo-version");
+		}
+		Upload.Part zip = upload.requireFile("zip");
+		if (zip.blob().size() > GoModule.MAX_ZIP_SIZE) {
+			throw HttpError.payloadTooLarge();
+		}
+		byte[] mod = this.optionalPart(upload, "mod", GoModule.MAX_GO_MOD_SIZE);
+		byte[] info = this.optionalPart(upload, "info", BodyReader.MAX_JSON_BODY);
+		Published published = this.publish(repository, module, version, zip.blob(), mod, info, upload.username());
+		return new Upload.Result(module, version, List.of(filePath(module, version, "zip"), filePath(module, version, "mod"), filePath(module, version, "info")), published.stored());
+	}
+	
+	private byte @Nullable [] optionalPart(@NonNull Upload upload, @NonNull String name, long max) throws IOException {
+		Upload.Part part = upload.file(name);
+		if (part == null) {
+			String value = upload.field(name);
+			return value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+		}
+		if (part.blob().size() > max) {
+			throw HttpError.badRequest("Part " + name + " is larger than " + max + " bytes");
+		}
+		byte[] data = this.services.artifacts().blobStore().read(part.blob().sha256());
+		return data.length == 0 ? null : data;
+	}
+	
+	/**
+	 * Promotes a version with its zip, {@code go.mod} and {@code .info}. A remote repository caches the files of a version one by one,
+	 * the go command fetches the {@code go.mod} of every module of the module graph but the zip only of those it builds,
+	 * so a cached version needs its zip, and a missing {@code go.mod} or {@code .info} is created from the zip like for an upload.<br>
+	 */
+	@Override
+	protected @NonNull PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
+		PromotedVersion plan = super.planPromotion(promotion, packageName, version);
+		Map<String, PromotedFile> files = new LinkedHashMap<>();
+		plan.files().forEach(file -> files.put(file.path(), file));
+		PromotedFile zip = files.get(filePath(packageName, version, "zip"));
+		if (zip == null) {
+			throw HttpError.conflict("The zip of " + packageName + " " + version + " is not stored in repository " + promotion.source().repository().name()
+				+ (promotion.sourceKind() == RepositoryClass.REMOTE ? ", it is cached once the go command downloaded it through the repository" : ""));
+		}
+		String metadata = plan.metadata();
+		if (!files.containsKey(filePath(packageName, version, "mod"))) {
+			byte[] mod;
+			try {
+				ModuleZip module = GoModule.readZip(this.services.artifacts().blobStore().path(zip.blob().sha256()), packageName, version);
+				mod = goMod(packageName, module, null);
+			} catch (InvalidModuleException e) {
+				throw HttpError.conflict("The zip of " + packageName + " " + version + " is not a valid module: " + e.getMessage());
+			}
+			StoredBlob blob = this.services.artifacts().upload(mod);
+			files.put(filePath(packageName, version, "mod"), new PromotedFile(filePath(packageName, version, "mod"), blob, MOD_TYPE, packageName, version, null, null, true));
+		}
+		PromotedFile infoFile = files.get(filePath(packageName, version, "info"));
+		if (infoFile == null) {
+			ObjectNode info = info(version, null);
+			StoredBlob blob = this.services.artifacts().upload(Json.write(info).getBytes(StandardCharsets.UTF_8));
+			files.put(filePath(packageName, version, "info"), new PromotedFile(filePath(packageName, version, "info"), blob, INFO_TYPE, packageName, version, null, null, true));
+			metadata = Json.write(info);
+		} else if (promotion.sourceKind() == RepositoryClass.REMOTE) {
+			// The version of a remote repository only knows its version, the .info of the upstream has the time of the commit
+			metadata = new String(this.services.artifacts().blobStore().read(infoFile.blob().sha256()), StandardCharsets.UTF_8);
+		}
+		return new PromotedVersion(packageName, version, plan.entity(), metadata, List.copyOf(files.values()), plan.tags());
+	}
+	
+	/**
+	 * A published version.<br>
+	 *
+	 * @param stored Whether it was stored, false if the identical zip was already stored as this version
+	 * @param info The {@code .info} of the version
+	 */
+	private record Published(boolean stored, @NonNull ObjectNode info) {}
+	
 	/**
 	 * Reads an optional part of a multipart upload, a file or a plain form field.<br>
 	 */

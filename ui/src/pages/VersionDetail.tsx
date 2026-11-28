@@ -1,6 +1,8 @@
 import {useMemo, useState} from 'react';
 import {api, ApiError} from '../api';
+import {DocumentsCard} from '../components/documents';
 import {Icon} from '../components/icons';
+import {PromoteDialog} from '../components/promote';
 import {Select} from '../components/Select';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHeader, SnippetTabs, Spinner, Stat, Stats, TypeBadge} from '../components/ui';
 import {compareVersions, formatBytes, formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
@@ -35,7 +37,7 @@ function commonFolder(files: FileEntry[]): string {
  * One version of a package: how to install exactly this version, its details and its files.
  */
 export function VersionDetail({repositoryName, packageName, version}: { repositoryName: string; packageName: string; version: string }) {
-	const {notify} = useSession();
+	const {notify, principal} = useSession();
 	const repository = useAsync(() => api.repository(repositoryName), [repositoryName]);
 	// Only this package is loaded, with its versions, tags and the files of all versions
 	const packages = useAsync(() => api.pkg(repositoryName, packageName).catch(error => {
@@ -46,6 +48,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 	}), [repositoryName, packageName]);
 	const files = {data: packages.data?.files, error: packages.error, reload: packages.reload};
 	const [deleting, setDeleting] = useState(false);
+	const [promoting, setPromoting] = useState(false);
 	
 	const repo = repository.data;
 	const pkg = packages.data ?? undefined;
@@ -114,6 +117,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 										hint: candidate.version === latest ? 'latest' : Object.entries(pkg.tags).filter(([, target]) => target === candidate.version).map(([tag]) => tag).join(', ') || undefined,
 									}))}/>
 						)}
+						{principal && repo.kind !== 'VIRTUAL' && <Button onClick={() => setPromoting(true)}><Icon name="promote" size={15}/>Promote</Button>}
 						{canDelete && <Button variant="ghost" className="danger-text" onClick={() => setDeleting(true)}><Icon name="trash" size={15}/>Delete {oci ? 'manifest' : 'version'}</Button>}
 					</>
 				}
@@ -144,6 +148,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 							: !files.data ? <Spinner/>
 								: <FileBrowser key={version} repository={repo} files={versionFiles} root={root} rootLabel={versionLabel(version)}/>}
 					</Card>
+					<DocumentsCard repository={repo} target={{packageName: pkg.name, version}}/>
 				</div>
 				
 				<Card title="Details" className="detail-side">
@@ -180,6 +185,10 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 				</Card>
 			</div>
 			
+			{promoting && (
+				<PromoteDialog repository={repo} packageName={pkg.name} versions={[version]} onClose={() => setPromoting(false)}
+							   onPromoted={result => result.mode === 'move' && navigate(versionHref(result.target, pkg.name, version))}/>
+			)}
 			{deleting && (
 				<ConfirmDialog
 					title={`Delete ${oci ? 'manifest' : 'version'}`}

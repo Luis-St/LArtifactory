@@ -1,6 +1,8 @@
 import {type FormEvent, type ReactNode, useEffect, useMemo, useState} from 'react';
 import {api, deleteFile, downloadFile} from '../api';
+import {DocumentsCard} from '../components/documents';
 import {Icon} from '../components/icons';
+import {PromoteDialog} from '../components/promote';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, errorText, Field, PageHeader, SearchField, SnippetTabs, Spinner, Stat, Stats, Tabs, Toggle, TYPE_INFO, TypeBadge} from '../components/ui';
 import {compareVersions, fileName, formatBytes, formatDate, formatDownloads, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
@@ -76,10 +78,15 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 				title={<span className="cell-inline">{repo.name} <TypeBadge type={repo.type}/>{repo.kind !== 'LOCAL' && <Badge tone="accent">{repo.kind.toLowerCase()}</Badge>}</span>}
 				subtitle={repo.description || `${TYPE_INFO[repo.type].label} repository`}
 				actions={
-					<div className="url-chip" title={url}>
-						<code>{url}</code>
-						<CopyButton value={url} label="Copy url" iconOnly/>
-					</div>
+					<>
+						<div className="url-chip" title={url}>
+							<code>{url}</code>
+							<CopyButton value={url} label="Copy url" iconOnly/>
+						</div>
+						{repo.kind === 'LOCAL' && includesLevel(repo.access, 'WRITE') && (
+							<a className="btn btn-primary" href={href('repositories', repo.name, 'upload')}><Icon name="upload" size={15}/>Upload</a>
+						)}
+					</>
 				}
 			/>
 			
@@ -322,10 +329,13 @@ function listFolder(files: FileEntry[], prefix: string): { folders: Folder[]; en
  * Given files (the files of one version) are browsed in place, otherwise each folder of the repository is loaded from the server.
  */
 export function FileBrowser({repository, files, root = '', rootLabel, onChanged}: { repository: Repository; files?: FileEntry[]; root?: string; rootLabel?: string; onChanged?: () => void }) {
-	const {notify} = useSession();
+	const {notify, principal} = useSession();
 	const [prefix, setPrefix] = useState(root);
 	const [selected, setSelected] = useState<FileEntry | null>(null);
 	const [deleting, setDeleting] = useState<FileEntry | null>(null);
+	const [promoting, setPromoting] = useState<string | null>(null);
+	// Files and folders of a generic repository are promoted by path, the other types promote versions on their version page
+	const canPromote = !files && principal !== null && repository.type === 'generic' && repository.kind !== 'VIRTUAL';
 	const [reload, setReload] = useState(0);
 	const tree = useAsync(() => (files ? Promise.resolve(null) : api.tree(repository.name, prefix)), [files, repository.name, prefix, reload]);
 	// Files of a generic repository and cached files of a path based remote repository are deleted one by one, packages are deleted as a whole
@@ -379,6 +389,7 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 			: <Empty title="No files">{repository.kind === 'REMOTE' ? 'Nothing was cached from the upstream yet.' : 'A virtual repository stores no files itself, browse its members.'}</Empty>;
 	}
 	return (
+		<>
 		<div className={`browser${selected ? ' with-details' : ''}`}>
 			<div className={`table-wrap${tree.loading ? ' loading' : ''}`}>
 				<nav className="breadcrumbs" aria-label="Folder">
@@ -389,6 +400,9 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 							<button type="button" className={`crumb${index === crumbs.length - 1 ? ' crumb-current' : ''}`} onClick={() => openFolder(root + crumbs.slice(0, index + 1).join('/') + '/')}>{crumb}</button>
 						</span>
 					))}
+					{canPromote && prefix !== '' && (
+						<Button small variant="ghost" className="breadcrumbs-action" onClick={() => setPromoting(prefix.replace(/\/$/, ''))}><Icon name="promote" size={14}/>Promote folder</Button>
+					)}
 				</nav>
 				<table className="table table-compact">
 					<thead>
@@ -467,7 +481,10 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 						<dt>MD5</dt>
 						<dd className="hash"><code>{selected.md5}</code><CopyButton value={selected.md5} iconOnly label="Copy MD5"/></dd>
 					</dl>
-					<Button variant="primary" onClick={() => download(selected)}><Icon name="download" size={16}/>Download</Button>
+					<div className="inline-form">
+						<Button variant="primary" onClick={() => download(selected)}><Icon name="download" size={16}/>Download</Button>
+						{canPromote && <Button onClick={() => setPromoting(selected.path)}><Icon name="promote" size={15}/>Promote</Button>}
+					</div>
 				</Card>
 			)}
 			{deleting && (
@@ -488,7 +505,16 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 					onClose={() => setDeleting(null)}
 				/>
 			)}
+			{promoting && <PromoteDialog repository={repository} path={promoting} onClose={() => setPromoting(null)} onPromoted={result => {
+				if (result.mode === 'move') {
+					setSelected(null);
+					setReload(value => value + 1);
+					onChanged?.();
+				}
+			}}/>}
 		</div>
+		{!files && repository.type === 'generic' && <DocumentsCard key={prefix} repository={repository} target={{path: prefix}}/>}
+		</>
 	);
 }
 

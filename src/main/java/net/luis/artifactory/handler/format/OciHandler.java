@@ -5,14 +5,17 @@ import io.javalin.http.Context;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.*;
 import net.luis.artifactory.database.SqlErrors;
+import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.repository.ArtifactService;
 import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
+import net.luis.artifactory.util.TarReader;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -691,13 +694,33 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	private void commitManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference, boolean byDigest, @Nullable Principal principal, byte @NonNull [] body, @NonNull String digest, @NonNull JsonNode manifest, @NonNull String mediaType) throws Exception {
+		ObjectNode metadata = this.recordManifest(repository, image, byDigest ? null : reference, principal, body, digest, manifest, mediaType);
+		String subject = Json.text(metadata, "subject");
+		if (subject != null) {
+			ctx.header("OCI-Subject", subject);
+		}
+		ctx.header("Location", this.registryUrl(ctx, repository) + image + "/manifests/" + digest);
+		ctx.header("Docker-Content-Digest", digest);
+		ctx.status(201).result("");
+	}
+	
+	/**
+	 * Records a manifest after checking that its references exist, and points the tag to it, the caller holds the read lock of the references.<br>
+	 *
+	 * @param tag The tag, null for a manifest pushed by digest
+	 * @return The metadata of the manifest
+	 * @throws HttpError 409 if the tag points to another manifest and the repository does not allow redeploys
+	 */
+	@NonNull
+	private ObjectNode recordManifest(@NonNull RepositoryEntity repository, @NonNull String image, @Nullable String tag, @Nullable Principal principal, byte @NonNull [] body, @NonNull String digest,
+									  @NonNull JsonNode manifest, @NonNull String mediaType) throws Exception {
 		ObjectNode metadata = this.validateReferences(repository, image, manifest, mediaType);
 		metadata.put("size", body.length);
 		
-		if (!byDigest && !repository.allowRedeploy()) {
-			String current = this.services.packages().tags(repository.name(), image).get(reference);
+		if (tag != null && !repository.allowRedeploy()) {
+			String current = this.services.packages().tags(repository.name(), image).get(tag);
 			if (current != null && !current.equals(digest)) {
-				throw error(409, "DENIED", "Tag " + reference + " already exists, the repository does not allow redeploys");
+				throw error(409, "DENIED", "Tag " + tag + " already exists, the repository does not allow redeploys");
 			}
 		}
 		
@@ -708,19 +731,12 @@ public class OciHandler extends FormatHandler {
 				this.services.artifacts().put(work, repository.name(), path, blob, mediaType, image, digest, null, username(principal));
 			}
 			this.services.packages().ensure(work, repository.name(), image, digest, Json.write(metadata), username(principal));
-			if (!byDigest) {
-				this.services.packages().setTag(work, repository.name(), image, reference, digest);
+			if (tag != null) {
+				this.services.packages().setTag(work, repository.name(), image, tag, digest);
 			}
 			return null;
 		});
-		
-		String subject = Json.text(metadata, "subject");
-		if (subject != null) {
-			ctx.header("OCI-Subject", subject);
-		}
-		ctx.header("Location", this.registryUrl(ctx, repository) + image + "/manifests/" + digest);
-		ctx.header("Docker-Content-Digest", digest);
-		ctx.status(201).result("");
+		return metadata;
 	}
 	
 	/**
@@ -1402,6 +1418,369 @@ public class OciHandler extends FormatHandler {
 	 * @param file The stored, cached or fetched file, null if the manifest was fetched without caching it
 	 * @param content The manifest, set if it was fetched without caching it
 	 */
+	//region Uploads of the web ui and promotion
+	
+	/**
+	 * Imports an image tarball of the web ui, written by {@code docker save} (an OCI image layout, or the older layout with a {@code manifest.json})
+	 * or by any tool that writes an OCI image layout, as the image of the field {@code image} with the tags of the field {@code tags}.<br>
+	 * <p>
+	 *     The blobs of the tarball are stored while it is read, then its manifests are recorded like a push: the references are checked,
+	 *     an existing tag is only moved if the repository allows redeploys. Without tags the tags of the tarball are used.
+	 *     A tarball of the older layout has no manifest, an OCI image manifest is generated for its config and layers.
+	 *     An index whose platform manifests are only partly in the tarball (a {@code docker save} of a multi-platform image) is replaced by an index of those that are.
+	 * </p>
+	 */
+	@Override
+	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
+		RepositoryEntity repository = upload.repository();
+		Upload.Part file = upload.requireFile("file");
+		String image = upload.requireField("image").toLowerCase(Locale.ROOT);
+		if (!isValidName(image)) {
+			throw HttpError.badRequest("Invalid image name: " + image);
+		}
+		if (!upload.access().allows(AccessLevel.WRITE, image)) {
+			throw upload.access().forbidden(AccessLevel.WRITE, image);
+		}
+		List<String> tags = new ArrayList<>();
+		for (String tag : Objects.requireNonNullElse(upload.field("tags"), "").split("[\\s,]+")) {
+			if (tag.isBlank()) {
+				continue;
+			}
+			if (!TAG.matcher(tag).matches()) {
+				throw HttpError.badRequest("Invalid tag: " + tag);
+			}
+			tags.add(tag);
+		}
+		
+		ImageArchive archive = this.readArchive(file);
+		if (tags.isEmpty()) {
+			tags.addAll(archive.tags());
+		}
+		Principal principal = upload.access().principal();
+		Map<String, String> before = this.services.packages().tags(repository.name(), image);
+		boolean existed = this.services.packages().get(repository.name(), image, archive.top()) != null;
+		Lock lock = REFERENCE_LOCKS.get(repository.name()).readLock();
+		lock.lock();
+		try {
+			for (Map.Entry<String, StoredBlob> blob : archive.blobs().entrySet()) {
+				this.commitBlob(repository, principal, blob.getValue(), blob.getKey());
+			}
+			for (ImportedManifest manifest : archive.manifests()) {
+				this.recordManifest(repository, image, null, principal, manifest.body(), manifest.digest(), manifest.manifest(), manifest.mediaType());
+			}
+			ImportedManifest top = archive.manifests().getLast();
+			for (String tag : tags) {
+				this.recordManifest(repository, image, tag, principal, top.body(), top.digest(), top.manifest(), top.mediaType());
+			}
+		} catch (HttpError e) {
+			throw HttpError.of(e.status(), e.getMessage());
+		} finally {
+			lock.unlock();
+		}
+		boolean created = !existed || tags.stream().anyMatch(tag -> !archive.top().equals(before.get(tag)));
+		return new Upload.Result(image, archive.top(), List.of(manifestPath(image, archive.top())), created);
+	}
+	
+	/**
+	 * Reads an image tarball, every file of it is stored as a blob while the tarball is read once.<br>
+	 */
+	@NonNull
+	private ImageArchive readArchive(Upload.@NonNull Part file) throws Exception {
+		Map<String, StoredBlob> entries = new HashMap<>();
+		try (TarReader tar = new TarReader(PackageArchive.decompressed(this.services.artifacts().blobStore().path(file.blob().sha256())))) {
+			TarReader.Entry entry;
+			while ((entry = tar.next()) != null) {
+				if (entry.isFile()) {
+					entries.put(entry.name(), this.services.artifacts().upload(tar.content()));
+				}
+			}
+		} catch (IOException e) {
+			throw HttpError.badRequest(file.fileName() + " is not a readable image tarball: " + e.getMessage());
+		}
+		if (entries.containsKey("index.json")) {
+			return this.readLayout(entries);
+		}
+		if (entries.containsKey("manifest.json")) {
+			return this.readDockerArchive(entries);
+		}
+		throw HttpError.badRequest(file.fileName() + " is no image tarball, it has neither an index.json nor a manifest.json, create it with docker save");
+	}
+	
+	@NonNull
+	private JsonNode readJson(@NonNull StoredBlob blob, @NonNull String name) throws IOException {
+		if (blob.size() > MAX_MANIFEST_SIZE) {
+			throw HttpError.badRequest(name + " of the tarball is larger than " + MAX_MANIFEST_SIZE + " bytes");
+		}
+		try {
+			return Json.parse(this.services.artifacts().blobStore().read(blob.sha256()));
+		} catch (JacksonException e) {
+			throw HttpError.badRequest(name + " of the tarball is not valid json");
+		}
+	}
+	
+	/**
+	 * Reads an OCI image layout: the image of {@code index.json} with the manifests and blobs below {@code blobs/sha256/}.<br>
+	 */
+	@NonNull
+	private ImageArchive readLayout(@NonNull Map<String, StoredBlob> entries) throws Exception {
+		JsonNode index = this.readJson(entries.get("index.json"), "index.json");
+		Set<String> digests = new LinkedHashSet<>();
+		List<String> tags = new ArrayList<>();
+		for (JsonNode descriptor : index.path("manifests")) {
+			String digest = Json.text(descriptor, "digest");
+			if (digest != null) {
+				digests.add(this.requireDigest(digest));
+			}
+			for (String annotation : List.of("org.opencontainers.image.ref.name", "io.containerd.image.name")) {
+				String name = Json.text(descriptor.path("annotations"), annotation);
+				String tag = name == null ? null : name.contains(":") && name.lastIndexOf(':') > name.lastIndexOf('/') ? name.substring(name.lastIndexOf(':') + 1) : name.contains("/") ? null : name;
+				if (tag != null && TAG.matcher(tag).matches() && !tags.contains(tag)) {
+					tags.add(tag);
+				}
+			}
+		}
+		if (digests.isEmpty()) {
+			throw HttpError.badRequest("The index.json of the tarball lists no image");
+		}
+		if (digests.size() > 1) {
+			throw HttpError.badRequest("The tarball contains " + digests.size() + " images, upload one image per tarball");
+		}
+		Map<String, StoredBlob> blobs = new LinkedHashMap<>();
+		List<ImportedManifest> manifests = new ArrayList<>();
+		String top = this.importManifest(entries, digests.iterator().next(), blobs, manifests, 0);
+		if (top == null) {
+			throw HttpError.badRequest("The image of the tarball is not complete, its manifest is missing");
+		}
+		return new ImageArchive(top, manifests, blobs, tags);
+	}
+	
+	/**
+	 * Collects a manifest of an image layout with what it references, the manifests of an index before the index.<br>
+	 *
+	 * @return The digest the manifest is recorded with, it differs for an index that references manifests the layout lacks, null if the layout lacks the manifest
+	 */
+	@Nullable
+	private String importManifest(@NonNull Map<String, StoredBlob> entries, @NonNull String digest, @NonNull Map<String, StoredBlob> blobs, @NonNull List<ImportedManifest> manifests, int depth) throws Exception {
+		StoredBlob blob = entries.get(blobPath(digest));
+		if (blob == null || !digest.equals("sha256:" + blob.sha256())) {
+			return null;
+		}
+		if (depth > 2) {
+			throw HttpError.badRequest("The indexes of the tarball are nested too deeply");
+		}
+		byte[] body = this.services.artifacts().blobStore().read(blob.sha256());
+		JsonNode manifest = this.readJson(blob, digest);
+		String mediaType = mediaType(null, manifest);
+		if (INDEX_TYPES.contains(mediaType)) {
+			ArrayNode kept = Json.array();
+			for (JsonNode child : manifest.path("manifests")) {
+				String childDigest = this.importManifest(entries, this.requireDigest(Json.text(child, "digest", "")), blobs, manifests, depth + 1);
+				if (childDigest != null) {
+					kept.add(((ObjectNode) child.deepCopy()).put("digest", childDigest));
+				}
+			}
+			if (kept.isEmpty()) {
+				return null;
+			}
+			if (kept.size() != manifest.path("manifests").size() || !kept.equals(manifest.path("manifests"))) {
+				// Only the platforms of the tarball are recorded, an index of the others would reference manifests that do not exist
+				ObjectNode reduced = ((ObjectNode) manifest).deepCopy();
+				reduced.set("manifests", kept);
+				body = Json.write(reduced).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+				manifest = reduced;
+				digest = sha256(body);
+			}
+		} else {
+			for (String reference : referencedBlobs(manifest)) {
+				StoredBlob referenced = entries.get(blobPath(this.requireDigest(reference)));
+				if (referenced == null || !reference.equals("sha256:" + referenced.sha256())) {
+					throw HttpError.badRequest("The blob " + reference + " of the image is missing from the tarball");
+				}
+				blobs.put(reference, referenced);
+			}
+		}
+		String finalDigest = digest;
+		if (manifests.stream().noneMatch(existing -> existing.digest().equals(finalDigest))) {
+			manifests.add(new ImportedManifest(digest, mediaType, body, manifest));
+		}
+		return digest;
+	}
+	
+	/**
+	 * Reads a tarball of the older layout of {@code docker save}, its {@code manifest.json} names the config and the layer files of the image.<br>
+	 * The layers of this layout are uncompressed tar files, they are referenced with the media type of uncompressed OCI layers.<br>
+	 */
+	@NonNull
+	private ImageArchive readDockerArchive(@NonNull Map<String, StoredBlob> entries) throws Exception {
+		JsonNode list = this.readJson(entries.get("manifest.json"), "manifest.json");
+		Set<String> configs = new LinkedHashSet<>();
+		List<String> tags = new ArrayList<>();
+		JsonNode image = null;
+		for (JsonNode entry : list) {
+			String config = Json.text(entry, "Config");
+			if (config != null) {
+				configs.add(config);
+				image = entry;
+			}
+			for (JsonNode repoTag : entry.path("RepoTags")) {
+				String name = repoTag.asString();
+				String tag = name.lastIndexOf(':') > name.lastIndexOf('/') ? name.substring(name.lastIndexOf(':') + 1) : null;
+				if (tag != null && TAG.matcher(tag).matches() && !tags.contains(tag)) {
+					tags.add(tag);
+				}
+			}
+		}
+		if (image == null) {
+			throw HttpError.badRequest("The manifest.json of the tarball lists no image");
+		}
+		if (configs.size() > 1) {
+			throw HttpError.badRequest("The tarball contains " + configs.size() + " images, upload one image per tarball");
+		}
+		Map<String, StoredBlob> blobs = new LinkedHashMap<>();
+		ObjectNode manifest = Json.object();
+		manifest.put("schemaVersion", 2);
+		manifest.put("mediaType", OCI_MANIFEST);
+		StoredBlob config = entries.get(Objects.requireNonNull(Json.text(image, "Config")));
+		if (config == null) {
+			throw HttpError.badRequest("The config " + Json.text(image, "Config") + " is missing from the tarball");
+		}
+		blobs.put("sha256:" + config.sha256(), config);
+		manifest.putObject("config").put("mediaType", "application/vnd.oci.image.config.v1+json").put("digest", "sha256:" + config.sha256()).put("size", config.size());
+		ArrayNode layers = manifest.putArray("layers");
+		for (JsonNode layer : image.path("Layers")) {
+			StoredBlob blob = entries.get(layer.asString());
+			if (blob == null) {
+				throw HttpError.badRequest("The layer " + layer.asString() + " is missing from the tarball");
+			}
+			blobs.put("sha256:" + blob.sha256(), blob);
+			boolean gzip;
+			try (InputStream input = this.services.artifacts().blobStore().open(blob.sha256())) {
+				byte[] magic = input.readNBytes(2);
+				gzip = magic.length == 2 && (magic[0] & 0xff) == 0x1f && (magic[1] & 0xff) == 0x8b;
+			}
+			layers.addObject().put("mediaType", gzip ? "application/vnd.oci.image.layer.v1.tar+gzip" : "application/vnd.oci.image.layer.v1.tar").put("digest", "sha256:" + blob.sha256()).put("size", blob.size());
+		}
+		byte[] body = Json.write(manifest).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		String digest = sha256(body);
+		return new ImageArchive(digest, List.of(new ImportedManifest(digest, OCI_MANIFEST, body, manifest)), blobs, tags);
+	}
+	
+	/**
+	 * Promotes manifests with the blobs they reference, an index with its platform manifests, and the tags of the source that point to them.<br>
+	 * A version may also be given as a tag of the source. The blobs of a remote repository have to be cached, an image is cached once it was pulled through it.<br>
+	 */
+	@Override
+	@NonNull
+	protected List<PromotedVersion> plan(@NonNull Promotion promotion) throws Exception {
+		RepositoryEntity source = promotion.source().repository();
+		String image = Objects.requireNonNull(promotion.packageName());
+		Map<String, PromotedVersion> plans = new LinkedHashMap<>();
+		for (String reference : promotion.versions()) {
+			String digest = DIGEST.matcher(reference).matches() ? reference : this.services.packages().tags(source.name(), image).get(reference);
+			if (digest == null) {
+				throw HttpError.notFound("No such manifest " + image + " " + reference + " in repository " + source.name());
+			}
+			this.planManifest(promotion, image, digest, plans, true, 0);
+		}
+		return List.copyOf(plans.values());
+	}
+	
+	private void planManifest(@NonNull Promotion promotion, @NonNull String image, @NonNull String digest, @NonNull Map<String, PromotedVersion> plans, boolean top, int depth) throws Exception {
+		if (plans.containsKey(digest) || depth > 2) {
+			return;
+		}
+		RepositoryEntity source = promotion.source().repository();
+		PromotedVersion plan = super.planPromotion(promotion, image, digest);
+		ObjectNode metadata = Json.parseObject(plan.metadata());
+		List<PromotedFile> files = new ArrayList<>(plan.files());
+		if (INDEX_TYPES.contains(Json.text(metadata, "mediaType"))) {
+			FileEntity file = this.services.artifacts().get(source.name(), manifestPath(image, digest));
+			if (file == null) {
+				throw HttpError.conflict("The manifest " + digest + " of " + image + " is not stored in repository " + source.name());
+			}
+			for (JsonNode child : Json.parse(this.services.artifacts().blobStore().read(file.sha256())).path("manifests")) {
+				String childDigest = Json.text(child, "digest");
+				if (childDigest != null && DIGEST.matcher(childDigest).matches()) {
+					if (this.services.packages().get(source.name(), image, childDigest) == null) {
+						throw HttpError.conflict("The manifest " + childDigest + " of the index " + digest + " is not stored in repository " + source.name()
+							+ (promotion.sourceKind() == RepositoryClass.REMOTE ? ", pull the image of every platform through it first" : ""));
+					}
+					this.planManifest(promotion, image, childDigest, plans, false, depth + 1);
+				}
+			}
+		}
+		for (JsonNode blob : metadata.path("blobs")) {
+			FileEntity file = this.services.artifacts().get(source.name(), blobPath(blob.asString()));
+			if (file == null) {
+				throw HttpError.conflict("The blob " + blob.asString() + " of " + image + " is not stored in repository " + source.name()
+					+ (promotion.sourceKind() == RepositoryClass.REMOTE ? ", pull the image through it first" : ""));
+			}
+			files.add(new PromotedFile(file.path(), ArtifactService.blobOf(file), file.contentType(), null, null, null, file, false));
+		}
+		Map<String, String> tags = new LinkedHashMap<>();
+		if (top) {
+			this.services.packages().tags(source.name(), image).forEach((tag, target) -> {
+				if (target.equals(digest)) {
+					tags.put(tag, target);
+				}
+			});
+		}
+		plans.put(digest, plan.withFiles(files).withTags(tags));
+	}
+	
+	/**
+	 * Points the tags of the source to the promoted manifest, an existing tag of another manifest is only moved if the target allows redeploys.<br>
+	 */
+	@Override
+	protected boolean promoteTags(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
+		RepositoryEntity target = promotion.target().repository();
+		String image = Objects.requireNonNull(plan.packageName());
+		Map<String, String> current = this.services.packages().tags(work, target.name(), image);
+		boolean changed = false;
+		for (String tag : plan.tags().keySet()) {
+			String existing = current.get(tag);
+			if (Objects.equals(existing, plan.version())) {
+				continue;
+			}
+			if (existing != null && !target.allowRedeploy()) {
+				throw HttpError.conflict("Tag " + tag + " of " + image + " already exists in repository " + target.name() + ", the repository does not allow redeploys");
+			}
+			this.services.packages().setTag(work, target.name(), image, tag, Objects.requireNonNull(plan.version()));
+			changed = true;
+		}
+		return changed;
+	}
+	
+	/**
+	 * Promotes while no blob of the target can be collected, like a push of a manifest.<br>
+	 */
+	@Override
+	public Promotion.@NonNull Result promote(@NonNull Promotion promotion) throws Exception {
+		Lock lock = REFERENCE_LOCKS.get(promotion.target().repository().name()).readLock();
+		lock.lock();
+		try {
+			return super.promote(promotion);
+		} finally {
+			lock.unlock();
+		}
+	}
+	
+	/**
+	 * A manifest of an imported tarball.<br>
+	 */
+	private record ImportedManifest(@NonNull String digest, @NonNull String mediaType, byte @NonNull [] body, @NonNull JsonNode manifest) {}
+	
+	/**
+	 * The content of an image tarball.<br>
+	 *
+	 * @param top The digest of the image, the last of the manifests
+	 * @param manifests The manifests, those of an index before the index
+	 * @param blobs The configs and layers by digest
+	 * @param tags The tags the tarball names for the image
+	 */
+	private record ImageArchive(@NonNull String top, @NonNull List<ImportedManifest> manifests, @NonNull Map<String, StoredBlob> blobs, @NonNull List<String> tags) {}
+	//endregion
+	
 	private record ResolvedManifest(@NonNull String digest, @NonNull String mediaType, RemoteContent.@Nullable RemoteFile file, byte @Nullable [] content) {}
 	//endregion
 	

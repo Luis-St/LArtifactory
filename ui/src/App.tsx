@@ -15,6 +15,7 @@ import {Repositories} from './pages/Repositories';
 import {RepositoryDetail} from './pages/RepositoryDetail';
 import {Settings} from './pages/Settings';
 import {Tokens} from './pages/Tokens';
+import {Upload} from './pages/Upload';
 import {Users} from './pages/Users';
 import {Webhooks} from './pages/Webhooks';
 import {href, useRoute} from './router';
@@ -66,7 +67,8 @@ function Routes({principal}: { principal: Principal | null }) {
 		case 'repositories':
 			page = id && sub === 'packages' && subId && detail === 'versions' && detailId ? <VersionDetail key={`${id}/${subId}/${detailId}`} repositoryName={id} packageName={subId} version={detailId}/>
 				: id && sub === 'packages' && subId ? <PackageDetail key={`${id}/${subId}`} repositoryName={id} packageName={subId} params={params}/>
-					: id ? <RepositoryDetail key={id} name={id} params={params}/> : <Repositories/>;
+					: id && sub === 'upload' ? <Upload key={id} repositoryName={id}/>
+						: id ? <RepositoryDetail key={id} name={id} params={params}/> : <Repositories/>;
 			break;
 		case 'users':
 			page = admin ? <Users/> : null;

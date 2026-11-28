@@ -233,7 +233,7 @@ export const PATTERN_HINTS: Record<RepositoryType, { subject: string; example: s
 	debian: {subject: 'the package name', example: 'libacme*'},
 };
 
-export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'repository.created', 'repository.deleted'] as const;
+export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'package.promoted', 'repository.created', 'repository.deleted'] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 
 export interface Webhook {
@@ -401,4 +401,42 @@ export interface Job {
 export interface Page<T> {
 	rows: T[];
 	total: number;
+}
+
+/** A README or LICENSE of a package version, extracted from its files by the server. */
+export interface PackageDocument {
+	/** The file name it was read from, e.g. README.md */
+	name: string;
+	/** markdown is rendered, everything else is shown as it is */
+	format: 'markdown' | 'text';
+	content: string;
+	/** Whether the file was longer than the limit of the server and was cut off. */
+	truncated: boolean;
+}
+
+export interface Documents {
+	readme: PackageDocument | null;
+	license: PackageDocument | null;
+}
+
+export interface PromoteResult {
+	source: string;
+	target: string;
+	mode: 'copy' | 'move';
+	packageName: string | null;
+	versions: string[];
+	path: string | null;
+	targetPath: string | null;
+	files: number;
+	/** Whether the target changed, false if it already had the identical files. */
+	changed: boolean;
+}
+
+export interface UploadResult {
+	repository: string;
+	packageName: string | null;
+	version: string | null;
+	paths: string[];
+	/** Whether something was stored, false if the identical files were already stored. */
+	created: boolean;
 }

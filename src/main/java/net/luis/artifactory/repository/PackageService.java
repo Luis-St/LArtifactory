@@ -222,6 +222,10 @@ public class PackageService {
 		return this.database.from(PACKAGE_VERSIONS).update().set(VERSION_YANKED, yanked).where(versionCondition(repository, packageName, version)).execute() > 0;
 	}
 	
+	public boolean setYanked(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String version, boolean yanked) throws SqlException {
+		return work.sql().from(PACKAGE_VERSIONS).update().set(VERSION_YANKED, yanked).where(versionCondition(repository, packageName, version)).execute() > 0;
+	}
+	
 	/**
 	 * Updates the metadata and the yanked flag of a version in one statement.<br>
 	 */

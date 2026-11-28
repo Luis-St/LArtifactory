@@ -118,12 +118,61 @@ public final class DebianPackage {
 	@NonNull
 	private static InputStream decompress(@NonNull String name, @NonNull InputStream member) throws IOException {
 		return switch (name) {
-			case "control.tar" -> member;
-			case "control.tar.gz" -> new GZIPInputStream(member);
-			case "control.tar.xz" -> new XZInputStream(member, XZ_MEMORY_LIMIT_KIB);
-			case "control.tar.zst" -> new ZstdInputStream(member);
-			default -> throw new InvalidPackageException("Unsupported control archive compression: " + name);
+			case "control.tar", "data.tar" -> member;
+			case "control.tar.gz", "data.tar.gz" -> new GZIPInputStream(member);
+			case "control.tar.xz", "data.tar.xz" -> new XZInputStream(member, XZ_MEMORY_LIMIT_KIB);
+			case "control.tar.zst", "data.tar.zst" -> new ZstdInputStream(member);
+			default -> throw new InvalidPackageException("Unsupported archive compression: " + name);
 		};
+	}
+
+	/**
+	 * Reads the files of the data archive the selector accepts, such as the {@code copyright} below {@code usr/share/doc}.<br>
+	 * The data archive is only decompressed while it is read and at most {@code maxScan} decompressed bytes are read,
+	 * so a large package or a compression bomb ends the scan instead of the content of the package being extracted.<br>
+	 *
+	 * @param select Accepts the paths of the wanted files, without leading {@code ./}
+	 * @param limit The maximum number of bytes read of each file, a longer file is cut off
+	 * @return The beginning of the selected files by path, empty if the package has no data archive
+	 */
+	@NonNull
+	public static Map<String, byte[]> readDataFiles(@NonNull InputStream input, java.util.function.@NonNull Predicate<String> select, int limit, long maxScan) throws IOException {
+		InputStream in = new BufferedInputStream(input);
+		if (!Arrays.equals(in.readNBytes(AR_MAGIC.length), AR_MAGIC)) {
+			throw new InvalidPackageException("Not a Debian package (missing ar header)");
+		}
+		while (true) {
+			byte[] header = in.readNBytes(60);
+			if (header.length < 60) {
+				return Map.of();
+			}
+			String name = new String(header, 0, 16, StandardCharsets.US_ASCII).strip();
+			if (name.endsWith("/")) {
+				name = name.substring(0, name.length() - 1);
+			}
+			long size;
+			try {
+				size = Long.parseLong(new String(header, 48, 10, StandardCharsets.US_ASCII).strip());
+			} catch (NumberFormatException e) {
+				throw new InvalidPackageException("Malformed ar member size");
+			}
+			if (!name.startsWith("data.tar")) {
+				skipFully(in, size + (size % 2));
+				continue;
+			}
+			Map<String, byte[]> files = new LinkedHashMap<>();
+			try (net.luis.artifactory.util.TarReader tar = new net.luis.artifactory.util.TarReader(new BoundedStream(decompress(name, new BoundedStream(in, size)), maxScan))) {
+				net.luis.artifactory.util.TarReader.Entry entry;
+				while ((entry = tar.next()) != null) {
+					if (entry.isFile() && select.test(entry.name())) {
+						files.put(entry.name(), tar.content().readNBytes(limit));
+					}
+				}
+			} catch (EOFException e) {
+				// The scan limit was reached, the files found until then are returned
+			}
+			return files;
+		}
 	}
 	
 	/**
