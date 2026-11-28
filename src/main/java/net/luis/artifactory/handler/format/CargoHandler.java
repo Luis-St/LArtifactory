@@ -9,6 +9,8 @@ import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.repository.ProxyService;
+import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.BlobStore;
 import net.luis.artifactory.storage.StoredBlob;
@@ -22,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.*;
@@ -35,6 +38,7 @@ public class CargoHandler extends FormatHandler {
 	
 	private static final Pattern CRATE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{0,63}");
 	private static final Pattern CRATE_VERSION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}");
+	private static final int MAX_DOCUMENT_SIZE = 16 * 1024 * 1024;
 	
 	public CargoHandler(@NonNull Services services) {
 		super(services);
@@ -165,6 +169,11 @@ public class CargoHandler extends FormatHandler {
 		List<String> segments = Requests.decodedSegments(rawPath);
 		String method = Requests.method(ctx);
 		boolean read = "GET".equals(method) || "HEAD".equals(method);
+		RepositoryClass kind = this.classOf(repository);
+		if (kind != RepositoryClass.LOCAL && !read) {
+			this.authorizeAny(ctx, repository, AccessLevel.READ);
+			throw readOnly();
+		}
 		
 		if (segments.equals(List.of("config.json")) || segments.equals(List.of("index", "config.json"))) {
 			if (!read) {
@@ -178,11 +187,15 @@ public class CargoHandler extends FormatHandler {
 				throw HttpError.methodNotAllowed();
 			}
 			String crate = segments.getLast().toLowerCase(Locale.ROOT);
-			this.authorize(ctx, repository, AccessLevel.READ, crate);
-			if (!String.join("/", segments.subList(1, segments.size())).toLowerCase(Locale.ROOT).equals(indexPath(crate))) {
+			Principal principal = this.authorize(ctx, repository, AccessLevel.READ, crate);
+			if (!String.join("/", segments.subList(1, segments.size())).toLowerCase(Locale.ROOT).equals(indexPath(crate)) || !CRATE_NAME.matcher(crate).matches()) {
 				throw HttpError.notFound();
 			}
-			this.indexFile(ctx, repository, crate);
+			List<ObjectNode> lines = this.indexLines(repository, kind, principal, crate);
+			if (lines.isEmpty()) {
+				throw HttpError.notFound();
+			}
+			serveIndexFile(ctx, lines);
 		} else if (segments.size() >= 3 && segments.subList(0, 3).equals(List.of("api", "v1", "crates"))) {
 			this.api(ctx, repository, segments.subList(3, segments.size()), method);
 		} else if (segments.equals(List.of("me"))) {
@@ -221,16 +234,47 @@ public class CargoHandler extends FormatHandler {
 		json(ctx, 200, root);
 	}
 	
-	private void indexFile(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate) throws Exception {
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), crate);
-		if (versions.isEmpty()) {
-			throw HttpError.notFound();
+	/**
+	 * Returns the index lines of a crate: the versions of a local registry, the index file of the upstream of a remote registry,
+	 * or the lines of all members of a virtual registry that allow the caller to read the crate.<br>
+	 * A virtual registry takes a version from the first member that has it, versions that only differ in their build metadata are one version for Cargo.<br>
+	 */
+	@NonNull
+	private List<ObjectNode> indexLines(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String crate) throws Exception {
+		switch (kind) {
+			case LOCAL -> {
+				List<ObjectNode> lines = new ArrayList<>();
+				for (PackageVersionEntity version : this.services.packages().versions(repository.name(), crate)) {
+					ObjectNode line = Json.parseObject(version.metadata());
+					line.put("yanked", version.yanked());
+					line.remove("_publish");
+					lines.add(line);
+				}
+				return lines;
+			}
+			case REMOTE -> {
+				RemoteIndex index = this.remoteIndex(repository, crate);
+				return index == null ? List.of() : index.lines();
+			}
+			case VIRTUAL -> {
+				Map<String, ObjectNode> lines = new LinkedHashMap<>();
+				for (RepositoryAccess member : this.members(repository, principal, crate)) {
+					for (ObjectNode line : this.indexLines(member.repository(), this.classOf(member.repository()), principal, crate)) {
+						String version = Json.text(line, "vers");
+						if (version != null) {
+							lines.putIfAbsent(stripBuild(version), line);
+						}
+					}
+				}
+				return List.copyOf(lines.values());
+			}
 		}
+		return List.of();
+	}
+	
+	private static void serveIndexFile(@NonNull Context ctx, @NonNull List<ObjectNode> lines) {
 		StringBuilder builder = new StringBuilder();
-		for (PackageVersionEntity version : versions) {
-			ObjectNode line = Json.parseObject(version.metadata());
-			line.put("yanked", version.yanked());
-			line.remove("_publish");
+		for (ObjectNode line : lines) {
 			builder.append(Json.write(line)).append('\n');
 		}
 		// The sparse protocol revalidates index files with conditional requests, a yank changes the content and so the etag
@@ -246,12 +290,41 @@ public class CargoHandler extends FormatHandler {
 	}
 	
 	private void download(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version) throws Exception {
-		this.authorize(ctx, repository, AccessLevel.READ, crate);
-		FileEntity file = this.services.artifacts().get(repository.name(), cratePath(crate, version));
-		if (file == null) {
+		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, crate);
+		if (!CRATE_NAME.matcher(crate).matches() || !CRATE_VERSION.matcher(version).matches() || !this.serveCrate(ctx, repository, this.classOf(repository), principal, crate, version)) {
 			throw cargoError(404, "No such package or version");
 		}
-		this.services.artifacts().serve(ctx, file, "application/octet-stream");
+	}
+	
+	/**
+	 * Serves a crate: the stored file of a local registry, the cached or upstream crate of a remote registry,
+	 * or the crate of the first member of a virtual registry that has the version.<br>
+	 *
+	 * @return true if the request was served
+	 */
+	private boolean serveCrate(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String crate, @NonNull String version) throws Exception {
+		switch (kind) {
+			case LOCAL -> {
+				FileEntity file = this.services.artifacts().get(repository.name(), cratePath(crate, version));
+				if (file == null) {
+					return false;
+				}
+				this.services.artifacts().serve(ctx, file, "application/octet-stream");
+				return true;
+			}
+			case REMOTE -> {
+				return this.serveRemoteCrate(ctx, repository, crate, version);
+			}
+			case VIRTUAL -> {
+				for (RepositoryAccess member : this.members(repository, principal, crate)) {
+					if (this.serveCrate(ctx, member.repository(), this.classOf(member.repository()), principal, crate, version)) {
+						return true;
+					}
+				}
+				return false;
+			}
+		}
+		return false;
 	}
 	
 	/**
@@ -264,7 +337,19 @@ public class CargoHandler extends FormatHandler {
 		try {
 			perPage = Math.clamp(Integer.parseInt(Objects.requireNonNullElse(ctx.queryParam("per_page"), "10")), 1, 100);
 		} catch (NumberFormatException ignored) {}
-		
+		ObjectNode result = switch (this.classOf(repository)) {
+			case LOCAL -> this.localSearch(repository, access, query, perPage);
+			case REMOTE -> this.remoteSearch(repository, access, query, perPage);
+			case VIRTUAL -> this.virtualSearch(repository, access, query, perPage);
+		};
+		if (result == null) {
+			throw cargoError(502, "The upstream of " + repository.name() + " did not answer the search");
+		}
+		json(ctx, 200, result);
+	}
+	
+	@NonNull
+	private ObjectNode localSearch(@NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, @NonNull String query, int perPage) throws Exception {
 		ObjectNode root = Json.object();
 		ArrayNode crates = root.putArray("crates");
 		int total = 0;
@@ -291,8 +376,215 @@ public class CargoHandler extends FormatHandler {
 				.put("description", Json.text(metadata.path("_publish"), "description", ""));
 		}
 		root.putObject("meta").put("total", total);
-		json(ctx, 200, root);
+		return root;
 	}
+	
+	//region Remote and virtual registries
+	
+	/**
+	 * Returns the download url of a crate from the {@code dl} template of a registry configuration.<br>
+	 * A template without markers is followed by {@code /{crate}/{version}/download}, as the registry index format defines it.<br>
+	 */
+	@NonNull
+	static String downloadUrl(@NonNull String template, @NonNull String crate, @NonNull String version, @NonNull String checksum) {
+		List<String> markers = List.of("{crate}", "{version}", "{prefix}", "{lowerprefix}", "{sha256-checksum}");
+		if (markers.stream().noneMatch(template::contains)) {
+			return template.replaceAll("/+$", "") + "/" + ProxyService.encodeSegment(crate) + "/" + ProxyService.encodeSegment(version) + "/download";
+		}
+		String prefix = indexPath(crate).substring(0, indexPath(crate).lastIndexOf('/'));
+		// The prefix keeps the case of the name, indexPath lowers it
+		String casedPrefix = switch (crate.length()) {
+			case 1, 2 -> prefix;
+			case 3 -> "3/" + crate.charAt(0);
+			default -> crate.substring(0, 2) + "/" + crate.substring(2, 4);
+		};
+		return template.replace("{crate}", ProxyService.encodeSegment(crate))
+			.replace("{version}", ProxyService.encodeSegment(version))
+			.replace("{prefix}", casedPrefix)
+			.replace("{lowerprefix}", prefix)
+			.replace("{sha256-checksum}", checksum);
+	}
+	
+	/**
+	 * Parses the lines of an index file, lines that are no json object are skipped.<br>
+	 */
+	@NonNull
+	static List<ObjectNode> parseIndexFile(@NonNull String content) {
+		List<ObjectNode> lines = new ArrayList<>();
+		for (String line : content.split("\n")) {
+			if (line.isBlank()) {
+				continue;
+			}
+			try {
+				if (Json.parse(line) instanceof ObjectNode node && Json.text(node, "vers") != null) {
+					lines.add(node);
+				}
+			} catch (JacksonException ignored) {}
+		}
+		return lines;
+	}
+	
+	/**
+	 * Reads the configuration of the upstream of a remote registry.<br>
+	 *
+	 * @return The configuration, null if the upstream has none
+	 */
+	@Nullable
+	private UpstreamConfig upstreamConfig(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote) throws Exception {
+		URI uri = URI.create(remote.url() + "/config.json");
+		RemoteContent.Document document = this.remoteContent.document(repository, remote, "config.json", uri, Map.of("Accept", "application/json"), MAX_DOCUMENT_SIZE);
+		if (document == null) {
+			return null;
+		}
+		ObjectNode config = Json.parseObject(document.content());
+		String dl = Json.text(config, "dl");
+		if (dl == null) {
+			return null;
+		}
+		String api = Json.text(config, "api");
+		try {
+			// The templates are resolved against the configuration, a relative dl is relative to the index
+			return new UpstreamConfig(dl.contains("{") ? dl : document.uri().resolve(dl).toString(), api == null ? null : document.uri().resolve(api).toString().replaceAll("/+$", ""));
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+	}
+	
+	/**
+	 * Reads the index file of a crate from the upstream of a remote registry.<br>
+	 */
+	@Nullable
+	private RemoteIndex remoteIndex(@NonNull RepositoryEntity repository, @NonNull String crate) throws Exception {
+		RemoteConfigEntity remote = this.remoteConfig(repository);
+		String path = indexPath(crate);
+		URI uri = URI.create(remote.url() + "/" + path);
+		RemoteContent.Document document = this.remoteContent.document(repository, remote, "index/" + path, uri, Map.of(), MAX_DOCUMENT_SIZE);
+		if (document == null) {
+			return null;
+		}
+		List<ObjectNode> lines = parseIndexFile(document.content());
+		return lines.isEmpty() ? null : new RemoteIndex(remote, lines);
+	}
+	
+	/**
+	 * Serves a crate of a remote registry. Only a version the index of the upstream lists is fetched, from the {@code dl} template of the upstream,
+	 * which may be another host ({@code index.crates.io} downloads from {@code static.crates.io}), and it has to match the checksum of the index.<br>
+	 */
+	private boolean serveRemoteCrate(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version) throws Exception {
+		String path = cratePath(crate, version);
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		if (cached != null) {
+			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
+			return true;
+		}
+		RemoteIndex index = this.remoteIndex(repository, crate);
+		if (index == null) {
+			return false;
+		}
+		for (ObjectNode line : index.lines()) {
+			String checksum = Json.text(line, "cksum");
+			if (!version.equals(Json.text(line, "vers")) || checksum == null) {
+				continue;
+			}
+			UpstreamConfig config = this.upstreamConfig(repository, index.remote());
+			if (config == null) {
+				return false;
+			}
+			URI uri;
+			try {
+				uri = URI.create(downloadUrl(config.dl(), Json.text(line, "name", crate), version, checksum));
+			} catch (IllegalArgumentException e) {
+				return false;
+			}
+			ObjectNode metadata = line.deepCopy();
+			metadata.put("yanked", false);
+			RemoteContent.CachedVersion cachedVersion = new RemoteContent.CachedVersion(crate, version, Json.write(metadata), null);
+			return this.remoteContent.serveArtifact(ctx, repository, index.remote(), path, uri, cachedVersion, Map.of("sha256", checksum));
+		}
+		return false;
+	}
+	
+	/**
+	 * Passes a search to the api of the upstream of a remote registry, the crates the caller may not read are removed from the result.<br>
+	 *
+	 * @return The result, null if the upstream has no api or did not answer
+	 */
+	@Nullable
+	private ObjectNode remoteSearch(@NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, @NonNull String query, int perPage) throws Exception {
+		RemoteConfigEntity remote = this.remoteConfig(repository);
+		UpstreamConfig config = this.upstreamConfig(repository, remote);
+		if (config == null || config.api() == null) {
+			return null;
+		}
+		URI uri;
+		try {
+			uri = URI.create(config.api() + "/api/v1/crates?q=" + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8) + "&per_page=" + perPage);
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+		ObjectNode result;
+		try (ProxyService.Response response = this.services.proxy().open(remote, uri, Map.of("Accept", "application/json"))) {
+			if (response == null) {
+				return null;
+			}
+			result = Json.parseObject(new String(response.body().readNBytes(MAX_DOCUMENT_SIZE), java.nio.charset.StandardCharsets.UTF_8));
+		} catch (java.io.IOException e) {
+			return null;
+		}
+		ArrayNode crates = Json.array();
+		int removed = 0;
+		for (JsonNode crate : result.path("crates")) {
+			String name = Json.text(crate, "name");
+			if (name != null && access.allows(AccessLevel.READ, name.toLowerCase(Locale.ROOT))) {
+				crates.addObject().put("name", name).put("max_version", Json.text(crate, "max_version", "")).put("description", Json.text(crate, "description", ""));
+			} else {
+				removed++;
+			}
+		}
+		ObjectNode root = Json.object();
+		root.set("crates", crates);
+		root.putObject("meta").put("total", Math.max(crates.size(), result.path("meta").path("total").asInt(crates.size()) - removed));
+		return root;
+	}
+	
+	/**
+	 * Searches all members of a virtual registry the caller may read and merges the results in the order of the members, a crate found in several members
+	 * is listed once with the result of the first.<br>
+	 */
+	@NonNull
+	private ObjectNode virtualSearch(@NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, @NonNull String query, int perPage) throws Exception {
+		Map<String, JsonNode> crates = new LinkedHashMap<>();
+		int total = 0;
+		for (RepositoryAccess member : this.members(repository, access.principal())) {
+			ObjectNode result = this.classOf(member.repository()) == RepositoryClass.LOCAL ? this.localSearch(member.repository(), member, query, perPage) : this.remoteSearch(member.repository(), member, query, perPage);
+			if (result == null) {
+				continue;
+			}
+			total += result.path("meta").path("total").asInt(0);
+			for (JsonNode crate : result.path("crates")) {
+				String name = canonicalName(Json.text(crate, "name", ""));
+				if (!access.allows(AccessLevel.READ, name) || crates.putIfAbsent(name, crate) != null) {
+					total--;
+				}
+			}
+		}
+		ObjectNode root = Json.object();
+		ArrayNode array = root.putArray("crates");
+		crates.values().stream().limit(perPage).forEach(array::add);
+		root.putObject("meta").put("total", Math.max(total, crates.size()));
+		return root;
+	}
+	
+	/**
+	 * The download template and the api url of the configuration of an upstream.<br>
+	 */
+	private record UpstreamConfig(@NonNull String dl, @Nullable String api) {}
+	
+	/**
+	 * The index file of a crate of an upstream.<br>
+	 */
+	private record RemoteIndex(@NonNull RemoteConfigEntity remote, @NonNull List<ObjectNode> lines) {}
+	//endregion
 	
 	private void publish(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.WRITE);

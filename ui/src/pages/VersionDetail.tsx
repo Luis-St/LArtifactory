@@ -52,7 +52,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 	const oci = repo?.type === 'oci';
 	const entry = pkg?.versions.find(candidate => candidate.version === version);
 	const versionFiles = useMemo(() => (files.data ?? []).filter(file => file.version === version), [files.data, version]);
-	const canDelete = includesLevel(repo?.access, 'DELETE') && repo?.kind === 'LOCAL';
+	const canDelete = includesLevel(repo?.access, 'DELETE') && repo !== undefined && repo.kind !== 'VIRTUAL';
 	const versions = useMemo(() => [...(pkg?.versions ?? [])].sort((a, b) => oci ? b.createdAt.localeCompare(a.createdAt) : compareVersions(b.version, a.version)), [pkg, oci]);
 	
 	if ((repository.loading && !repo) || (packages.loading && packages.data === undefined)) {

@@ -14,11 +14,10 @@ import net.luis.artifactory.storage.StoredBlob;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
@@ -29,7 +28,6 @@ import java.util.*;
  */
 public abstract class PathRepositoryHandler extends FormatHandler {
 	
-	private static final Logger LOGGER = LoggerFactory.getLogger(PathRepositoryHandler.class);
 	private static final DateTimeFormatter LISTING_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC);
 	protected static final List<String> CHECKSUM_EXTENSIONS = List.of("sha1", "md5", "sha256", "sha512");
 	
@@ -198,28 +196,6 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	}
 	
 	/**
-	 * Returns the members of a virtual repository the caller can read at least a part of, in their resolution order. Members of another type and virtual members
-	 * are skipped, virtual repositories are never resolved recursively to avoid cycles.<br>
-	 * Members the caller can not read are skipped as well, so aggregating a private repository in a public virtual repository does not publish it.<br>
-	 */
-	@NonNull
-	protected List<RepositoryAccess> members(@NonNull RepositoryEntity repository, @Nullable Principal principal) throws SqlException {
-		AccessResolver resolver = this.services.auth().resolver(principal);
-		List<RepositoryAccess> members = new ArrayList<>();
-		for (VirtualMemberEntity member : this.services.repositories().virtualMembers(repository.name())) {
-			RepositoryEntity memberRepository = this.services.repositories().get(member.member());
-			if (memberRepository == null || !memberRepository.type().equals(repository.type()) || this.services.repositories().classOf(memberRepository.name()) == RepositoryClass.VIRTUAL) {
-				continue;
-			}
-			RepositoryAccess access = resolver.access(memberRepository);
-			if (access.allowsAny(AccessLevel.READ)) {
-				members.add(access);
-			}
-		}
-		return members;
-	}
-	
-	/**
 	 * Resolves a file of a local or remote repository: a stored file, generated content and checksum sidecars of a local repository,
 	 * or the cached or upstream copy of a remote repository.<br>
 	 *
@@ -261,132 +237,36 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	
 	private boolean serveRemote(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
 		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.name());
+		URI uri = remote == null ? null : ProxyService.resolve(remote, path);
 		if (remote == null || !remote.cacheEnabled()) {
 			// Files cached while caching was enabled are still served
 			if (this.serveLocal(ctx, repository, path)) {
 				return true;
 			}
-			return remote != null && this.streamRemote(ctx, remote, path);
+			return uri != null && this.remoteContent.stream(ctx, remote, path, uri, contentType(path));
 		}
-		RemoteFile file = this.cachedRemote(repository, remote, path);
+		RemoteContent.RemoteFile file = uri == null ? null : this.remoteContent.cached(repository, remote, path, uri, this.isVolatile(path), contentType(path));
 		if (file == null) {
 			return false;
 		}
-		if (file.cached()) {
-			this.services.artifacts().serve(ctx, file.file());
-		} else {
-			this.services.artifacts().serveUncounted(ctx, file.file());
-		}
-		return true;
-	}
-	
-	/**
-	 * Returns the cached copy of a file of a remote repository with caching enabled, fetching it from the upstream if it is not cached yet.<br>
-	 * A {@linkplain #isVolatile volatile} path is fetched again once its copy is older than the configured time to live,
-	 * the stale copy is kept and served if the upstream does not answer.<br>
-	 * A fetched file that would exceed the storage quota of the repository is not cached but still returned,
-	 * because a build should not fail only because the cache is full. Its blob is removed by the maintenance job.<br>
-	 *
-	 * @return The cached or fetched file, null if it is neither cached nor available upstream
-	 */
-	@Nullable
-	private RemoteFile cachedRemote(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path) throws Exception {
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
-		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
-		if (cached != null && (!this.isVolatile(path) || cached.createdAt().plus(ttl).isAfter(Instant.now()))) {
-			return new RemoteFile(cached, true);
-		}
-		ProxyService.Response response = this.services.proxy().open(remote, path);
-		if (response == null) {
-			return cached == null ? null : new RemoteFile(cached, true);
-		}
-		StoredBlob blob;
-		try (response) {
-			blob = this.services.artifacts().upload(response.body());
-		} catch (IOException | HttpError e) {
-			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
-			return cached == null ? null : new RemoteFile(cached, true);
-		}
-		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : contentType(path);
-		try {
-			return new RemoteFile(this.services.artifacts().putCached(repository.name(), path, blob, contentType), true);
-		} catch (HttpError e) {
-			if (e.status() != 507) {
-				throw e;
-			}
-			LOGGER.info("Not caching {} in {}, the storage quota of the repository is exhausted", path, repository.name());
-			FileEntity fetched = fakeFile(repository, blob);
-			return new RemoteFile(new FileEntity(repository.name(), path, null, null, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, fetched.createdAt(), null), false);
-		} catch (SqlException e) {
-			if (!SqlErrors.isUniqueViolation(e)) {
-				throw e;
-			}
-			// A concurrent request for the same path cached it first, its copy is served
-			FileEntity concurrent = this.services.artifacts().get(repository.name(), path);
-			if (concurrent == null) {
-				throw e;
-			}
-			return new RemoteFile(concurrent, true);
-		}
-	}
-	
-	/**
-	 * Streams an upstream file to the client without storing it, the upstream response is closed once the response was written.<br>
-	 */
-	private boolean streamRemote(@NonNull Context ctx, @NonNull RemoteConfigEntity remote, @NonNull String path) {
-		ProxyService.Response response = this.services.proxy().open(remote, path);
-		if (response == null) {
-			return false;
-		}
-		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : contentType(path);
-		ctx.status(200).contentType(contentType);
-		ctx.header("X-Content-Type-Options", "nosniff");
-		ctx.header("Content-Disposition", "attachment; filename=\"" + fileName(path).replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
-		if (response.contentLength() >= 0) {
-			ctx.header("Content-Length", String.valueOf(response.contentLength()));
-		}
-		if (Requests.isHead(ctx)) {
-			try {
-				response.close();
-			} catch (IOException ignored) {}
-			return true;
-		}
-		ctx.result(response.body());
+		this.remoteContent.serve(ctx, file, file.file().contentType());
 		return true;
 	}
 	
 	/**
 	 * Reads a small file of a member of a virtual repository, e.g. metadata that is merged across the members.<br>
 	 * Only remote members are read here, generated content of a local member is produced by the format handler itself.<br>
+	 * A {@linkplain #isVolatile volatile} path is fetched again once its cached copy is older than the configured time to live.<br>
 	 *
 	 * @return The content, null if the file does not exist or is larger than the limit
 	 */
 	protected byte @Nullable [] readRemote(@NonNull RepositoryEntity repository, @NonNull String path, int limit) throws Exception {
 		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.name());
-		if (remote == null) {
+		URI uri = remote == null ? null : ProxyService.resolve(remote, path);
+		if (uri == null) {
 			return null;
 		}
-		InputStream input;
-		if (remote.cacheEnabled()) {
-			RemoteFile file = this.cachedRemote(repository, remote, path);
-			if (file == null || file.file().size() > limit) {
-				return null;
-			}
-			input = this.services.artifacts().blobStore().open(file.file().sha256());
-		} else {
-			ProxyService.Response response = this.services.proxy().open(remote, path);
-			if (response == null) {
-				return null;
-			}
-			input = response.body();
-		}
-		try (input) {
-			byte[] data = input.readNBytes(limit + 1);
-			return data.length > limit ? null : data;
-		} catch (IOException e) {
-			LOGGER.warn("Failed to read {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
-			return null;
-		}
+		return this.remoteContent.read(repository, remote, path, uri, this.isVolatile(path), limit);
 	}
 	
 	/**
@@ -653,11 +533,4 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 * Called inside the transaction of a delete, after the files were deleted.<br>
 	 */
 	protected void afterDelete(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull List<FileEntity> deleted) throws SqlException {}
-	
-	/**
-	 * A file of a remote repository, cached or fetched without caching it.<br>
-	 *
-	 * @param cached Whether the file is stored in the repository, a file that is not stored has no download statistics
-	 */
-	private record RemoteFile(@NonNull FileEntity file, boolean cached) {}
 }

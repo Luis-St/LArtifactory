@@ -203,6 +203,36 @@ public class RepositoryService {
 		return this.database.from(REMOTE_REPOSITORIES).select().where(Sql.equalTo(REMOTE_REPOSITORY, name)).fetchOneOrNull();
 	}
 	
+	/**
+	 * Returns a metadata document a remote repository fetched from its upstream.<br>
+	 */
+	@Nullable
+	public RemoteMetadataEntity remoteMetadata(@NonNull String name, @NonNull String key) throws SqlException {
+		return this.database.from(REMOTE_METADATA).select().where(SqlCondition.allOf(Sql.equalTo(METADATA_REPOSITORY, name), Sql.equalTo(METADATA_KEY, key))).fetchOneOrNull();
+	}
+	
+	/**
+	 * Stores a metadata document of a remote repository, replacing the stored one. A concurrent store of the same document is not an error,
+	 * both fetched the current upstream document.<br>
+	 */
+	public void storeRemoteMetadata(@NonNull RemoteMetadataEntity metadata) throws SqlException {
+		SqlCondition condition = SqlCondition.allOf(Sql.equalTo(METADATA_REPOSITORY, metadata.repository()), Sql.equalTo(METADATA_KEY, metadata.key()));
+		this.database.inTransaction(transaction -> {
+			transaction.from(REMOTE_METADATA).delete().where(condition).execute();
+			transaction.from(REMOTE_METADATA).insert(metadata, METADATA_REPOSITORY, METADATA_KEY).execute();
+			return null;
+		});
+	}
+	
+	/**
+	 * Marks a stored metadata document as fetched now, after the upstream confirmed with {@code 304 Not Modified} that it did not change.<br>
+	 */
+	public void touchRemoteMetadata(@NonNull String name, @NonNull String key) throws SqlException {
+		this.database.from(REMOTE_METADATA).update().set(METADATA_FETCHED_AT, Instant.now())
+			.where(SqlCondition.allOf(Sql.equalTo(METADATA_REPOSITORY, name), Sql.equalTo(METADATA_KEY, key)))
+			.execute();
+	}
+	
 	//endregion
 	
 	//region Virtual (group) repositories

@@ -11,8 +11,9 @@ import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Base64;
+import java.util.*;
 import java.util.concurrent.*;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Fetches artifacts from the upstream of a remote (proxy) repository.<br>
@@ -26,6 +27,8 @@ public class ProxyService {
 	 * blocking the request thread without limit.<br>
 	 */
 	private static final Duration BODY_IDLE_TIMEOUT = Duration.ofSeconds(60);
+	private static final int MAX_REDIRECTS = 5;
+	private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
 	private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("upstream-watchdog").daemon().factory());
 	
 	private final HttpClient httpClient;
@@ -33,10 +36,11 @@ public class ProxyService {
 	
 	public ProxyService(long maxBytes) {
 		this.maxBytes = maxBytes;
+		// Redirects are followed by hand, so every hop is checked against the upstream policy and the credentials stay with the upstream
 		this.httpClient = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(10))
 			.proxy(ProxySelector.getDefault())
-			.followRedirects(HttpClient.Redirect.NORMAL)
+			.followRedirects(HttpClient.Redirect.NEVER)
 			.build();
 	}
 	
@@ -50,9 +54,32 @@ public class ProxyService {
 			if (encoded.length() > 0) {
 				encoded.append('/');
 			}
-			encoded.append(URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20"));
+			encoded.append(encodeSegment(segment));
 		}
 		return encoded.toString();
+	}
+	
+	/**
+	 * Percent-encodes one path segment of an upstream url.<br>
+	 */
+	@NonNull
+	public static String encodeSegment(@NonNull String segment) {
+		return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
+	}
+	
+	/**
+	 * Returns the url of a path below the upstream url of a remote repository.<br>
+	 *
+	 * @return The url, null if the upstream url is invalid
+	 */
+	@Nullable
+	public static URI resolve(@NonNull RemoteConfigEntity remote, @NonNull String path) {
+		try {
+			return URI.create(remote.url() + "/" + encodePath(path));
+		} catch (IllegalArgumentException e) {
+			LOGGER.warn("Invalid upstream url for repository {}: {}", remote.repository(), remote.url(), e);
+			return null;
+		}
 	}
 	
 	/**
@@ -64,51 +91,120 @@ public class ProxyService {
 	 */
 	@Nullable
 	public Response open(@NonNull RemoteConfigEntity remote, @NonNull String path) {
-		URI uri;
+		URI uri = resolve(remote, path);
+		return uri == null ? null : this.open(remote, uri, Map.of());
+	}
+	
+	/**
+	 * Opens an url for a remote repository, its upstream or a url its metadata links, the body is streamed and has to be closed by the caller.<br>
+	 * <p>
+	 *     Only http and https urls that the {@link UpstreamPolicy} allows are requested, and every redirect is checked the same way.
+	 *     The upstream credentials are only sent to the origin of the upstream url, a link or redirect to another host gets no credentials,
+	 *     because the other host must not learn the credentials of the upstream. A redirect from https to http is not followed.
+	 *     A body encoded with gzip, as some NuGet feeds always send it, is decoded and the max size applies to the decoded body.
+	 * </p>
+	 *
+	 * @param headers Additional request headers, e.g. {@code Accept} or the {@code If-None-Match} of a revalidation
+	 * @return The response with the status 200, or 304 for a revalidation, null if the url is not found, not allowed, too large or the request fails
+	 */
+	@Nullable
+	public Response open(@NonNull RemoteConfigEntity remote, @NonNull URI uri, @NonNull Map<String, String> headers) {
+		URI upstream;
 		try {
-			uri = URI.create(remote.url() + "/" + encodePath(path));
+			upstream = URI.create(remote.url());
 		} catch (IllegalArgumentException e) {
 			LOGGER.warn("Invalid upstream url for repository {}: {}", remote.repository(), remote.url(), e);
 			return null;
 		}
+		URI current = uri;
+		try {
+			for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+				if (!UpstreamPolicy.allows(upstream, current)) {
+					LOGGER.warn("Not requesting {} for repository {}, the host is not allowed for the upstream {}", current, remote.repository(), remote.url());
+					return null;
+				}
+				HttpResponse<InputStream> response = this.httpClient.send(this.request(remote, upstream, current, headers), HttpResponse.BodyHandlers.ofInputStream());
+				int status = response.statusCode();
+				if (REDIRECTS.contains(status)) {
+					response.body().close();
+					String location = response.headers().firstValue("Location").orElse(null);
+					if (location == null) {
+						return null;
+					}
+					URI next = current.resolve(location.strip());
+					if ("https".equalsIgnoreCase(current.getScheme()) && !"https".equalsIgnoreCase(next.getScheme())) {
+						LOGGER.warn("Not following the redirect of {} to {}, it leaves https", current, next);
+						return null;
+					}
+					current = next;
+					continue;
+				}
+				if (status != 200 && status != 304) {
+					response.body().close();
+					return null;
+				}
+				return this.response(remote, current, response);
+			}
+			LOGGER.warn("Too many redirects for {} of repository {}", uri, remote.repository());
+			return null;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return null;
+		} catch (Exception e) {
+			LOGGER.warn("Failed to fetch {} from upstream of {} ({})", current, remote.repository(), remote.url(), e);
+			return null;
+		}
+	}
+	
+	@NonNull
+	private HttpRequest request(@NonNull RemoteConfigEntity remote, @NonNull URI upstream, @NonNull URI uri, @NonNull Map<String, String> headers) {
 		HttpRequest.Builder builder = HttpRequest.newBuilder()
 			.uri(uri)
 			.timeout(REQUEST_TIMEOUT)
 			.header("User-Agent", "LArtifactory-Proxy")
 			.GET();
-		if (remote.username() != null && !remote.username().isBlank()) {
+		headers.forEach(builder::header);
+		if (remote.username() != null && !remote.username().isBlank() && UpstreamPolicy.sameOrigin(upstream, uri)) {
 			String credentials = remote.username() + ":" + (remote.password() == null ? "" : remote.password());
 			builder.header("Authorization", "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
 		}
-		try {
-			HttpResponse<InputStream> response = this.httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
-			if (response.statusCode() != 200) {
-				response.body().close();
-				return null;
-			}
-			long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-			if (length > this.maxBytes) {
-				response.body().close();
-				LOGGER.warn("Upstream artifact {} from {} exceeds the max size ({} > {})", path, remote.repository(), length, this.maxBytes);
-				return null;
-			}
-			String contentType = response.headers().firstValue("Content-Type").orElse(null);
-			return new Response(new LimitedInputStream(new IdleTimeoutInputStream(response.body(), BODY_IDLE_TIMEOUT), this.maxBytes, path), contentType, length);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-			return null;
-		} catch (Exception e) {
-			LOGGER.warn("Failed to fetch {} from upstream of {} ({})", path, remote.repository(), remote.url(), e);
+		return builder.build();
+	}
+	
+	@Nullable
+	private Response response(@NonNull RemoteConfigEntity remote, @NonNull URI uri, @NonNull HttpResponse<InputStream> response) throws IOException {
+		long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+		if (length > this.maxBytes) {
+			response.body().close();
+			LOGGER.warn("Upstream artifact {} from {} exceeds the max size ({} > {})", uri, remote.repository(), length, this.maxBytes);
 			return null;
 		}
+		String encoding = response.headers().firstValue("Content-Encoding").orElse("identity").strip().toLowerCase(Locale.ROOT);
+		InputStream body = new IdleTimeoutInputStream(response.body(), BODY_IDLE_TIMEOUT);
+		if ("gzip".equals(encoding) || "x-gzip".equals(encoding)) {
+			body = response.statusCode() == 304 ? body : new GZIPInputStream(body);
+			length = -1;
+		} else if (!"identity".equals(encoding)) {
+			body.close();
+			LOGGER.warn("Upstream {} of {} answered with the unsupported content encoding {}", uri, remote.repository(), encoding);
+			return null;
+		}
+		String contentType = response.headers().firstValue("Content-Type").orElse(null);
+		String etag = response.headers().firstValue("ETag").orElse(null);
+		String lastModified = response.headers().firstValue("Last-Modified").orElse(null);
+		return new Response(response.statusCode(), new LimitedInputStream(body, this.maxBytes, uri.toString()), contentType, length, etag, lastModified, uri);
 	}
 	
 	/**
 	 * A streamed upstream response.<br>
 	 *
+	 * @param status 200, or 304 if a revalidation found the content unchanged (the body is then empty)
 	 * @param contentLength The announced length of the body, -1 if unknown
+	 * @param etag The entity tag of the content, used to revalidate it
+	 * @param lastModified The {@code Last-Modified} header of the content, used to revalidate it
+	 * @param uri The url that answered, after redirects, relative links of the content resolve against it
 	 */
-	public record Response(@NonNull InputStream body, @Nullable String contentType, long contentLength) implements Closeable {
+	public record Response(int status, @NonNull InputStream body, @Nullable String contentType, long contentLength, @Nullable String etag, @Nullable String lastModified, @NonNull URI uri) implements Closeable {
 		
 		@Override
 		public void close() throws IOException {

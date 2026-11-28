@@ -75,6 +75,20 @@ check_equals "dotnet run restores and uses 1.0.0" "hello from TestLib 1.0.0" "$(
 check_equals "dotnet run restores and uses 1.1.0" "hello from TestLib 1.1.0" "$(dotnet run -p:TestLibVersion=1.1.0 2>&1 | tail -n 1)"
 check_contains "dotnet list package shows the resolved version" "1.1.0" "$(dotnet list package -p:TestLibVersion=1.1.0 2>&1)"
 
+# Remote and virtual feeds proxying nuget-local
+create_proxies nuget "$SOURCE"
+VIRTUAL_SOURCE="$ARTIFACTORY_URL/nuget/nuget-virtual/v3/index.json"
+check_contains "virtual service index has no publish resource" "v3-flatcontainer" "$(curl -sS "$VIRTUAL_SOURCE")"
+check_not_contains "virtual service index is read only" "PackagePublish" "$(curl -sS "$VIRTUAL_SOURCE")"
+check_equals "remote flat container lists both versions" '{"versions":["1.0.0","1.1.0"]}' "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/nuget/nuget-remote/v3-flatcontainer/lartifactory.testlib/index.json")"
+mkdir -p "$NUGET_DIR/consumer-virtual"
+cp "$NUGET_DIR/consumer/Consumer.csproj" "$NUGET_DIR/consumer/Program.cs" "$NUGET_DIR/consumer-virtual/"
+sed "s#$SOURCE#$VIRTUAL_SOURCE#" "$NUGET_DIR/consumer/nuget.config" > "$NUGET_DIR/consumer-virtual/nuget.config"
+cd "$NUGET_DIR/consumer-virtual" || return
+check_equals "dotnet run restores 1.1.0 through the virtual feed" "hello from TestLib 1.1.0" "$(NUGET_PACKAGES="$NUGET_DIR/virtual-packages" dotnet run -p:TestLibVersion=1.1.0 2>&1 | tail -n 1)"
+check_contains "cached package is listed in the remote feed" '"name":"lartifactory.testlib"' "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/nuget-remote/packages")"
+check_status "push to the virtual feed is rejected" 405 -X PUT -H "X-NuGet-ApiKey: $CI_TOKEN" --data-binary "@$NUGET_DIR/out/LArtifactory.TestLib.1.0.0.nupkg" "$ARTIFACTORY_URL/nuget/nuget-virtual/v3/package"
+
 # Unlist
 check_fails "reader can not unlist" nuget_delete LArtifactory.TestLib 1.1.0 --api-key "$READER_TOKEN"
 check "dotnet nuget delete unlists 1.1.0" nuget_delete LArtifactory.TestLib 1.1.0 --api-key "$CI_TOKEN"

@@ -57,6 +57,22 @@ check_equals "consumer builds against the registry and runs" "hello from lartifa
 	"$(cargo_as "$READER_TOKEN" run -q 2>&1 | tail -n 1)"
 check_contains "lockfile references the registry" "sparse+$REGISTRY/index/" "$(cat Cargo.lock)"
 
+# Remote and virtual registries proxying cargo-local
+create_proxies cargo "sparse+$REGISTRY/index/"
+VIRTUAL="$ARTIFACTORY_URL/cargo/cargo-virtual"
+check_equals "virtual config.json has the virtual download url" "$VIRTUAL/api/v1/crates" "$(json_get "$(curl -sS "${AUTH[@]}" "$VIRTUAL/index/config.json")" "data['dl']")"
+mkdir -p "$CARGO_DIR/consumer-virtual/.cargo"
+cp -r "$CARGO_DIR/consumer/Cargo.toml" "$CARGO_DIR/consumer/src" "$CARGO_DIR/consumer-virtual/"
+printf '[registries.lartifactory]\nindex = "sparse+%s/index/"\n' "$VIRTUAL" > "$CARGO_DIR/consumer-virtual/.cargo/config.toml"
+cd "$CARGO_DIR/consumer-virtual" || return
+check_equals "consumer builds against the virtual registry" "hello from lartifactory-test-crate (extra) via lartifactory-test-dep" \
+	"$(CARGO_TARGET_DIR="$CARGO_DIR/target-virtual" cargo_as "$READER_TOKEN" run -q 2>&1 | tail -n 1)"
+check_contains "lockfile references the virtual registry" "sparse+$VIRTUAL/index/" "$(cat Cargo.lock)"
+check_contains "cached crates are listed in the remote registry" '"name":"lartifactory-test-dep"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/cargo-remote/packages")"
+check_contains "cargo search through the virtual registry" "lartifactory-test-crate" "$(curl -sS "${AUTH[@]}" "$VIRTUAL/api/v1/crates?q=lartifactory")"
+check_status "publishing to the virtual registry is rejected" 405 -X PUT -H "Authorization: $CI_TOKEN" --data-binary "@$CARGO_DIR/publish.bin" "$VIRTUAL/api/v1/crates/new"
+cd "$CARGO_DIR/consumer" || return
+
 # Search, owners and yank
 check_contains "cargo search lists the crates" "lartifactory-test-dep = \"0.1.0\"" "$(cargo_as "$READER_TOKEN" search --registry lartifactory lartifactory 2>/dev/null)"
 check_contains "cargo owner lists the publisher" "lat-ci" "$(cargo_as "$READER_TOKEN" owner --list --registry lartifactory lartifactory-test-crate 2>/dev/null)"

@@ -39,7 +39,7 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_SMTP_PASSWORD`                |                                                | SMTP password                                                                              |
 | `ARTIFACTORY_SMTP_FROM`                    | required with `ARTIFACTORY_SMTP_HOST`          | Sender, an address or `Name <address>`                                                     |
 | `ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES` | `60`                                           | Default interval of the maintenance job, see [Runtime settings](#runtime-settings)         |
-| `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`  | `30`                                           | Age after which a remote repository fetches Maven metadata and snapshots again, `0` always |
+| `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`  | `30`                                           | Age after which a remote repository fetches metadata and index files again, `0` always     |
 | `ARTIFACTORY_AUDIT_RETENTION_DAYS`         | `365`                                          | Age after which audit log entries are deleted by the maintenance job, `0` keeps them       |
 | `ARTIFACTORY_DB_URL`                       | `jdbc:postgresql://localhost:5432/artifactory` | JDBC url                                                                                   |
 | `ARTIFACTORY_DB_USERNAME`                  | required (`artifactory` in the image)          | Database user                                                                              |
@@ -150,8 +150,12 @@ Checksum sidecars (`file.sha1`) are a Maven feature, a `generic` repository stor
 Besides normal local repositories, which store the artifacts that are published to them, a repository can be remote or virtual.
 A remote repository proxies an upstream and optionally caches what is fetched.
 A virtual repository aggregates several repositories and resolves reads across them in order.
-Remote and virtual repositories are read-only and currently support only the path based `maven` and `generic` types.
+Remote and virtual repositories are read-only and support the types `maven`, `generic`, `npm`, `pypi`, `nuget` and `cargo`.
+`oci` and `debian` can not be remote, because a Docker registry needs the token flow of its upstream and a proxied apt repository would have to be signed again with the key of this server.
 Publishing to them answers `405 Method Not Allowed`, because the request is valid but the repository does not support the method.
+A virtual repository has no deploy target either, because a publish that silently lands in one member is easy to misread as a publish to all of them,
+and every client can publish to the local repository directly.
+Signing in with `npm login` works on remote and virtual npm registries, because it only creates a token.
 The class of a repository is fixed when it is created, a virtual repository stays virtual even when its last member is deleted.
 
 ```bash
@@ -183,6 +187,79 @@ The upstream settings and the members can be changed in the settings tab of the 
 omitted fields of `remote` keep their stored value and an empty `username` removes the upstream credentials.
 An empty `password` removes only the stored password and keeps the user, the web ui sends no password at all to keep it,
 because a password is never returned and the field therefore starts empty.
+
+### Remote and virtual package repositories
+The package formats are proxied with their own protocol, the upstream url is the url a client of the format would use:
+
+| Type    | Upstream url                                                   | Proxied                                                                     |
+|---------|----------------------------------------------------------------|-----------------------------------------------------------------------------|
+| `npm`   | `https://registry.npmjs.org`                                   | packuments (full and abbreviated), versions, dist-tags, tarballs, search    |
+| `pypi`  | `https://pypi.org/simple`, a url without path gets `/simple`   | project pages (PEP 503 html and PEP 691 json), files                        |
+| `nuget` | `https://api.nuget.org/v3/index.json`                          | service index, flat container, nuspecs, registrations, search, autocomplete |
+| `cargo` | `https://index.crates.io` or `sparse+https://index.crates.io/` | `config.json`, sparse index files, crate downloads, search                  |
+
+```bash
+# A virtual npm registry that serves the internal packages first and everything else from the public registry
+curl -u admin:password -X POST https://repo.example.com/api/repositories -H 'Content-Type: application/json' \
+	-d '{"name":"npmjs","type":"npm","remote":{"url":"https://registry.npmjs.org","cacheEnabled":true}}'
+curl -u admin:password -X POST https://repo.example.com/api/repositories -H 'Content-Type: application/json' \
+	-d '{"name":"npm-all","type":"npm","members":["npm-local","npmjs"]}'
+```
+
+Metadata documents, such as packuments, project pages, registrations and index files, are fetched from the upstream and stored in the database.
+A stored document is used until it is older than `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`, then it is revalidated with its `ETag` (or `Last-Modified`),
+and the stale copy is used while the upstream does not answer, for the same reason as for Maven metadata.
+The documents are stored whether the repository caches artifacts or not, because every download of a package format is resolved from them.
+They are kept in a table of their own instead of as files of the repository, because they are rewritten for every request,
+would show up in the file lists and would count towards the storage quota, which limits the cached artifacts.
+Changing the upstream url drops the stored documents, because the documents of another upstream link other artifacts.
+Artifacts (tarballs, wheels and source distributions, `.nupkg` files and crates) never change once published,
+so with `cacheEnabled` an artifact is stored on its first download and served without asking the upstream again, otherwise it is streamed on every request.
+A cached artifact is recorded as a version of its package, so cached packages show up in the package lists, the search and the statistics like published ones.
+It can be deleted with `DELETE /api/repositories/{name}/packages` or in the web ui with the `DELETE` level, and it is fetched again on the next request.
+The protocol commands that change a package, such as `npm unpublish`, NuGet unlisting or `cargo yank`, answer `405`,
+because they would change the package for every consumer of the upstream while only a cached copy can be dropped here.
+
+The links of the documents are rewritten to the repository the client asked, so a client never talks to the upstream itself and needs no access to it.
+A download is only fetched from a url the metadata links for that package and version: the tarball url of an npm packument, the link of a PyPI file,
+the flat container of a NuGet feed for a version it lists, and the `dl` template of a Cargo registry for a version of the index.
+A client can therefore not make the server fetch an arbitrary url.
+The links may point to another host, pypi.org links files on `files.pythonhosted.org` and crates.io downloads from `static.crates.io`,
+so links and redirects to other hosts are followed,
+but a host other than the upstream host may only resolve to an internal address (loopback, private, link local such as a cloud metadata service, unique local or carrier grade NAT) if the upstream host does as well.
+An upstream inside the network is trusted to link other internal hosts, a public upstream is not, which prevents server side request forgery through a public index.
+Redirects from https to http are not followed.
+The upstream credentials are only sent to the scheme, host and port of the upstream url, because a file host or a redirect target must not learn them.
+An artifact has to match the checksum its metadata declares (the `integrity` or `shasum` of npm, the hash of a PyPI link, the `cksum` of a Cargo index line),
+otherwise it is rejected with `502 Bad Gateway` and not cached, because a changed artifact behind an unchanged checksum is either corrupt or tampered with.
+NuGet feeds declare no checksum in the flat container, their packages are taken as they are.
+Registrations that a NuGet upstream sends gzip encoded, as nuget.org always does, are decoded.
+
+A remote PyPI repository lists only the projects it cached in its project list, because the project list of pypi.org has hundreds of thousands of entries and pip never reads it.
+The links of remote and virtual PyPI repositories name the project (`packages/{project}/{file}`), which selects the project page a file is resolved from.
+The core metadata files of PEP 658 are not proxied, pip then downloads the distribution to read its metadata.
+The JSON api (`/pypi/{project}/json`) is only served by local repositories.
+Searches of remote repositories are passed to the upstream (the npm search, the NuGet search and autocomplete, the Cargo api of `config.json`) and are not cached,
+because each query is different.
+A search answers `502` if the upstream does not answer it.
+
+A virtual repository merges the metadata of the members that allow the caller to read the package, in their order:
+
+- npm: the versions are the union of all members and the first member that has a version wins, so the manifest, the tarball and the checksums of a version come from one member.
+  A dist tag is taken from the first member that has it, so a local registry listed first decides what `latest` means,
+  instead of a newer version of the same name in a later member, which may be an unrelated public package.
+  The description and the readme are taken from the first member.
+  An install with the abbreviated packument gets the abbreviated form of the merged packument.
+- PyPI: the files of all members per project, a file name found in several members is taken from the first.
+- NuGet: the versions of the flat container are the union of all members, and the registration items of all members,
+  including pages an upstream only references, are merged into one inlined page where the first member wins per version.
+- Cargo: the index lines of all members, the first member wins per version, versions that only differ in their build metadata are one version as for Cargo.
+- Searches query every member and list a package found in several members once with the result of the first.
+
+A download from a virtual repository is served by the first member that has the file, all download urls point to the virtual repository.
+Listing an internal repository before a remote one does not prevent dependency confusion on its own:
+a public package with the name of an internal one adds its versions to the merged list, and a range like `*` may pick them.
+Internal packages therefore belong into a scope or a prefix that the public registry does not serve, or into a separate virtual repository.
 
 ### Storage quotas
 A repository can have a storage quota, the setting `storage.max-size` in bytes, which limits the total size of its files.

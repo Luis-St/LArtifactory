@@ -1243,7 +1243,7 @@
       "post" : {
         "tags" : [ "Repositories" ],
         "summary" : "Create a repository",
-        "description" : "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian",
+        "description" : "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Remote (remote) and virtual (members) repositories: maven, generic, pypi, npm, nuget, cargo",
         "operationId" : "createRepository",
         "requestBody" : {
           "content" : {

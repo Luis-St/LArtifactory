@@ -25,6 +25,11 @@ public class RepositoryAdminHandler {
 	private static final int DEFAULT_FILE_LIMIT = 1000;
 	private static final int MAX_FILE_LIMIT = 5000;
 	public static final String TOTAL_COUNT_HEADER = "X-Total-Count";
+	/**
+	 * The types that can be remote and virtual repositories: OCI and Debian are missing, a Docker registry needs the token flow of its upstream
+	 * and a proxied apt repository would have to be signed again with the key of this server.<br>
+	 */
+	private static final Set<RepositoryType> PROXYABLE_TYPES = EnumSet.of(RepositoryType.MAVEN, RepositoryType.GENERIC, RepositoryType.NPM, RepositoryType.PYPI, RepositoryType.NUGET, RepositoryType.CARGO);
 	private final Services services;
 	
 	public RepositoryAdminHandler(@NonNull Services services) {
@@ -43,13 +48,19 @@ public class RepositoryAdminHandler {
 		}
 	}
 	
+	/**
+	 * Validates the upstream url of a remote repository, the {@code sparse+} prefix of a Cargo index url is dropped, it only tells Cargo the protocol.<br>
+	 */
 	@NonNull
-	private static String validateRemoteUrl(CreateRepositoryRequest.@NonNull Remote remote) {
+	private static String validateRemoteUrl(CreateRepositoryRequest.@NonNull Remote remote, @NonNull RepositoryType type) {
 		String url = remote.url();
 		if (url == null || url.isBlank()) {
 			throw HttpError.badRequest("remote.url is required for a remote repository");
 		}
 		String trimmed = url.strip();
+		if (type == RepositoryType.CARGO && trimmed.regionMatches(true, 0, "sparse+", 0, "sparse+".length())) {
+			trimmed = trimmed.substring("sparse+".length());
+		}
 		String lower = trimmed.toLowerCase(Locale.ROOT);
 		if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
 			throw HttpError.badRequest("remote.url must be an http or https url");
@@ -168,7 +179,7 @@ public class RepositoryAdminHandler {
 	
 	@OpenApi(
 		summary = "Create a repository",
-		description = "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian",
+		description = "Types: maven, generic, pypi, npm, nuget, cargo, oci, debian. Remote (remote) and virtual (members) repositories: maven, generic, pypi, npm, nuget, cargo",
 		operationId = "createRepository",
 		path = "/api/repositories",
 		methods = HttpMethod.POST,
@@ -200,12 +211,12 @@ public class RepositoryAdminHandler {
 		if (remote && virtual) {
 			throw HttpError.badRequest("A repository can not be both remote and virtual");
 		}
-		if ((remote || virtual) && type != RepositoryType.MAVEN && type != RepositoryType.GENERIC) {
-			throw HttpError.badRequest("Remote and virtual repositories currently support only the maven and generic types");
+		if ((remote || virtual) && !PROXYABLE_TYPES.contains(type)) {
+			throw HttpError.badRequest("Remote and virtual repositories support the types " + PROXYABLE_TYPES.stream().map(RepositoryType::id).toList());
 		}
 		String remoteUrl = null;
 		if (remote) {
-			remoteUrl = validateRemoteUrl(request.remote());
+			remoteUrl = validateRemoteUrl(request.remote(), type);
 		}
 		if (virtual) {
 			this.validateMembers(request.members(), type);
@@ -249,7 +260,7 @@ public class RepositoryAdminHandler {
 			if (kind != RepositoryClass.REMOTE) {
 				throw HttpError.badRequest("Repository " + repository.name() + " is not a remote repository");
 			}
-			String url = validateRemoteUrl(request.remote());
+			String url = validateRemoteUrl(request.remote(), type);
 			// Omitted fields keep their stored value, an empty username removes the upstream credentials
 			RemoteConfigEntity stored = this.services.repositories().remoteConfig(repository.name());
 			CreateRepositoryRequest.Remote changes = request.remote();

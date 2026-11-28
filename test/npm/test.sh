@@ -61,6 +61,23 @@ check_contains "lockfile references the registry tarball" "$REGISTRY@lartifactor
 rm -rf -- "${NPM_DIR:?}/consumer/node_modules"
 check_fails "npm install without credentials fails" npm_as anonymous install --prefer-online --cache "$NPM_DIR/empty-cache"
 
+# Remote and virtual registries proxying npm-local
+create_proxies npm "$REGISTRY"
+VIRTUAL="$ARTIFACTORY_URL/npm/npm-virtual/"
+printf 'registry=%s\n//%s/npm/npm-virtual/:_authToken=%s\n' "$VIRTUAL" "$HOST_PORT" "$READER_TOKEN" > "$NPM_DIR/virtual.npmrc"
+printf 'registry=%s\n//%s/npm/npm-virtual/:_authToken=%s\n' "$VIRTUAL" "$HOST_PORT" "$CI_TOKEN" > "$NPM_DIR/virtual-ci.npmrc"
+check_equals "remote registry lists the versions of the upstream" "['1.0.0', '1.1.0-beta.1']" "$(json_get "$(curl -sS -H "Authorization: Bearer $READER_TOKEN" "$ARTIFACTORY_URL/npm/npm-remote/@lartifactory%2ftest-lib")" "sorted(data['versions'])")"
+check_equals "virtual registry rewrites the tarball url" "${VIRTUAL}@lartifactory/test-lib/-/test-lib-1.0.0.tgz" "$(npm --userconfig "$NPM_DIR/virtual.npmrc" view "$PACKAGE@1.0.0" dist.tarball 2>/dev/null)"
+mkdir -p "$NPM_DIR/consumer-virtual"
+cp "$NPM_DIR/consumer/package.json" "$NPM_DIR/consumer/index.js" "$NPM_DIR/consumer-virtual/"
+cd "$NPM_DIR/consumer-virtual" || return
+check "npm install resolves $PACKAGE through the virtual registry" npm --userconfig "$NPM_DIR/virtual.npmrc" --cache "$NPM_DIR/virtual-cache" --no-audit --no-fund --loglevel error install
+check_equals "package installed through the virtual registry works" "hello from test-lib 1.0.0" "$(node index.js 2>&1)"
+check_contains "lockfile references the virtual tarball" "${VIRTUAL}@lartifactory/test-lib/-/test-lib-1.0.0.tgz" "$(cat package-lock.json)"
+check_contains "cached tarball is listed in the remote registry" '"name":"@lartifactory/test-lib"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/npm-remote/packages")"
+cd "$NPM_DIR/package" || return
+check_fails "npm publish to the virtual registry is rejected" npm --userconfig "$NPM_DIR/virtual-ci.npmrc" --cache "$NPM_DIR/virtual-cache" --loglevel error publish --tag other
+
 # Deprecate and unpublish
 cd "$NPM_DIR/package" || return
 check "npm deprecate 1.0.0" npm_as ci deprecate "$PACKAGE@1.0.0" "use 1.1.0"

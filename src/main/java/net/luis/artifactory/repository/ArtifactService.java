@@ -389,7 +389,16 @@ public class ArtifactService {
 	 */
 	@NonNull
 	public FileEntity putCached(@NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType) throws SqlException {
-		return this.transaction(work -> this.put(work, repository, path, blob, contentType, null, null, null, "remote-cache", false, true));
+		return this.transaction(work -> this.putCached(work, repository, path, blob, contentType, null, null, null));
+	}
+
+	/**
+	 * Records a cached copy of an artifact fetched from a remote repository inside a transaction, without firing a publish webhook.<br>
+	 * The package and version make the cached artifact a file of the version, like a published one.<br>
+	 */
+	@NonNull
+	public FileEntity putCached(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata) throws SqlException {
+		return this.put(work, repository, path, blob, contentType, packageName, version, metadata, "remote-cache", false, true);
 	}
 	
 	@NonNull

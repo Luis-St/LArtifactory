@@ -35,7 +35,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 	const pkg = packages.data ?? undefined;
 	const oci = repo?.type === 'oci';
 	const packageFiles = useMemo(() => files.data ?? [], [files.data]);
-	const canDelete = includesLevel(repo?.access, 'DELETE') && repo?.kind === 'LOCAL';
+	const canDelete = includesLevel(repo?.access, 'DELETE') && repo !== undefined && repo.kind !== 'VIRTUAL';
 	const filesByVersion = useMemo(() => packageFiles.reduce<Record<string, FileEntry[]>>((result, file) => {
 		(result[file.version ?? ''] ??= []).push(file);
 		return result;

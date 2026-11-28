@@ -114,3 +114,16 @@ fresh_work_dir() {
 	cp -r "$TEST_DIR/$name/." "$target/"
 	rm -f -- "$target/test.sh"
 }
+
+# create_proxies <type> <upstream url>: recreates the remote repository <type>-remote proxying the url with the admin credentials
+# and the virtual repository <type>-virtual with it as the only member, the url is usually the local test repository of the same server
+create_proxies() {
+	local type="$1"
+	local url="$2"
+	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type-virtual"
+	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type-remote"
+	check_status "create remote $type repository $type-remote" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories" \
+		-d "{\"name\":\"$type-remote\",\"type\":\"$type\",\"remote\":{\"url\":\"$url\",\"cacheEnabled\":true,\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}}"
+	check_status "create virtual $type repository $type-virtual" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories" \
+		-d "{\"name\":\"$type-virtual\",\"type\":\"$type\",\"members\":[\"$type-remote\"]}"
+}

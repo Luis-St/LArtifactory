@@ -7,12 +7,10 @@ import {loadSummary} from '../inventory';
 import {useAsync} from '../hooks';
 import {href, navigate} from '../router';
 import {useSession} from '../session';
-import {canAdminister, IMMUTABLE_TYPES, type Repository, REPOSITORY_TYPES, type RepositoryClass, type RepositorySummary, type RepositoryType, visibleTypes} from '../types';
+import {canAdminister, IMMUTABLE_TYPES, PROXYABLE_TYPES, type Repository, REPOSITORY_TYPES, type RepositoryClass, type RepositorySummary, type RepositoryType, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, visibleTypes} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging} from '../components/paging';
-
-const PROXYABLE_TYPES: RepositoryType[] = ['maven', 'generic'];
 
 export function Repositories() {
 	const {principal, guest} = useSession();
@@ -242,7 +240,7 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 						))}
 					</div>
 				</div>
-				<Field label="Kind" hint={proxyable ? 'Local stores artifacts, remote proxies an upstream, virtual groups repositories' : 'Remote and virtual repositories currently support only maven and generic'}>
+				<Field label="Kind" hint={proxyable ? 'Local stores artifacts, remote proxies an upstream, virtual groups repositories' : 'Remote and virtual repositories are not available for this type'}>
 					<Select<RepositoryClass> label="Kind" value={kind} onChange={setKind} options={[
 						{value: 'LOCAL', label: 'Local'},
 						{value: 'REMOTE', label: 'Remote (proxy)', disabled: !proxyable},
@@ -258,8 +256,8 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 				
 				{kind === 'REMOTE' && (
 					<>
-						<Field label="Upstream URL" hint="Base url of the remote repository to proxy, e.g. https://repo1.maven.org/maven2">
-							<input value={remoteUrl} onChange={event => setRemoteUrl(event.target.value)} required placeholder="https://repo1.maven.org/maven2" maxLength={1024}/>
+						<Field label="Upstream URL" hint={`${UPSTREAM_HINTS[type]}, e.g. ${UPSTREAM_EXAMPLES[type]}`}>
+							<input value={remoteUrl} onChange={event => setRemoteUrl(event.target.value)} required placeholder={UPSTREAM_EXAMPLES[type]} maxLength={1024}/>
 						</Field>
 						<Field label="Upstream username" hint="Optional, for authenticated upstreams">
 							<input value={remoteUser} onChange={event => setRemoteUser(event.target.value)} autoComplete="off"/>

@@ -112,6 +112,17 @@ public final class Tables {
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_USERNAME = REMOTE_REPOSITORIES.column("username", SqlTypes.STRING.configure(SqlParameter.length(256)), RemoteConfigEntity::username);
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_PASSWORD = REMOTE_REPOSITORIES.column("password", SqlTypes.STRING.configure(SqlParameter.length(512)), RemoteConfigEntity::password);
 	
+	public static final SqlTable<RemoteMetadataEntity> REMOTE_METADATA = SqlTable.create(RemoteMetadataEntity.class, "remote_metadata");
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_REPOSITORY = REMOTE_METADATA.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), RemoteMetadataEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_KEY = REMOTE_METADATA.column("metadata_key", SqlTypes.STRING.configure(SqlParameter.length(1024)), RemoteMetadataEntity::key, col -> col.primaryKey().notNull());
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_CONTENT = REMOTE_METADATA.column("content", SqlTypes.TEXT, RemoteMetadataEntity::content, SqlColumnBuilder::notNull);
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_CONTENT_TYPE = REMOTE_METADATA.column("content_type", SqlTypes.STRING.configure(SqlParameter.length(256)), RemoteMetadataEntity::contentType);
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_URL = REMOTE_METADATA.column("url", SqlTypes.STRING.configure(SqlParameter.length(2048)), RemoteMetadataEntity::url, SqlColumnBuilder::notNull);
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_ETAG = REMOTE_METADATA.column("etag", SqlTypes.STRING.configure(SqlParameter.length(512)), RemoteMetadataEntity::etag);
+	public static final SqlColumn<RemoteMetadataEntity, String> METADATA_LAST_MODIFIED = REMOTE_METADATA.column("last_modified", SqlTypes.STRING.configure(SqlParameter.length(128)), RemoteMetadataEntity::lastModified);
+	public static final SqlColumn<RemoteMetadataEntity, Instant> METADATA_FETCHED_AT = REMOTE_METADATA.column("fetched_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), RemoteMetadataEntity::fetchedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<RemoteMetadataEntity> METADATA_PK = REMOTE_METADATA.compositePrimaryKey(METADATA_REPOSITORY, METADATA_KEY);
+	
 	public static final SqlTable<VirtualMemberEntity> VIRTUAL_MEMBERS = SqlTable.create(VirtualMemberEntity.class, "virtual_members");
 	public static final SqlColumn<VirtualMemberEntity, String> VIRTUAL_REPOSITORY = VIRTUAL_MEMBERS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), VirtualMemberEntity::repository, col -> col.primaryKey().notNull());
 	public static final SqlColumn<VirtualMemberEntity, String> VIRTUAL_MEMBER = VIRTUAL_MEMBERS.column("member", SqlTypes.STRING.configure(SqlParameter.length(64)), VirtualMemberEntity::member, col -> col.primaryKey().notNull());

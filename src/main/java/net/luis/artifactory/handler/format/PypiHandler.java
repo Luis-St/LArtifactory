@@ -10,18 +10,25 @@ import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.repository.ProxyService;
+import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
+import net.luis.artifactory.repository.UpstreamPolicy;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
 import net.luis.artifactory.util.Versions;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
+import java.net.URI;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static net.luis.artifactory.http.Requests.*;
@@ -47,6 +54,15 @@ public class PypiHandler extends FormatHandler {
 	private static final Pattern FILE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+!-]*");
 	private static final List<String> SDIST_EXTENSIONS = List.of(".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".zip");
 	private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}");
+	private static final Pattern ANCHOR = Pattern.compile("<a\\s([^>]*)>(.*?)</a\\s*>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+	private static final Pattern ATTRIBUTE = Pattern.compile("([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))");
+	private static final Pattern ENTITY = Pattern.compile("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]+);");
+	private static final Pattern HASH = Pattern.compile("[0-9a-fA-F]{32,128}");
+	/**
+	 * The formats of the simple api requested from an upstream, json is preferred because it carries sizes and is parsed without guessing.<br>
+	 */
+	private static final String UPSTREAM_ACCEPT = JSON_TYPE + ", " + HTML_TYPE + ";q=0.2, text/html;q=0.1";
+	private static final int MAX_PROJECT_PAGE_SIZE = 32 * 1024 * 1024;
 	
 	public PypiHandler(@NonNull Services services) {
 		super(services);
@@ -173,8 +189,13 @@ public class PypiHandler extends FormatHandler {
 		List<String> segments = Requests.decodedSegments(rawPath);
 		boolean trailingSlash = rawPath.endsWith("/");
 		String method = Requests.method(ctx);
+		RepositoryClass kind = this.classOf(repository);
 		
 		if ("POST".equals(method) && (segments.isEmpty() || segments.equals(List.of("legacy")))) {
+			if (kind != RepositoryClass.LOCAL) {
+				this.authorizeAny(ctx, repository, AccessLevel.READ);
+				throw readOnly();
+			}
 			this.upload(ctx, repository);
 			return;
 		}
@@ -190,7 +211,7 @@ public class PypiHandler extends FormatHandler {
 				ctx.redirect(this.repositoryUrl(ctx, repository) + "/simple/");
 				return;
 			}
-			this.projectList(ctx, repository, access);
+			this.projectList(ctx, repository, kind, access);
 		} else if ("simple".equals(segments.getFirst()) && segments.size() == 2) {
 			String name = segments.get(1);
 			String normalized = normalize(name);
@@ -198,8 +219,12 @@ public class PypiHandler extends FormatHandler {
 				ctx.redirect(this.repositoryUrl(ctx, repository) + "/simple/" + normalized + "/", io.javalin.http.HttpStatus.MOVED_PERMANENTLY);
 				return;
 			}
-			this.authorize(ctx, repository, AccessLevel.READ, normalized);
-			this.projectPage(ctx, repository, normalized);
+			Principal principal = this.authorize(ctx, repository, AccessLevel.READ, normalized);
+			if (kind == RepositoryClass.LOCAL) {
+				this.projectPage(ctx, repository, normalized);
+			} else {
+				this.proxyProjectPage(ctx, repository, kind, principal, normalized);
+			}
 		} else if ("packages".equals(segments.getFirst()) && segments.size() == 2) {
 			FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + segments.get(1));
 			if (file == null) {
@@ -208,7 +233,14 @@ public class PypiHandler extends FormatHandler {
 			// Files of all projects share one directory, the project of the file decides
 			access.requireFound(AccessLevel.READ, file.packageName(), HttpError::notFound);
 			this.services.artifacts().serve(ctx, file, "application/octet-stream");
-		} else if ("pypi".equals(segments.getFirst()) && segments.size() == 3 && "json".equals(segments.get(2))) {
+		} else if ("packages".equals(segments.getFirst()) && segments.size() == 3) {
+			// The links of remote and virtual repositories name the project, it selects the project page the file is resolved from
+			String normalized = normalize(segments.get(1));
+			Principal principal = this.authorize(ctx, repository, AccessLevel.READ, normalized);
+			if (!this.serveFile(ctx, repository, kind, principal, normalized, segments.get(2))) {
+				throw HttpError.notFound();
+			}
+		} else if ("pypi".equals(segments.getFirst()) && segments.size() == 3 && "json".equals(segments.get(2)) && kind == RepositoryClass.LOCAL) {
 			this.authorize(ctx, repository, AccessLevel.READ, normalize(segments.get(1)));
 			this.projectJson(ctx, repository, normalize(segments.get(1)));
 		} else {
@@ -218,9 +250,19 @@ public class PypiHandler extends FormatHandler {
 	
 	/**
 	 * Lists the projects of the simple api, a caller restricted to some projects only finds those.<br>
+	 * A remote repository lists the projects it cached, a virtual repository those of its members, the project list of an upstream such as pypi.org
+	 * has hundreds of thousands of entries and pip never reads it.<br>
 	 */
-	private void projectList(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryAccess access) throws Exception {
-		List<String> projects = this.services.packages().packageNames(repository.name()).stream().filter(project -> access.allows(AccessLevel.READ, project)).toList();
+	private void projectList(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull RepositoryAccess access) throws Exception {
+		SortedSet<String> names = new TreeSet<>();
+		if (kind == RepositoryClass.VIRTUAL) {
+			for (RepositoryAccess member : this.members(repository, access.principal())) {
+				this.services.packages().packageNames(member.repository().name()).stream().filter(project -> member.allows(AccessLevel.READ, project)).forEach(names::add);
+			}
+		} else {
+			names.addAll(this.services.packages().packageNames(repository.name()));
+		}
+		List<String> projects = names.stream().filter(project -> access.allows(AccessLevel.READ, project)).toList();
 		String type = responseType(ctx);
 		if (JSON_TYPE.equals(type)) {
 			ObjectNode root = Json.object();
@@ -242,62 +284,371 @@ public class PypiHandler extends FormatHandler {
 	}
 	
 	private void projectPage(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String normalized) throws Exception {
-		List<FileEntity> files = this.services.artifacts().listByPackage(repository.name(), normalized);
+		List<DistributionFile> files = this.localFiles(repository, normalized, false);
 		if (files.isEmpty()) {
 			throw HttpError.notFound();
 		}
+		renderProjectPage(ctx, normalized, files);
+	}
+	
+	/**
+	 * Returns the distribution files of a project of a local repository.<br>
+	 *
+	 * @param projectLinks Whether the links name the project ({@code packages/{project}/{file}}), as the links of a virtual repository do
+	 */
+	@NonNull
+	private List<DistributionFile> localFiles(@NonNull RepositoryEntity repository, @NonNull String normalized, boolean projectLinks) throws Exception {
 		Map<String, PackageVersionEntity> versions = new HashMap<>();
 		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), normalized)) {
 			versions.put(version.version(), version);
 		}
-		
+		List<DistributionFile> files = new ArrayList<>();
+		for (FileEntity file : this.services.artifacts().listByPackage(repository.name(), normalized)) {
+			String fileName = fileName(file);
+			String requiresPython = Json.text(Json.parseObject(file.metadata()), "requires_python");
+			PackageVersionEntity version = file.version() == null ? null : versions.get(file.version());
+			String url = "../../packages/" + (projectLinks ? normalized + "/" : "") + fileName;
+			files.add(new DistributionFile(fileName, url, Map.of("sha256", file.sha256()), requiresPython == null || requiresPython.isBlank() ? null : requiresPython,
+				version != null && version.yanked() ? "" : null, file.version(), file.size(), DateTimeFormatter.ISO_INSTANT.format(file.createdAt())));
+		}
+		return files;
+	}
+	
+	/**
+	 * Writes a project page of the simple api in the format the client asked for, html (PEP 503) or json (PEP 691).<br>
+	 * The page declares the api version 1.1 if the size of every file is known, a page of an html upstream without sizes declares 1.0.<br>
+	 */
+	private static void renderProjectPage(@NonNull Context ctx, @NonNull String normalized, @NonNull List<DistributionFile> files) {
+		boolean sized = files.stream().allMatch(file -> file.size() != null);
+		String apiVersion = sized ? "1.1" : "1.0";
 		String type = responseType(ctx);
 		if (JSON_TYPE.equals(type)) {
 			ObjectNode root = Json.object();
-			root.putObject("meta").put("api-version", "1.1");
+			root.putObject("meta").put("api-version", apiVersion);
 			root.put("name", normalized);
 			ArrayNode versionArray = root.putArray("versions");
-			new TreeSet<>(versions.keySet()).forEach(versionArray::add);
+			files.stream().map(DistributionFile::version).filter(Objects::nonNull).collect(java.util.stream.Collectors.toCollection(TreeSet::new)).forEach(versionArray::add);
 			ArrayNode array = root.putArray("files");
-			for (FileEntity file : files) {
-				ObjectNode metadata = Json.parseObject(file.metadata());
+			for (DistributionFile file : files) {
 				ObjectNode entry = array.addObject();
-				String fileName = fileName(file);
-				entry.put("filename", fileName);
-				entry.put("url", "../../packages/" + fileName);
-				entry.putObject("hashes").put("sha256", file.sha256());
-				String requiresPython = Json.text(metadata, "requires_python");
-				if (requiresPython != null && !requiresPython.isBlank()) {
-					entry.put("requires-python", requiresPython);
+				entry.put("filename", file.filename());
+				entry.put("url", file.url());
+				ObjectNode hashes = entry.putObject("hashes");
+				file.hashes().forEach(hashes::put);
+				if (file.requiresPython() != null) {
+					entry.put("requires-python", file.requiresPython());
 				}
-				entry.put("size", file.size());
-				entry.put("upload-time", DateTimeFormatter.ISO_INSTANT.format(file.createdAt()));
-				PackageVersionEntity version = file.version() == null ? null : versions.get(file.version());
-				entry.put("yanked", version != null && version.yanked());
+				if (file.size() != null) {
+					entry.put("size", file.size());
+				}
+				if (file.uploadTime() != null) {
+					entry.put("upload-time", file.uploadTime());
+				}
+				if (file.yanked() == null) {
+					entry.put("yanked", false);
+				} else if (file.yanked().isEmpty()) {
+					entry.put("yanked", true);
+				} else {
+					entry.put("yanked", file.yanked());
+				}
 			}
 			ctx.status(200).contentType(JSON_TYPE).result(Json.write(root));
 			return;
 		}
 		
-		StringBuilder html = new StringBuilder("<!DOCTYPE html>\n<html>\n  <head>\n    <meta name=\"pypi:repository-version\" content=\"1.1\">\n    <title>Links for ")
+		StringBuilder html = new StringBuilder("<!DOCTYPE html>\n<html>\n  <head>\n    <meta name=\"pypi:repository-version\" content=\"").append(apiVersion).append("\">\n    <title>Links for ")
 			.append(escapeHtml(normalized)).append("</title>\n  </head>\n  <body>\n    <h1>Links for ").append(escapeHtml(normalized)).append("</h1>\n");
-		for (FileEntity file : files) {
-			ObjectNode metadata = Json.parseObject(file.metadata());
-			String fileName = fileName(file);
-			html.append("    <a href=\"../../packages/").append(escapeHtml(fileName)).append("#sha256=").append(file.sha256()).append("\"");
-			String requiresPython = Json.text(metadata, "requires_python");
-			if (requiresPython != null && !requiresPython.isBlank()) {
-				html.append(" data-requires-python=\"").append(escapeHtml(requiresPython)).append("\"");
+		for (DistributionFile file : files) {
+			html.append("    <a href=\"").append(escapeHtml(file.url()));
+			// pip verifies the download against the hash of the link, sha256 is preferred as the simple api recommends it
+			String algorithm = file.hashes().containsKey("sha256") ? "sha256" : file.hashes().keySet().stream().sorted().findFirst().orElse(null);
+			if (algorithm != null) {
+				html.append("#").append(escapeHtml(algorithm)).append("=").append(escapeHtml(file.hashes().get(algorithm)));
 			}
-			PackageVersionEntity version = file.version() == null ? null : versions.get(file.version());
-			if (version != null && version.yanked()) {
-				html.append(" data-yanked=\"\"");
+			html.append("\"");
+			if (file.requiresPython() != null) {
+				html.append(" data-requires-python=\"").append(escapeHtml(file.requiresPython())).append("\"");
 			}
-			html.append(">").append(escapeHtml(fileName)).append("</a><br/>\n");
+			if (file.yanked() != null) {
+				html.append(" data-yanked=\"").append(escapeHtml(file.yanked())).append("\"");
+			}
+			html.append(">").append(escapeHtml(file.filename())).append("</a><br/>\n");
 		}
 		html.append("  </body>\n</html>\n");
 		html(ctx, type, html.toString());
 	}
+	
+	//region Remote and virtual repositories
+	
+	/**
+	 * Returns the url of the simple index of an upstream: the upstream url itself, or {@code /simple} below it if the url has no path,
+	 * because an index such as pypi.org serves its simple api there and users tend to enter the host only.<br>
+	 */
+	@NonNull
+	static String indexUrl(@NonNull String url) {
+		String path;
+		try {
+			path = URI.create(url).getPath();
+		} catch (IllegalArgumentException e) {
+			return url;
+		}
+		return path == null || path.isEmpty() || "/".equals(path) ? url.replaceAll("/+$", "") + "/simple" : url;
+	}
+	
+	/**
+	 * Returns the version of a distribution file from its name, in its PEP 440 normal form if it has one.<br>
+	 *
+	 * @return The version, null if the file name is no wheel, egg or source distribution name
+	 */
+	@Nullable
+	static String fileVersion(@NonNull String fileName) {
+		String lower = fileName.toLowerCase(Locale.ROOT);
+		String version;
+		if (lower.endsWith(".whl") || lower.endsWith(".egg")) {
+			String[] parts = fileName.substring(0, fileName.length() - 4).split("-");
+			if (parts.length < 2) {
+				return null;
+			}
+			version = parts[1];
+		} else {
+			String extension = SDIST_EXTENSIONS.stream().filter(lower::endsWith).findFirst().orElse(null);
+			if (extension == null) {
+				return null;
+			}
+			String stem = fileName.substring(0, fileName.length() - extension.length());
+			int dash = stem.lastIndexOf('-');
+			if (dash <= 0 || dash == stem.length() - 1) {
+				return null;
+			}
+			version = stem.substring(dash + 1);
+		}
+		String canonical = Versions.normalizePep440(version.replace('_', '-'));
+		return canonical == null ? version : canonical;
+	}
+	
+	/**
+	 * Parses a project page of an upstream, a json page (PEP 691) or an html page (PEP 503).<br>
+	 * The links are resolved against the url of the page, the hash of a link is taken from its fragment.<br>
+	 *
+	 * @return The files with their absolute upstream urls
+	 */
+	@NonNull
+	static List<DistributionFile> parseProjectPage(@NonNull String content, @Nullable String contentType, @NonNull URI pageUri) {
+		List<DistributionFile> files = new ArrayList<>();
+		String trimmed = content.stripLeading();
+		if ((contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json")) || trimmed.startsWith("{")) {
+			for (JsonNode file : Json.parseObject(content).path("files")) {
+				String fileName = Json.text(file, "filename");
+				String url = Json.text(file, "url");
+				if (fileName == null || url == null || !FILE_NAME.matcher(fileName).matches()) {
+					continue;
+				}
+				Map<String, String> hashes = new TreeMap<>();
+				for (Map.Entry<String, JsonNode> hash : file.path("hashes").properties()) {
+					if (hash.getValue().isString() && HASH.matcher(hash.getValue().asString()).matches()) {
+						hashes.put(hash.getKey().toLowerCase(Locale.ROOT), hash.getValue().asString().toLowerCase(Locale.ROOT));
+					}
+				}
+				JsonNode yankedNode = file.path("yanked");
+				String yanked = yankedNode.isString() ? yankedNode.asString() : yankedNode.asBoolean(false) ? "" : null;
+				Long size = file.path("size").isIntegralNumber() ? file.get("size").asLong() : null;
+				String resolved = resolveLink(pageUri, url);
+				if (resolved != null) {
+					files.add(new DistributionFile(fileName, resolved, hashes, Json.text(file, "requires-python"), yanked, fileVersion(fileName), size, Json.text(file, "upload-time")));
+				}
+			}
+			return files;
+		}
+		Matcher anchors = ANCHOR.matcher(content);
+		while (anchors.find()) {
+			Map<String, String> attributes = new HashMap<>();
+			Matcher attribute = ATTRIBUTE.matcher(anchors.group(1));
+			while (attribute.find()) {
+				String value = attribute.group(2) != null ? attribute.group(2) : attribute.group(3) != null ? attribute.group(3) : Objects.requireNonNullElse(attribute.group(4), "");
+				attributes.putIfAbsent(attribute.group(1).toLowerCase(Locale.ROOT), unescapeHtml(value));
+			}
+			String href = attributes.get("href");
+			if (href == null) {
+				continue;
+			}
+			Map<String, String> hashes = new TreeMap<>();
+			int hash = href.indexOf('#');
+			if (hash >= 0) {
+				String fragment = href.substring(hash + 1);
+				int equals = fragment.indexOf('=');
+				if (equals > 0 && HASH.matcher(fragment.substring(equals + 1)).matches()) {
+					hashes.put(fragment.substring(0, equals).toLowerCase(Locale.ROOT), fragment.substring(equals + 1).toLowerCase(Locale.ROOT));
+				}
+				href = href.substring(0, hash);
+			}
+			String fileName = unescapeHtml(anchors.group(2).replaceAll("<[^>]*>", "")).strip();
+			if (!FILE_NAME.matcher(fileName).matches()) {
+				String path = href.contains("?") ? href.substring(0, href.indexOf('?')) : href;
+				fileName = Requests.decode(path.substring(path.lastIndexOf('/') + 1));
+			}
+			String resolved = resolveLink(pageUri, href);
+			if (resolved != null && FILE_NAME.matcher(fileName).matches()) {
+				String requiresPython = attributes.get("data-requires-python");
+				files.add(new DistributionFile(fileName, resolved, hashes, requiresPython == null || requiresPython.isBlank() ? null : requiresPython, attributes.get("data-yanked"), fileVersion(fileName), null, null));
+			}
+		}
+		return files;
+	}
+	
+	@Nullable
+	private static String resolveLink(@NonNull URI base, @NonNull String link) {
+		try {
+			URI resolved = base.resolve(link.strip());
+			return UpstreamPolicy.isHttp(resolved) ? resolved.toString() : null;
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+	}
+	
+	@NonNull
+	static String unescapeHtml(@NonNull String value) {
+		if (value.indexOf('&') < 0) {
+			return value;
+		}
+		Matcher matcher = ENTITY.matcher(value);
+		StringBuilder builder = new StringBuilder();
+		while (matcher.find()) {
+			String entity = matcher.group(1);
+			String replacement = switch (entity) {
+				case "amp" -> "&";
+				case "lt" -> "<";
+				case "gt" -> ">";
+				case "quot" -> "\"";
+				case "apos" -> "'";
+				default -> {
+					try {
+						int codePoint = entity.startsWith("#x") || entity.startsWith("#X") ? Integer.parseInt(entity.substring(2), 16) : entity.startsWith("#") ? Integer.parseInt(entity.substring(1)) : -1;
+						yield Character.isValidCodePoint(codePoint) ? Character.toString(codePoint) : matcher.group();
+					} catch (NumberFormatException e) {
+						yield matcher.group();
+					}
+				}
+			};
+			matcher.appendReplacement(builder, Matcher.quoteReplacement(replacement));
+		}
+		matcher.appendTail(builder);
+		return builder.toString();
+	}
+	
+	/**
+	 * Returns the files of a project of a remote repository as its upstream lists them, with their upstream urls.<br>
+	 */
+	@NonNull
+	private List<DistributionFile> remoteFiles(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String normalized) throws Exception {
+		URI uri = URI.create(indexUrl(remote.url()) + "/" + ProxyService.encodeSegment(normalized) + "/");
+		RemoteContent.Document document = this.remoteContent.document(repository, remote, "simple/" + normalized, uri, Map.of("Accept", UPSTREAM_ACCEPT), MAX_PROJECT_PAGE_SIZE);
+		return document == null ? List.of() : parseProjectPage(document.content(), document.contentType(), document.uri());
+	}
+	
+	/**
+	 * Serves a project page of a remote or virtual repository, the links point to this repository and keep the hashes of the upstream.<br>
+	 * A virtual repository lists the files of all members that allow the caller to read the project, a file name found in several members is taken from the first.<br>
+	 */
+	private void proxyProjectPage(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String normalized) throws Exception {
+		List<RepositoryAccess> sources = kind == RepositoryClass.REMOTE ? List.of(this.services.auth().access(principal, repository)) : this.members(repository, principal, normalized);
+		Map<String, DistributionFile> files = new LinkedHashMap<>();
+		for (RepositoryAccess source : sources) {
+			RepositoryEntity member = source.repository();
+			List<DistributionFile> memberFiles = this.classOf(member) == RepositoryClass.LOCAL ? this.localFiles(member, normalized, true) : this.remoteFiles(member, this.remoteConfig(member), normalized);
+			for (DistributionFile file : memberFiles) {
+				files.putIfAbsent(file.filename(), file.withUrl("../../packages/" + normalized + "/" + file.filename()));
+			}
+		}
+		if (files.isEmpty()) {
+			throw HttpError.notFound();
+		}
+		renderProjectPage(ctx, normalized, new ArrayList<>(files.values()));
+	}
+	
+	/**
+	 * Serves a file of a project: the stored file of a local repository, a file of a remote repository that its upstream lists for the project,
+	 * or the file of the first member of a virtual repository that has it.<br>
+	 *
+	 * @return true if the request was served
+	 */
+	private boolean serveFile(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String normalized, @NonNull String fileName) throws Exception {
+		if (!FILE_NAME.matcher(fileName).matches()) {
+			return false;
+		}
+		switch (kind) {
+			case LOCAL -> {
+				FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + fileName);
+				if (file == null || !normalized.equals(file.packageName())) {
+					return false;
+				}
+				this.services.artifacts().serve(ctx, file, "application/octet-stream");
+				return true;
+			}
+			case REMOTE -> {
+				return this.serveRemoteFile(ctx, repository, normalized, fileName);
+			}
+			case VIRTUAL -> {
+				for (RepositoryAccess member : this.members(repository, principal, normalized)) {
+					if (this.serveFile(ctx, member.repository(), this.classOf(member.repository()), principal, normalized, fileName)) {
+						return true;
+					}
+				}
+				return false;
+			}
+		}
+		return false;
+	}
+	
+	/**
+	 * Serves a file of a remote repository. Only a file the upstream lists on the project page is fetched, from the url of its link,
+	 * which may be another host (pypi.org links files.pythonhosted.org), and it has to match the hashes of the link.<br>
+	 */
+	private boolean serveRemoteFile(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String normalized, @NonNull String fileName) throws Exception {
+		String path = "packages/" + fileName;
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		if (cached != null && normalized.equals(cached.packageName())) {
+			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
+			return true;
+		}
+		RemoteConfigEntity remote = this.remoteConfig(repository);
+		for (DistributionFile file : this.remoteFiles(repository, remote, normalized)) {
+			if (!file.filename().equals(fileName)) {
+				continue;
+			}
+			Map<String, String> digests = new HashMap<>();
+			for (String algorithm : List.of("sha256", "sha512", "sha1", "md5")) {
+				if (file.hashes().containsKey(algorithm)) {
+					digests.put(algorithm, file.hashes().get(algorithm));
+				}
+			}
+			ObjectNode fileMetadata = Json.object();
+			if (file.requiresPython() != null) {
+				fileMetadata.put("requires_python", file.requiresPython());
+			}
+			RemoteContent.CachedVersion version = file.version() == null ? null : new RemoteContent.CachedVersion(normalized, file.version(), Json.write(Json.object().put("name", normalized)), Json.write(fileMetadata));
+			return this.remoteContent.serveArtifact(ctx, repository, remote, path, URI.create(file.url()), version, digests);
+		}
+		return false;
+	}
+	
+	/**
+	 * A distribution file of a project page.<br>
+	 *
+	 * @param url The link of the file, an absolute upstream url or a link relative to the project page of this server
+	 * @param hashes The hex digests of the file by algorithm
+	 * @param yanked The reason the file was yanked, empty if it was yanked without reason, null if it is not yanked
+	 * @param version The version of the file, null if it can not be read from the file name
+	 * @param size The size of the file, null if the upstream did not declare it
+	 */
+	record DistributionFile(@NonNull String filename, @NonNull String url, @NonNull Map<String, String> hashes, @Nullable String requiresPython, @Nullable String yanked,
+							@Nullable String version, @Nullable Long size, @Nullable String uploadTime) {
+		
+		@NonNull
+		DistributionFile withUrl(@NonNull String link) {
+			return new DistributionFile(this.filename, link, this.hashes, this.requiresPython, this.yanked, this.version, this.size, this.uploadTime);
+		}
+	}
+	//endregion
 	
 	private void projectJson(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String normalized) throws Exception {
 		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), normalized);

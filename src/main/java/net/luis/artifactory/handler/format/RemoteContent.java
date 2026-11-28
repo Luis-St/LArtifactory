@@ -1,0 +1,310 @@
+package net.luis.artifactory.handler.format;
+
+import io.javalin.http.Context;
+import net.luis.artifactory.Services;
+import net.luis.artifactory.database.SqlErrors;
+import net.luis.artifactory.database.entity.*;
+import net.luis.artifactory.http.HttpError;
+import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.repository.ProxyService;
+import net.luis.artifactory.storage.StoredBlob;
+import net.luis.utils.io.database.exception.SqlException;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+
+/**
+ * Fetches the content of remote repositories from their upstream.<br>
+ * <p>
+ *     Metadata documents (packuments, project pages, index files, registrations) change upstream, they are kept in the database
+ *     and fetched again once they are older than {@code ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES}, revalidated with the entity tag of the stored copy.
+ *     If the upstream does not answer, the stale copy is used, because an outdated version list is more useful than a failed build.
+ *     They are cached whether the repository caches artifacts or not, because every download of a package format is resolved from them.
+ * </p>
+ * <p>
+ *     Artifacts (tarballs, wheels, packages, crates) never change once published, a cached artifact is served without asking the upstream again.
+ *     Without {@code cacheEnabled} they are streamed from the upstream on every request.
+ * </p>
+ */
+final class RemoteContent {
+
+	private static final Logger LOGGER = LoggerFactory.getLogger(RemoteContent.class);
+	private static final int MAX_URL_LENGTH = 2048;
+	/**
+	 * The creator of cached files and versions, they were not published by a user.<br>
+	 */
+	static final String CREATOR = "remote-cache";
+	private final Services services;
+
+	RemoteContent(@NonNull Services services) {
+		this.services = Objects.requireNonNull(services, "Services must not be null");
+	}
+
+	/**
+	 * Returns a metadata document of a remote repository, the stored copy while it is younger than the time to live, otherwise the upstream document.<br>
+	 *
+	 * @param key The key of the document within the repository
+	 * @param uri The upstream url of the document
+	 * @param headers Additional request headers, e.g. {@code Accept}
+	 * @param maxSize The maximum size of the document in bytes, a larger document is not used
+	 * @return The document, the stale copy if the upstream does not answer, null if neither exists
+	 */
+	@Nullable
+	Document document(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String key, @NonNull URI uri, @NonNull Map<String, String> headers, int maxSize) throws SqlException {
+		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.name(), key);
+		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
+		if (stored != null && stored.fetchedAt().plus(ttl).isAfter(Instant.now())) {
+			return Document.of(stored);
+		}
+		Map<String, String> request = new HashMap<>(headers);
+		request.put("Accept-Encoding", "gzip");
+		if (stored != null && stored.etag() != null) {
+			request.put("If-None-Match", stored.etag());
+		} else if (stored != null && stored.lastModified() != null) {
+			request.put("If-Modified-Since", stored.lastModified());
+		}
+		ProxyService.Response response = this.services.proxy().open(remote, uri, request);
+		if (response == null) {
+			return stored == null ? null : Document.of(stored);
+		}
+		byte[] data;
+		try (response) {
+			if (response.status() == 304) {
+				if (stored == null) {
+					return null;
+				}
+				this.services.repositories().touchRemoteMetadata(repository.name(), key);
+				return Document.of(stored);
+			}
+			data = response.body().readNBytes(maxSize + 1);
+		} catch (IOException e) {
+			LOGGER.warn("Failed to read {} from the upstream of {}: {}", uri, repository.name(), e.getMessage());
+			return stored == null ? null : Document.of(stored);
+		}
+		if (data.length > maxSize) {
+			LOGGER.warn("Upstream metadata {} of {} exceeds {} bytes", uri, repository.name(), maxSize);
+			return stored == null ? null : Document.of(stored);
+		}
+		String url = response.uri().toString().length() <= MAX_URL_LENGTH ? response.uri().toString() : uri.toString();
+		RemoteMetadataEntity fetched = new RemoteMetadataEntity(repository.name(), key, new String(data, StandardCharsets.UTF_8), response.contentType(), url,
+			response.etag(), response.lastModified(), Instant.now());
+		this.services.repositories().storeRemoteMetadata(fetched);
+		return Document.of(fetched);
+	}
+
+	/**
+	 * Serves an artifact of a remote repository: the cached copy if there is one, otherwise the upstream artifact,
+	 * which is cached first if the repository caches artifacts and streamed otherwise.<br>
+	 *
+	 * @param path The path the artifact is cached at
+	 * @param uri The upstream url of the artifact
+	 * @param version The package version the artifact belongs to, recorded with the cached file so it shows up like a published version
+	 * @param digests The digests the metadata declares for the artifact by algorithm ({@code sha256}, {@code sha1}, {@code sha512}), checked before caching
+	 * @return true if the request was served, false if the artifact is neither cached nor available upstream
+	 */
+	boolean serveArtifact(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri,
+						  @Nullable CachedVersion version, @NonNull Map<String, String> digests) throws Exception {
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		if (cached != null) {
+			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
+			return true;
+		}
+		if (!remote.cacheEnabled()) {
+			return this.stream(ctx, remote, path, uri, "application/octet-stream");
+		}
+		RemoteFile file = this.fetch(repository, remote, path, uri, null, version, digests, "application/octet-stream");
+		if (file == null) {
+			return false;
+		}
+		this.serve(ctx, file, "application/octet-stream");
+		return true;
+	}
+
+	/**
+	 * Writes a file of a remote repository to the response, a file that was not cached has no download statistics.<br>
+	 */
+	void serve(@NonNull Context ctx, @NonNull RemoteFile file, @NonNull String contentType) throws IOException {
+		if (file.cached()) {
+			this.services.artifacts().serve(ctx, file.file(), contentType);
+		} else {
+			this.services.artifacts().serveUncounted(ctx, file.file());
+		}
+	}
+
+	/**
+	 * Returns the cached copy of a file of a remote repository with caching enabled, fetching it from the upstream if it is not cached yet.<br>
+	 * A volatile file is fetched again once its copy is older than the configured time to live, the stale copy is kept and served if the upstream does not answer.<br>
+	 *
+	 * @param refresh Whether the file can change upstream (e.g. Maven metadata), it is then fetched again once the cached copy expired
+	 * @return The cached or fetched file, null if it is neither cached nor available upstream
+	 */
+	@Nullable
+	RemoteFile cached(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri, boolean refresh, @NonNull String contentType) throws Exception {
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
+		if (cached != null && (!refresh || cached.createdAt().plus(ttl).isAfter(Instant.now()))) {
+			return new RemoteFile(cached, true);
+		}
+		return this.fetch(repository, remote, path, uri, cached, null, Map.of(), contentType);
+	}
+
+	/**
+	 * Fetches a file from the upstream and caches it.<br>
+	 * A fetched file that would exceed the storage quota of the repository is not cached but still returned,
+	 * because a build should not fail only because the cache is full. Its blob is removed by the maintenance job.<br>
+	 *
+	 * @param stale The cached copy that expired, returned if the upstream does not answer
+	 * @param fallbackType The content type if the upstream sends none
+	 * @throws HttpError 502 if the fetched file does not match a declared digest
+	 */
+	@Nullable
+	private RemoteFile fetch(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri, @Nullable FileEntity stale,
+							 @Nullable CachedVersion version, @NonNull Map<String, String> digests, @NonNull String fallbackType) throws Exception {
+		ProxyService.Response response = this.services.proxy().open(remote, uri, Map.of());
+		if (response == null) {
+			return stale == null ? null : new RemoteFile(stale, true);
+		}
+		StoredBlob blob;
+		try (response) {
+			blob = this.services.artifacts().upload(response.body());
+		} catch (IOException | HttpError e) {
+			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			return stale == null ? null : new RemoteFile(stale, true);
+		}
+		for (Map.Entry<String, String> digest : digests.entrySet()) {
+			if (!blob.digest(digest.getKey()).equalsIgnoreCase(digest.getValue())) {
+				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
+				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata", uri, repository.name(), digest.getKey());
+				throw HttpError.of(502, "Upstream artifact " + path + " does not match the checksum of its metadata");
+			}
+		}
+		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : fallbackType;
+		String packageName = version == null ? null : version.packageName();
+		String versionName = version == null ? null : version.version();
+		try {
+			FileEntity file = this.services.artifacts().transaction(work -> {
+				FileEntity stored = this.services.artifacts().putCached(work, repository.name(), path, blob, contentType, packageName, versionName, version == null ? null : version.fileMetadata());
+				if (version != null) {
+					this.services.packages().ensure(work, repository.name(), version.packageName(), version.version(), version.metadata(), CREATOR);
+				}
+				return stored;
+			});
+			return new RemoteFile(file, true);
+		} catch (HttpError e) {
+			if (e.status() != 507) {
+				throw e;
+			}
+			LOGGER.info("Not caching {} in {}, the storage quota of the repository is exhausted", path, repository.name());
+			return new RemoteFile(new FileEntity(repository.name(), path, packageName, versionName, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, Instant.now(), null), false);
+		} catch (SqlException e) {
+			if (!SqlErrors.isUniqueViolation(e)) {
+				throw e;
+			}
+			// A concurrent request for the same path cached it first, its copy is served
+			FileEntity concurrent = this.services.artifacts().get(repository.name(), path);
+			if (concurrent == null) {
+				throw e;
+			}
+			return new RemoteFile(concurrent, true);
+		}
+	}
+
+	/**
+	 * Streams an upstream file to the client without storing it, the upstream response is closed once the response was written.<br>
+	 */
+	boolean stream(@NonNull Context ctx, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri, @NonNull String fallbackType) {
+		ProxyService.Response response = this.services.proxy().open(remote, uri, Map.of());
+		if (response == null) {
+			return false;
+		}
+		String contentType = response.contentType() != null && !response.contentType().isBlank() ? response.contentType() : fallbackType;
+		ctx.status(200).contentType(contentType);
+		ctx.header("X-Content-Type-Options", "nosniff");
+		ctx.header("Content-Disposition", "attachment; filename=\"" + PathRepositoryHandler.fileName(path).replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
+		if (response.contentLength() >= 0) {
+			ctx.header("Content-Length", String.valueOf(response.contentLength()));
+		}
+		if (Requests.isHead(ctx)) {
+			try {
+				response.close();
+			} catch (IOException ignored) {}
+			return true;
+		}
+		ctx.result(response.body());
+		return true;
+	}
+
+	/**
+	 * Reads a small file of a remote repository, cached if the repository caches.<br>
+	 *
+	 * @return The content, null if the file does not exist or is larger than the limit
+	 */
+	byte @Nullable [] read(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri, boolean refresh, int limit) throws Exception {
+		InputStream input;
+		if (remote.cacheEnabled()) {
+			RemoteFile file = this.cached(repository, remote, path, uri, refresh, PathRepositoryHandler.contentType(path));
+			if (file == null || file.file().size() > limit) {
+				return null;
+			}
+			input = this.services.artifacts().blobStore().open(file.file().sha256());
+		} else {
+			ProxyService.Response response = this.services.proxy().open(remote, uri, Map.of());
+			if (response == null) {
+				return null;
+			}
+			input = response.body();
+		}
+		try (input) {
+			byte[] data = input.readNBytes(limit + 1);
+			return data.length > limit ? null : data;
+		} catch (IOException e) {
+			LOGGER.warn("Failed to read {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			return null;
+		}
+	}
+
+	/**
+	 * A metadata document of an upstream.<br>
+	 *
+	 * @param content The document
+	 * @param contentType The content type of the upstream response
+	 * @param uri The url that answered, relative links of the document resolve against it
+	 */
+	record Document(@NonNull String content, @Nullable String contentType, @NonNull URI uri) {
+
+		@NonNull
+		private static Document of(@NonNull RemoteMetadataEntity entity) {
+			URI uri;
+			try {
+				uri = URI.create(entity.url());
+			} catch (IllegalArgumentException e) {
+				uri = URI.create("about:blank");
+			}
+			return new Document(entity.content(), entity.contentType(), uri);
+		}
+	}
+
+	/**
+	 * The package version a cached artifact belongs to, it is recorded like a published version so cached packages show up in the package lists.<br>
+	 *
+	 * @param metadata The metadata of the version in the format of a published version of the type
+	 * @param fileMetadata The metadata of the file in the format of a published file of the type, null if the type has none
+	 */
+	record CachedVersion(@NonNull String packageName, @NonNull String version, @NonNull String metadata, @Nullable String fileMetadata) {}
+
+	/**
+	 * A file of a remote repository, cached or fetched without caching it.<br>
+	 *
+	 * @param cached Whether the file is stored in the repository, a file that is not stored has no download statistics
+	 */
+	record RemoteFile(@NonNull FileEntity file, boolean cached) {}
+}

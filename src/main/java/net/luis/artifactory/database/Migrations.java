@@ -233,7 +233,20 @@ public final class Migrations {
 				}
 			});
 			builder.data(GRANTS, query -> query.delete().allowAll().execute());
-		})
+		}),
+		migration(Version.of(2, 3, 0), "Cached metadata documents of remote repositories", (builder, _) -> {
+			builder.createTable(REMOTE_METADATA, table -> table
+				.column(METADATA_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(METADATA_KEY, SqlTypes.STRING.configure(SqlParameter.length(1024)), SqlMigrationColumnBuilder::notNull)
+				.column(METADATA_CONTENT, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(METADATA_CONTENT_TYPE, SqlTypes.STRING.configure(SqlParameter.length(256)))
+				.column(METADATA_URL, SqlTypes.STRING.configure(SqlParameter.length(2048)), SqlMigrationColumnBuilder::notNull)
+				.column(METADATA_ETAG, SqlTypes.STRING.configure(SqlParameter.length(512)))
+				.column(METADATA_LAST_MODIFIED, SqlTypes.STRING.configure(SqlParameter.length(128)))
+				.column(METADATA_FETCHED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(METADATA_REPOSITORY, METADATA_KEY)
+			);
+		}, (builder, _) -> builder.dropTable(REMOTE_METADATA))
 	);
 	
 	private Migrations() {}

@@ -20,6 +20,29 @@ export function sortRepositories<T extends { name: string; type: RepositoryType 
 	return [...repositories].sort((a, b) => REPOSITORY_TYPES.indexOf(a.type) - REPOSITORY_TYPES.indexOf(b.type) || a.name.localeCompare(b.name));
 }
 
+/** The types that can be remote (proxy) and virtual (group) repositories. */
+export const PROXYABLE_TYPES: RepositoryType[] = ['maven', 'generic', 'npm', 'pypi', 'nuget', 'cargo'];
+
+/** An example upstream url per proxyable type, shown as placeholder and hint of the upstream url. */
+export const UPSTREAM_EXAMPLES: Partial<Record<RepositoryType, string>> = {
+	maven: 'https://repo1.maven.org/maven2',
+	generic: 'https://example.com/files',
+	npm: 'https://registry.npmjs.org',
+	pypi: 'https://pypi.org/simple',
+	nuget: 'https://api.nuget.org/v3/index.json',
+	cargo: 'sparse+https://index.crates.io/',
+};
+
+/** What the upstream url of a remote repository has to point to, per proxyable type. */
+export const UPSTREAM_HINTS: Partial<Record<RepositoryType, string>> = {
+	maven: 'Base url of the Maven repository to proxy',
+	generic: 'Base url the requested paths are appended to',
+	npm: 'Url of the npm registry to proxy',
+	pypi: 'Url of the simple index, a url without path gets /simple appended',
+	nuget: 'Url of the V3 service index (index.json)',
+	cargo: 'Url of the sparse index, with or without sparse+',
+};
+
 /** npm and Cargo forbid overwriting a published version, the server rejects allowRedeploy for them. */
 export const IMMUTABLE_TYPES: RepositoryType[] = ['npm', 'cargo'];
 

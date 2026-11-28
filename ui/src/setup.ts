@@ -6,7 +6,7 @@ export interface Snippet {
 }
 
 /** Snippets that publish, upload or delete, a remote or virtual repository is read only and leaves them out. */
-const WRITE_SNIPPETS = new Set(['Gradle publishing (build.gradle.kts)', 'Upload', 'Delete', 'twine upload', 'Publish', 'Push', 'Login & publish', 'Other OCI artifacts (oras)']);
+const WRITE_SNIPPETS = new Set(['Gradle publishing (build.gradle.kts)', 'Upload', 'Delete', 'twine upload', '~/.pypirc', 'Publish', 'Push', 'Other OCI artifacts (oras)']);
 
 /** Snippets that only store credentials, a public repository needs them for publishing only. */
 const CREDENTIAL_SNIPPETS = new Set(['Maven (~/.m2/settings.xml)', 'Login', 'Credentials']);
@@ -27,7 +27,7 @@ export function setupSnippets(repository: Repository, username: string): Snippet
 		.filter(snippet => !(repository.publicRead && CREDENTIAL_SNIPPETS.has(snippet.title)))
 		.map(snippet => snippet.title === 'Maven (pom.xml)'
 			? {...snippet, code: snippet.code.replace(/\n<distributionManagement>[\s\S]*<\/distributionManagement>/, '')}
-			: snippet.title === 'Login & publish' ? {...snippet, code: snippet.code.split('\n')[0]} : snippet);
+			: snippet);
 }
 
 function allSetupSnippets(repository: Repository, username: string): Snippet[] {
@@ -78,6 +78,7 @@ function allSetupSnippets(repository: Repository, username: string): Snippet[] {
 				{title: '.npmrc', code: open ? `registry=${url}/` : `registry=${url}/\n${host}/:_authToken=<token>`},
 				{title: '.npmrc (scoped)', code: open ? `@my-scope:registry=${url}/` : `@my-scope:registry=${url}/\n${host}/:_authToken=<token>`},
 				// The token of a public repository is not in the .npmrc above, publishing stores it in the user config
+				{title: 'Install', code: `npm install my-package --registry ${url}/`},
 				{title: 'Publish', code: open ? `npm config set "${host}/:_authToken" "<token>"\nnpm publish --registry ${url}/` : `npm publish --registry ${url}/`},
 			];
 		case 'nuget':
@@ -88,12 +89,14 @@ function allSetupSnippets(repository: Repository, username: string): Snippet[] {
 						? `<configuration>\n\t<packageSources>\n\t\t<add key="${id}" value="${url}/v3/index.json" />\n\t</packageSources>\n</configuration>`
 						: `<configuration>\n\t<packageSources>\n\t\t<add key="${id}" value="${url}/v3/index.json" />\n\t</packageSources>\n\t<packageSourceCredentials>\n\t\t<${id}>\n\t\t\t<add key="Username" value="${username}" />\n\t\t\t<add key="ClearTextPassword" value="<token>" />\n\t\t</${id}>\n\t</packageSourceCredentials>\n</configuration>`,
 				},
+				{title: 'Install', code: `dotnet add package My.Package --source ${url}/v3/index.json`},
 				{title: 'Push', code: `dotnet nuget push package.nupkg --source ${url}/v3/index.json --api-key <token>`},
 			];
 		case 'cargo':
 			return [
 				{title: '.cargo/config.toml', code: `[registries.${id}]\nindex = "sparse+${url}/index/"`},
-				{title: 'Login & publish', code: `cargo login --registry ${id} <token>\ncargo publish --registry ${id}`},
+				{title: 'Login', code: `cargo login --registry ${id} <token>`},
+				{title: 'Publish', code: `cargo publish --registry ${id}`},
 				{title: 'Cargo.toml dependency', code: `[dependencies]\nmy-crate = { version = "1.0", registry = "${id}" }`},
 			];
 		case 'oci': {

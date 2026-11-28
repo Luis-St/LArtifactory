@@ -9,6 +9,8 @@ import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.AuditService;
+import net.luis.artifactory.repository.ProxyService;
+import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.BlobStore;
 import net.luis.artifactory.storage.StoredBlob;
@@ -22,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -45,7 +48,20 @@ public class NpmHandler extends FormatHandler {
 			"(?:-(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?" +
 			"(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?"
 	);
+	/**
+	 * The fields of the latest version a packument carries at its root.<br>
+	 */
+	private static final List<String> DESCRIPTIVE_FIELDS = List.of("description", "readme", "license", "homepage", "repository", "keywords", "author", "bugs", "maintainers");
 	private static final int MAX_SEARCH_SIZE = 250;
+	static final String ABBREVIATED_TYPE = "application/vnd.npm.install-v1+json";
+	/**
+	 * The fields of a version in the abbreviated packument, as the public registry serves it.<br>
+	 */
+	private static final List<String> ABBREVIATED_FIELDS = List.of("name", "version", "deprecated", "dependencies", "optionalDependencies", "devDependencies", "bundleDependencies",
+		"bundledDependencies", "peerDependencies", "peerDependenciesMeta", "acceptDependencies", "bin", "directories", "dist", "engines", "_hasShrinkwrap", "hasInstallScript", "cpu", "os", "libc", "funding", "license");
+	private static final Pattern TARBALL_FILE = Pattern.compile("[A-Za-z0-9._~+-]+\\.tgz");
+	private static final int MAX_PACKUMENT_SIZE = 64 * 1024 * 1024;
+	private static final int MAX_SEARCH_RESPONSE_SIZE = 4 * 1024 * 1024;
 	private static final int SEARCH_BATCH_SIZE = 100;
 	
 	public NpmHandler(@NonNull Services services) {
@@ -187,6 +203,14 @@ public class NpmHandler extends FormatHandler {
 	public void handle(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String rawPath) throws Exception {
 		List<String> segments = joinScopes(Requests.decodedSegments(rawPath));
 		String method = Requests.method(ctx);
+		RepositoryClass kind = this.classOf(repository);
+		boolean read = "GET".equals(method) || "HEAD".equals(method);
+		// Signing in and out works on every registry, npm login against a virtual registry is how its users get a token
+		boolean account = segments.size() >= 2 && "-".equals(segments.getFirst()) && "user".equals(segments.get(1));
+		if (kind != RepositoryClass.LOCAL && !read && !account) {
+			this.authorizeAny(ctx, repository, AccessLevel.READ);
+			throw readOnly();
+		}
 		
 		if (segments.isEmpty()) {
 			this.authorizeAny(ctx, repository, AccessLevel.READ);
@@ -208,7 +232,13 @@ public class NpmHandler extends FormatHandler {
 		
 		if (rest.isEmpty()) {
 			switch (method) {
-				case "GET", "HEAD" -> this.packument(ctx, repository, name);
+				case "GET", "HEAD" -> {
+					if (kind == RepositoryClass.LOCAL) {
+						this.packument(ctx, repository, name);
+					} else {
+						this.proxyPackument(ctx, repository, kind, name);
+					}
+				}
 				case "PUT" -> this.publishOrUpdate(ctx, repository, name, false);
 				default -> throw HttpError.methodNotAllowed();
 			}
@@ -222,18 +252,20 @@ public class NpmHandler extends FormatHandler {
 			if (!"GET".equals(method) && !"HEAD".equals(method)) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ, name);
-			FileEntity file = this.services.artifacts().get(repository.name(), name + "/-/" + rest.get(1));
-			if (file == null) {
+			Principal principal = this.authorize(ctx, repository, AccessLevel.READ, name);
+			if (!this.serveTarball(ctx, repository, kind, principal, name, rest.get(1))) {
 				throw npmError(404, "Not found");
 			}
-			this.services.artifacts().serve(ctx, file, "application/octet-stream");
 		} else if (rest.size() == 4 && "-".equals(rest.getFirst()) && "-rev".equals(rest.get(2)) && "DELETE".equals(method)) {
 			this.authorize(ctx, repository, AccessLevel.DELETE, name);
 			this.services.artifacts().delete(repository.name(), name + "/-/" + rest.get(1));
 			json(ctx, 200, ok());
-		} else if (rest.size() == 1 && ("GET".equals(method) || "HEAD".equals(method))) {
-			this.versionManifest(ctx, repository, name, rest.getFirst());
+		} else if (rest.size() == 1 && read) {
+			if (kind == RepositoryClass.LOCAL) {
+				this.versionManifest(ctx, repository, name, rest.getFirst());
+			} else {
+				this.proxyVersionManifest(ctx, repository, kind, name, rest.getFirst());
+			}
 		} else {
 			throw npmError(404, "Not found");
 		}
@@ -317,7 +349,25 @@ public class NpmHandler extends FormatHandler {
 		String text = Objects.requireNonNullElse(ctx.queryParam("text"), "").toLowerCase(Locale.ROOT).strip();
 		int size = Math.min(parseInt(ctx.queryParam("size"), 20), MAX_SEARCH_SIZE);
 		int from = parseInt(ctx.queryParam("from"), 0);
-		
+		ObjectNode result = switch (this.classOf(repository)) {
+			case LOCAL -> this.searchNode(repository, access, text, from, size);
+			case REMOTE -> {
+				ObjectNode upstream = this.remoteSearch(repository, access, text, from, size);
+				if (upstream == null) {
+					throw npmError(502, "The upstream of " + repository.name() + " did not answer the search");
+				}
+				yield upstream;
+			}
+			case VIRTUAL -> this.virtualSearch(repository, access, text, from, size);
+		};
+		json(ctx, 200, result);
+	}
+	
+	/**
+	 * Searches the packages of a local repository the caller may read, the others are neither found nor counted.<br>
+	 */
+	@NonNull
+	private ObjectNode searchNode(@NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, @NonNull String text, int from, int size) throws Exception {
 		// Versions and tags are loaded for a batch of packages at a time, only the requested page is kept in memory
 		List<SearchHit> page = new ArrayList<>();
 		int total = 0;
@@ -369,7 +419,7 @@ public class NpmHandler extends FormatHandler {
 		}
 		root.put("total", total);
 		root.put("time", DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
-		json(ctx, 200, root);
+		return root;
 	}
 	
 	private void distTags(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull List<String> segments, @NonNull String method) throws Exception {
@@ -381,7 +431,16 @@ public class NpmHandler extends FormatHandler {
 			if (!"GET".equals(method)) {
 				throw HttpError.methodNotAllowed();
 			}
-			this.authorize(ctx, repository, AccessLevel.READ, name);
+			Principal principal = this.authorize(ctx, repository, AccessLevel.READ, name);
+			RepositoryClass kind = this.classOf(repository);
+			if (kind != RepositoryClass.LOCAL) {
+				ObjectNode packument = this.proxiedPackument(ctx, repository, kind, principal, name, true);
+				if (packument == null) {
+					throw npmError(404, "Not found");
+				}
+				json(ctx, 200, packument.path("dist-tags").isObject() ? packument.get("dist-tags") : Json.object());
+				return;
+			}
 			this.requireVersions(repository, name);
 			json(ctx, 200, this.services.packages().tags(repository.name(), name));
 			return;
@@ -424,9 +483,27 @@ public class NpmHandler extends FormatHandler {
 	
 	private void packument(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name) throws Exception {
 		this.authorize(ctx, repository, AccessLevel.READ, name);
-		List<PackageVersionEntity> versions = this.requireVersions(repository, name);
+		ObjectNode packument = this.localPackument(repository, name, this.repositoryUrl(ctx, repository));
+		if (packument == null) {
+			throw npmError(404, "Not found");
+		}
+		json(ctx, 200, packument);
+	}
+	
+	/**
+	 * Builds the packument of a package of a local repository.<br>
+	 *
+	 * @param base The url of the registry the tarball urls point to, the repository itself or a virtual repository it is a member of
+	 * @return The packument, null if the package has no version
+	 */
+	@Nullable
+	private ObjectNode localPackument(@NonNull RepositoryEntity repository, @NonNull String name, @NonNull String base) throws Exception {
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), name);
+		if (versions.isEmpty()) {
+			return null;
+		}
 		Map<String, String> tags = this.services.packages().tags(repository.name(), name);
-		String tarballBase = this.repositoryUrl(ctx, repository) + "/" + name + "/-/";
+		String tarballBase = base + "/" + name + "/-/";
 		
 		ObjectNode root = Json.object();
 		root.put("_id", name);
@@ -452,12 +529,12 @@ public class NpmHandler extends FormatHandler {
 			latest = (ObjectNode) versionsNode.get(versions.getLast().version());
 		}
 		root.set("time", time);
-		for (String field : List.of("description", "readme", "license", "homepage", "repository", "keywords", "author", "bugs", "maintainers")) {
+		for (String field : DESCRIPTIVE_FIELDS) {
 			if (latest.has(field)) {
 				root.set(field, latest.get(field));
 			}
 		}
-		json(ctx, 200, root);
+		return root;
 	}
 	
 	private void versionManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name, @NonNull String versionOrTag) throws Exception {
@@ -699,6 +776,370 @@ public class NpmHandler extends FormatHandler {
 	private void releaseUploads(@NonNull RepositoryEntity repository, @NonNull Collection<StoredBlob> blobs) throws SqlException {
 		this.services.artifacts().releaseBlobs(blobs.stream().map(blob -> PathRepositoryHandler.fakeFile(repository, blob)).toList());
 	}
+	
+	//region Remote and virtual registries
+	
+	/**
+	 * Whether the client asked for the abbreviated packument, which npm uses for installs.<br>
+	 */
+	private static boolean wantsAbbreviated(@NonNull Context ctx) {
+		return Requests.accepts(ctx, ABBREVIATED_TYPE);
+	}
+	
+	/**
+	 * Encodes a package name for the url of an upstream registry, the slash of a scoped name is encoded as the public registry expects it.<br>
+	 */
+	@NonNull
+	private static String encodeName(@NonNull String name) {
+		return name.startsWith("@") ? "@" + ProxyService.encodeSegment(name.substring(1)) : ProxyService.encodeSegment(name);
+	}
+	
+	/**
+	 * Returns the file name of an upstream tarball url, its last path segment.<br>
+	 *
+	 * @return The file name, null if the url has no file name that is valid in a tarball path
+	 */
+	@Nullable
+	static String tarballFile(@Nullable String url) {
+		if (url == null) {
+			return null;
+		}
+		String path;
+		try {
+			path = URI.create(url).getPath();
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+		if (path == null) {
+			return null;
+		}
+		String file = path.substring(path.lastIndexOf('/') + 1);
+		return TARBALL_FILE.matcher(file).matches() ? file : null;
+	}
+	
+	/**
+	 * Merges the packuments of the members of a virtual registry that have the package, in their resolution order.<br>
+	 * <p>
+	 *     The versions are the union of all versions and the first member that has a version wins, so its manifest, tarball and checksums go together.
+	 *     A dist tag is taken from the first member that has the tag, so a member listed first decides what {@code latest} means,
+	 *     instead of a newer version of the same name in a later member, which may be an unrelated public package.
+	 *     The description, readme and other root fields are taken from the first member.
+	 * </p>
+	 */
+	@NonNull
+	static ObjectNode mergePackuments(@NonNull String name, @NonNull List<ObjectNode> parts) {
+		ObjectNode root = Json.object();
+		root.put("_id", name);
+		root.put("name", name);
+		ObjectNode distTags = root.putObject("dist-tags");
+		ObjectNode versions = root.putObject("versions");
+		ObjectNode time = Json.object();
+		String created = null;
+		String modified = null;
+		for (ObjectNode part : parts) {
+			JsonNode partTime = part.path("time");
+			for (Map.Entry<String, JsonNode> entry : part.path("versions").properties()) {
+				if (!versions.has(entry.getKey()) && entry.getValue().isObject()) {
+					versions.set(entry.getKey(), entry.getValue());
+					if (partTime.path(entry.getKey()).isString()) {
+						time.set(entry.getKey(), partTime.get(entry.getKey()));
+					}
+				}
+			}
+			String partCreated = Json.text(partTime, "created");
+			String partModified = Json.text(partTime, "modified", Json.text(part, "modified", ""));
+			// ISO-8601 timestamps in UTC compare like their text
+			created = partCreated != null && (created == null || partCreated.compareTo(created) < 0) ? partCreated : created;
+			modified = !partModified.isEmpty() && (modified == null || partModified.compareTo(modified) > 0) ? partModified : modified;
+		}
+		for (ObjectNode part : parts) {
+			for (Map.Entry<String, JsonNode> entry : part.path("dist-tags").properties()) {
+				if (!distTags.has(entry.getKey()) && entry.getValue().isString() && versions.has(entry.getValue().asString())) {
+					distTags.put(entry.getKey(), entry.getValue().asString());
+				}
+			}
+		}
+		if (created != null) {
+			time.put("created", created);
+		}
+		if (modified != null) {
+			time.put("modified", modified);
+			root.put("modified", modified);
+		}
+		root.set("time", time);
+		for (String field : DESCRIPTIVE_FIELDS) {
+			if (parts.getFirst().has(field)) {
+				root.set(field, parts.getFirst().get(field));
+			}
+		}
+		root.put("_rev", versions.size() + "-" + BlobStore.sha256Hex(Json.write(versions) + distTags).substring(0, 16));
+		return root;
+	}
+	
+	/**
+	 * Reduces a packument to the abbreviated form npm uses for installs ({@code application/vnd.npm.install-v1+json}).<br>
+	 */
+	@NonNull
+	static ObjectNode abbreviate(@NonNull ObjectNode packument) {
+		ObjectNode root = Json.object();
+		root.put("name", Json.text(packument, "name", ""));
+		String modified = Json.text(packument, "modified", Json.text(packument.path("time"), "modified"));
+		if (modified != null) {
+			root.put("modified", modified);
+		}
+		root.set("dist-tags", packument.path("dist-tags").isObject() ? packument.get("dist-tags") : Json.object());
+		ObjectNode versions = root.putObject("versions");
+		for (Map.Entry<String, JsonNode> entry : packument.path("versions").properties()) {
+			ObjectNode manifest = versions.putObject(entry.getKey());
+			for (String field : ABBREVIATED_FIELDS) {
+				if (entry.getValue().has(field)) {
+					manifest.set(field, entry.getValue().get(field));
+				}
+			}
+		}
+		return root;
+	}
+	
+	/**
+	 * Fetches the packument of a remote registry from its upstream, the tarball urls still point to the upstream.<br>
+	 *
+	 * @param abbreviated Whether the abbreviated packument is enough, it is much smaller for packages with many versions
+	 * @return The packument and the url it was fetched from, null if the upstream does not have the package
+	 */
+	@Nullable
+	private Upstream upstreamPackument(@NonNull RepositoryEntity repository, @NonNull String name, boolean abbreviated) throws Exception {
+		RemoteConfigEntity remote = this.remoteConfig(repository);
+		URI uri = URI.create(remote.url() + "/" + encodeName(name));
+		Map<String, String> headers = Map.of("Accept", abbreviated ? ABBREVIATED_TYPE + "; q=1.0, application/json; q=0.8" : "application/json");
+		RemoteContent.Document document = this.remoteContent.document(repository, remote, (abbreviated ? "packument-abbreviated/" : "packument/") + name, uri, headers, MAX_PACKUMENT_SIZE);
+		if (document == null) {
+			return null;
+		}
+		ObjectNode packument = Json.parseObject(document.content());
+		if (!packument.path("versions").isObject() || packument.path("versions").isEmpty()) {
+			return null;
+		}
+		return new Upstream(remote, packument, document.uri());
+	}
+	
+	/**
+	 * Returns the packument of a remote registry with the tarball urls rewritten to the registry the client asked.<br>
+	 *
+	 * @param base The url of the registry the tarball urls point to, the repository itself or a virtual repository it is a member of
+	 */
+	@Nullable
+	private ObjectNode remotePackument(@NonNull RepositoryEntity repository, @NonNull String name, @NonNull String base, boolean abbreviated) throws Exception {
+		Upstream upstream = this.upstreamPackument(repository, name, abbreviated);
+		if (upstream == null) {
+			return null;
+		}
+		ObjectNode packument = upstream.packument();
+		packument.remove("_attachments");
+		for (Map.Entry<String, JsonNode> entry : packument.path("versions").properties()) {
+			if (entry.getValue().path("dist").isObject()) {
+				ObjectNode dist = (ObjectNode) entry.getValue().get("dist");
+				String file = Objects.requireNonNullElse(tarballFile(Json.text(dist, "tarball")), tarballName(name, entry.getKey()));
+				dist.put("tarball", base + "/" + name + "/-/" + file);
+			}
+		}
+		return packument;
+	}
+	
+	/**
+	 * Returns the packument of a remote or virtual registry, a virtual registry merges the packuments of the members that allow the caller to read the package.<br>
+	 */
+	@Nullable
+	private ObjectNode proxiedPackument(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String name, boolean abbreviated) throws Exception {
+		String base = this.repositoryUrl(ctx, repository);
+		if (kind == RepositoryClass.REMOTE) {
+			return this.remotePackument(repository, name, base, abbreviated);
+		}
+		List<ObjectNode> parts = new ArrayList<>();
+		for (RepositoryAccess member : this.members(repository, principal, name)) {
+			ObjectNode part = this.classOf(member.repository()) == RepositoryClass.LOCAL ? this.localPackument(member.repository(), name, base) : this.remotePackument(member.repository(), name, base, abbreviated);
+			if (part != null) {
+				parts.add(part);
+			}
+		}
+		return parts.isEmpty() ? null : mergePackuments(name, parts);
+	}
+	
+	private void proxyPackument(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull String name) throws Exception {
+		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, name);
+		boolean abbreviated = wantsAbbreviated(ctx);
+		ObjectNode packument = this.proxiedPackument(ctx, repository, kind, principal, name, abbreviated);
+		if (packument == null) {
+			throw npmError(404, "Not found");
+		}
+		if (abbreviated) {
+			ctx.status(200).contentType(ABBREVIATED_TYPE).result(Json.write(abbreviate(packument)));
+		} else {
+			json(ctx, 200, packument);
+		}
+	}
+	
+	private void proxyVersionManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull String name, @NonNull String versionOrTag) throws Exception {
+		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, name);
+		ObjectNode packument = this.proxiedPackument(ctx, repository, kind, principal, name, false);
+		if (packument == null) {
+			throw npmError(404, "Not found");
+		}
+		String version = Json.text(packument.path("dist-tags"), versionOrTag, versionOrTag);
+		JsonNode manifest = packument.path("versions").get(version);
+		if (manifest == null || !manifest.isObject()) {
+			throw npmError(404, "Not found");
+		}
+		json(ctx, 200, manifest);
+	}
+	
+	/**
+	 * Serves a tarball: the stored file of a local registry, the cached or upstream tarball of a remote registry,
+	 * or the tarball of the first member of a virtual registry that has it.<br>
+	 *
+	 * @return true if the request was served
+	 */
+	private boolean serveTarball(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String name, @NonNull String file) throws Exception {
+		switch (kind) {
+			case LOCAL -> {
+				FileEntity stored = this.services.artifacts().get(repository.name(), name + "/-/" + file);
+				if (stored == null) {
+					return false;
+				}
+				this.services.artifacts().serve(ctx, stored, "application/octet-stream");
+				return true;
+			}
+			case REMOTE -> {
+				return this.serveRemoteTarball(ctx, repository, name, file);
+			}
+			case VIRTUAL -> {
+				for (RepositoryAccess member : this.members(repository, principal, name)) {
+					if (this.serveTarball(ctx, member.repository(), this.classOf(member.repository()), principal, name, file)) {
+						return true;
+					}
+				}
+				return false;
+			}
+		}
+		return false;
+	}
+	
+	/**
+	 * Serves a tarball of a remote registry, only a tarball its packument links is fetched and it has to match the checksums of the packument.<br>
+	 */
+	private boolean serveRemoteTarball(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name, @NonNull String file) throws Exception {
+		String path = name + "/-/" + file;
+		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		if (cached != null) {
+			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
+			return true;
+		}
+		Upstream upstream = this.upstreamPackument(repository, name, true);
+		if (upstream == null) {
+			return false;
+		}
+		for (Map.Entry<String, JsonNode> entry : upstream.packument().path("versions").properties()) {
+			JsonNode dist = entry.getValue().path("dist");
+			String tarball = Json.text(dist, "tarball");
+			if (tarball == null || !file.equals(tarballFile(tarball))) {
+				continue;
+			}
+			URI uri;
+			try {
+				uri = upstream.uri().resolve(tarball);
+			} catch (IllegalArgumentException e) {
+				return false;
+			}
+			Map<String, String> digests = new HashMap<>();
+			String integrity = Json.text(dist, "integrity");
+			String shasum = Json.text(dist, "shasum");
+			if (integrity != null && integrity.startsWith("sha512-")) {
+				try {
+					digests.put("sha512", HexFormat.of().formatHex(Base64.getDecoder().decode(integrity.substring("sha512-".length()))));
+				} catch (IllegalArgumentException ignored) {}
+			} else if (shasum != null) {
+				digests.put("sha1", shasum);
+			}
+			ObjectNode manifest = ((ObjectNode) entry.getValue()).deepCopy();
+			if (manifest.path("dist").isObject()) {
+				((ObjectNode) manifest.get("dist")).remove("tarball");
+			}
+			RemoteContent.CachedVersion version = new RemoteContent.CachedVersion(name, entry.getKey(), Json.write(manifest), null);
+			return this.remoteContent.serveArtifact(ctx, repository, upstream.remote(), path, uri, version, digests);
+		}
+		return false;
+	}
+	
+	/**
+	 * Passes a search to the upstream of a remote registry, the packages the caller may not read are removed from the result.<br>
+	 *
+	 * @return The result, null if the upstream did not answer
+	 */
+	@Nullable
+	private ObjectNode remoteSearch(@NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, @NonNull String text, int from, int size) throws Exception {
+		RemoteConfigEntity remote = this.remoteConfig(repository);
+		String query = "text=" + java.net.URLEncoder.encode(text, java.nio.charset.StandardCharsets.UTF_8) + "&size=" + size + "&from=" + from;
+		ObjectNode result;
+		try (ProxyService.Response response = this.services.proxy().open(remote, URI.create(remote.url() + "/-/v1/search?" + query), Map.of("Accept", "application/json"))) {
+			if (response == null) {
+				return null;
+			}
+			result = Json.parseObject(new String(response.body().readNBytes(MAX_SEARCH_RESPONSE_SIZE), java.nio.charset.StandardCharsets.UTF_8));
+		} catch (java.io.IOException e) {
+			return null;
+		}
+		ArrayNode objects = Json.array();
+		int removed = 0;
+		for (JsonNode object : result.path("objects")) {
+			String packageName = Json.text(object.path("package"), "name");
+			if (packageName != null && access.allows(AccessLevel.READ, packageName.toLowerCase(Locale.ROOT))) {
+				objects.add(object);
+			} else {
+				removed++;
+			}
+		}
+		result.set("objects", objects);
+		result.put("total", Math.max(objects.size(), result.path("total").asInt(objects.size()) - removed));
+		return result;
+	}
+	
+	/**
+	 * Searches all members of a virtual registry the caller may read and merges the results in the order of the members, a package found in several members
+	 * is listed once with the result of the first.<br>
+	 */
+	@NonNull
+	private ObjectNode virtualSearch(@NonNull RepositoryEntity repository, @NonNull RepositoryAccess access, @NonNull String text, int from, int size) throws Exception {
+		Map<String, JsonNode> objects = new LinkedHashMap<>();
+		int total = 0;
+		for (RepositoryAccess member : this.members(repository, access.principal())) {
+			ObjectNode result = this.classOf(member.repository()) == RepositoryClass.LOCAL ? this.searchNode(member.repository(), member, text, 0, from + size) : this.remoteSearch(member.repository(), member, text, 0, from + size);
+			if (result == null) {
+				continue;
+			}
+			total += result.path("total").asInt(0);
+			for (JsonNode object : result.path("objects")) {
+				String packageName = Json.text(object.path("package"), "name");
+				if (packageName == null || !access.allows(AccessLevel.READ, packageName.toLowerCase(Locale.ROOT))) {
+					total--;
+				} else if (objects.putIfAbsent(packageName, object) != null) {
+					total--;
+				}
+			}
+		}
+		ObjectNode root = Json.object();
+		ArrayNode array = root.putArray("objects");
+		objects.values().stream().skip(from).limit(size).forEach(array::add);
+		root.put("total", Math.max(total, objects.size()));
+		root.put("time", DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
+		return root;
+	}
+	
+	/**
+	 * A packument fetched from the upstream of a remote registry.<br>
+	 *
+	 * @param uri The url the packument was fetched from, relative tarball urls resolve against it
+	 */
+	private record Upstream(@NonNull RemoteConfigEntity remote, @NonNull ObjectNode packument, @NonNull URI uri) {}
+	//endregion
 	
 	private record SearchHit(@NonNull String name, @NonNull List<PackageVersionEntity> versions, @NonNull JsonNode manifest) {}
 }

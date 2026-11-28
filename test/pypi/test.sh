@@ -54,6 +54,18 @@ check "pip downloads the 1.0.0 wheel" "$PYPI_DIR/consumer/bin/pip" download "${P
 check "downloaded wheel matches the uploaded wheel" cmp "$PYPI_DIR/package/dist-1.0.0/lartifactory_test_pkg-1.0.0-py3-none-any.whl" "$PYPI_DIR/downloads/lartifactory_test_pkg-1.0.0-py3-none-any.whl"
 check_fails "pip install without credentials fails" "$PYPI_DIR/consumer/bin/pip" install --disable-pip-version-check -q --no-input --index-url "$REPO_URL/simple/" --trusted-host "$HOST" --force-reinstall "lartifactory-test-pkg"
 
+# Remote and virtual repositories proxying pypi-local
+create_proxies pypi "$REPO_URL/simple"
+VIRTUAL_INDEX="$SCHEME://lat-reader:$READER_TOKEN@$HOST_PORT/pypi/pypi-virtual/simple/"
+VIRTUAL_PAGE="$(curl -sS -u "lat-reader:$READER_TOKEN" -H "Accept: text/html" "$ARTIFACTORY_URL/pypi/pypi-virtual/simple/lartifactory-test-pkg/")"
+check_contains "virtual project page links the files below the virtual repository" "../../packages/lartifactory-test-pkg/lartifactory_test_pkg-1.0.0-py3-none-any.whl#sha256=" "$VIRTUAL_PAGE"
+check "pip installs lartifactory-test-pkg==1.0.0 through the virtual repository" "$PYPI_DIR/consumer/bin/pip" install --disable-pip-version-check -q --index-url "$VIRTUAL_INDEX" --trusted-host "$HOST" --force-reinstall "lartifactory-test-pkg==1.0.0"
+check_equals "package installed through the virtual repository works" "hello from lartifactory-test-pkg 1.0.0" "$("$PYPI_DIR/consumer/bin/python" -c 'import lartifactory_test_pkg; print(lartifactory_test_pkg.hello())')"
+check "pip downloads the 1.1.0 wheel through the remote repository" "$PYPI_DIR/consumer/bin/pip" download --disable-pip-version-check -q --index-url "$SCHEME://lat-reader:$READER_TOKEN@$HOST_PORT/pypi/pypi-remote/simple/" --trusted-host "$HOST" --only-binary :all: --no-deps -d "$PYPI_DIR/remote-downloads" "lartifactory-test-pkg==1.1.0"
+check "wheel of the remote repository matches the uploaded wheel" cmp "$PYPI_DIR/package/dist/lartifactory_test_pkg-1.1.0-py3-none-any.whl" "$PYPI_DIR/remote-downloads/lartifactory_test_pkg-1.1.0-py3-none-any.whl"
+check_contains "cached files are listed in the remote repository" '"name":"lartifactory-test-pkg"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/pypi-remote/packages")"
+check_fails "twine upload to the virtual repository is rejected" "$TWINE" upload --non-interactive --repository-url "$ARTIFACTORY_URL/pypi/pypi-virtual/" -u __token__ -p "$CI_TOKEN" dist/*
+
 # List and delete
 PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/pypi-local/packages")"
 check_contains "package api lists the project" '"name":"lartifactory-test-pkg"' "$PACKAGES"

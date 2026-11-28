@@ -8,7 +8,7 @@ import {latestLabel} from '../inventory';
 import {href, navigate, versionHref} from '../router';
 import {useSession} from '../session';
 import {ociImage, setupSnippets} from '../setup';
-import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Permission, type Repository, type Setting} from '../types';
+import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
@@ -175,7 +175,8 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 	// The files of a package are only loaded once it is opened
 	const detail = useAsync(() => (open ? api.pkg(repository.name, pkg.name) : Promise.resolve(null)), [open, repository.name, pkg.name]);
 	const files = detail.data?.files ?? [];
-	const canDelete = includesLevel(repository.access, 'DELETE') && repository.kind === 'LOCAL';
+	// Cached versions of a remote repository can be deleted as well, they are fetched from the upstream again on the next request
+	const canDelete = includesLevel(repository.access, 'DELETE') && repository.kind !== 'VIRTUAL';
 	const oci = repository.type === 'oci';
 	// OCI versions are digests, they are ordered by publication instead
 	const versions = useMemo(() => [...pkg.versions].sort((a, b) => oci ? b.createdAt.localeCompare(a.createdAt) : compareVersions(b.version, a.version)), [pkg.versions, oci]);
@@ -327,8 +328,9 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 	const [deleting, setDeleting] = useState<FileEntry | null>(null);
 	const [reload, setReload] = useState(0);
 	const tree = useAsync(() => (files ? Promise.resolve(null) : api.tree(repository.name, prefix)), [files, repository.name, prefix, reload]);
-	// Files of a generic repository and cached files of a remote repository are deleted one by one, packages are deleted as a whole
-	const canDelete = includesLevel(repository.access, 'DELETE') && (repository.kind === 'REMOTE' || (repository.kind === 'LOCAL' && repository.type === 'generic'));
+	// Files of a generic repository and cached files of a path based remote repository are deleted one by one, packages are deleted as a whole
+	const pathBased = repository.type === 'maven' || repository.type === 'generic';
+	const canDelete = includesLevel(repository.access, 'DELETE') && ((repository.kind === 'REMOTE' && pathBased) || (repository.kind === 'LOCAL' && repository.type === 'generic'));
 	
 	const {folders, entries} = useMemo(() => {
 		if (files) {
@@ -662,7 +664,7 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 		<Card title="Remote (proxy)">
 			<form className="form" onSubmit={save}>
 				<p className="muted small">This repository is read-only, artifacts are fetched from the upstream on demand.</p>
-				<Field label="Upstream URL"><input value={url} onChange={event => setUrl(event.target.value)} required maxLength={1024}/></Field>
+				<Field label="Upstream URL" hint={UPSTREAM_HINTS[repository.type]}><input value={url} onChange={event => setUrl(event.target.value)} required maxLength={1024} placeholder={UPSTREAM_EXAMPLES[repository.type]}/></Field>
 				<Field label="Upstream username" hint="Leave empty for an anonymous upstream"><input value={username} onChange={event => setUsername(event.target.value)} autoComplete="off"/></Field>
 				<Field label="Upstream password" hint={remote.hasPassword ? 'A password is stored, leave empty to keep it' : 'Optional'}>
 					<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" disabled={!username.trim()}
