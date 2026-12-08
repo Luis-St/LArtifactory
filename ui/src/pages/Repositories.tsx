@@ -100,7 +100,7 @@ export function Repositories() {
 									</span>
 									</td>
 									<td className="shrink"><TypeBadge type={repository.type}/></td>
-									<td className="muted">{repository.description || <span className="faint">—</span>}</td>
+									<td className="muted">{repository.description}</td>
 									<td className="shrink">
 									<span className="cell-inline">
 										{repository.publicRead ? <Badge tone="success">public</Badge> : <Badge>private</Badge>}

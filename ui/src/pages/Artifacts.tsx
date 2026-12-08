@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {api, downloadFile} from '../api';
 import {Icon} from '../components/icons';
 import {Badge, Button, Empty, ErrorBox, PageHeader, SearchField, Spinner, Stat, Stats, Tabs, TYPE_INFO, TypeBadge} from '../components/ui';
@@ -25,6 +25,67 @@ function useDebounced(value: string, delay = 250): string {
 		return () => clearTimeout(timer);
 	}, [value, delay]);
 	return debounced;
+}
+
+/**
+ * Tags of an image, latest first and then the most recently pushed, matching the order of {@link latestLabel}.
+ */
+function ociTags(entry: { tags: Record<string, string>; versions: { version: string; createdAt?: string | null }[] }): string[] {
+	const created = new Map(entry.versions.map(version => [version.version, version.createdAt ?? '']));
+	return Object.keys(entry.tags).sort((a, b) => (a === 'latest' ? -1 : b === 'latest' ? 1 : 0)
+		|| (created.get(entry.tags[b]) ?? '').localeCompare(created.get(entry.tags[a]) ?? '') || compareVersions(b, a));
+}
+
+/**
+ * Shows as many tags as fit into the cell on one line and counts the rest in a "+n" badge, whose title lists all tags.<br>
+ * The tags are measured in a hidden copy, because the visible row only holds the ones that fit.<br>
+ */
+function FittingTags({tags}: { tags: string[] }) {
+	const container = useRef<HTMLDivElement>(null);
+	const measure = useRef<HTMLDivElement>(null);
+	const [visible, setVisible] = useState(tags.length);
+	useLayoutEffect(() => {
+		const element = container.current;
+		const hidden = measure.current;
+		if (!element || !hidden) {
+			return;
+		}
+		const fit = () => {
+			const width = element.clientWidth;
+			const badges = Array.from(hidden.children) as HTMLElement[];
+			const more = badges.pop();
+			const gap = 6;
+			let used = 0;
+			let count = 0;
+			for (const [index, badge] of badges.entries()) {
+				const next = used + (index > 0 ? gap : 0) + badge.offsetWidth;
+				const rest = index < badges.length - 1 ? gap + (more?.offsetWidth ?? 0) : 0;
+				if (next + rest > width) {
+					break;
+				}
+				used = next;
+				count++;
+			}
+			setVisible(Math.max(count, Math.min(1, badges.length)));
+		};
+		fit();
+		const observer = new ResizeObserver(fit);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [tags]);
+	const hiddenCount = tags.length - visible;
+	return (
+		<div className="fitting-tags" ref={container} title={tags.join(', ')}>
+			<div className="fitting-tags-row">
+				{tags.slice(0, visible).map((tag, index) => <Badge key={tag} tone={index === 0 ? 'accent' : 'neutral'}>{tag}</Badge>)}
+				{hiddenCount > 0 && <Badge>+{hiddenCount}</Badge>}
+			</div>
+			<div className="fitting-tags-row fitting-tags-measure" ref={measure} aria-hidden="true">
+				{tags.map(tag => <Badge key={tag}>{tag}</Badge>)}
+				<Badge>+{tags.length}</Badge>
+			</div>
+		</div>
+	);
 }
 
 export function Artifacts({type}: { type: RepositoryType | undefined }) {
@@ -128,12 +189,9 @@ function PackageTable({type, query, repository, empty}: { type: RepositoryType |
 					return (
 						<tr key={`${entry.repository}/${entry.name}`} className="clickable" onClick={() => navigate(target)}>
 							<td>
-								<span className="cell-inline">
-									<a className="name strong" href={target} onClick={event => event.stopPropagation()}>{entry.name}</a>
-									{Object.keys(entry.tags).filter(tag => tag !== 'latest' && tag !== latest).slice(0, 3).map(tag => <Badge key={tag}>{tag}</Badge>)}
-								</span>
+								<a className="name strong" href={target} onClick={event => event.stopPropagation()}>{entry.name}</a>
 							</td>
-							<td>{latest ? <Badge tone="accent">{latest}</Badge> : <span className="faint">—</span>}</td>
+							<td className="tags-cell">{entry.type === 'oci' ? <FittingTags tags={ociTags(entry)}/> : latest && <Badge tone="accent">{latest}</Badge>}</td>
 							<td className="nowrap">
 								<span className="cell-inline">{!type && <TypeBadge type={entry.type}/>}{entry.repository}</span>
 							</td>

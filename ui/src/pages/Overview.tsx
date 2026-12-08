@@ -73,7 +73,7 @@ export function Overview() {
 								<dl className="type-card-stats">
 									<div>
 										<dt>Packages</dt>
-										<dd>{type.type === 'generic' ? '—' : formatNumber(type.packages)}</dd>
+										<dd>{type.type === 'generic' ? '' : formatNumber(type.packages)}</dd>
 									</div>
 									<div>
 										<dt>Versions</dt>

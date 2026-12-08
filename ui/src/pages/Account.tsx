@@ -46,7 +46,7 @@ export function Account() {
 					</div>
 					<div>
 						<dt>Active tokens</dt>
-						<dd>{signedInWithToken ? '—' : tokens.data ? activeTokens.length : '…'}</dd>
+						<dd>{signedInWithToken ? '' : tokens.data ? activeTokens.length : '…'}</dd>
 					</div>
 					<div>
 						<dt>Access</dt>

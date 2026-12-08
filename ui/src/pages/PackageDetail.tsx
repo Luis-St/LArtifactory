@@ -113,7 +113,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 			/>
 			
 			<Stats>
-				<Stat label={oci ? 'Latest tag' : 'Latest version'} value={latestLabel(repo.type, pkg) ?? '—'}/>
+				<Stat label={oci ? 'Latest tag' : 'Latest version'} value={latestLabel(repo.type, pkg) ?? ''}/>
 				<Stat label="Versions" value={formatNumber(pkg.versions.length)}/>
 				<Stat label="Files" value={files.data ? formatNumber(packageFiles.length) : '…'}/>
 				<Stat label="Storage" value={files.data ? formatBytes(totalSize) : '…'}/>
@@ -162,7 +162,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 											</span>
 										</td>
 										<td className="muted nowrap" title={formatDate(version.createdAt)}>{formatRelative(version.createdAt)}</td>
-										<td className="muted">{version.createdBy ?? '—'}</td>
+										<td className="muted">{version.createdBy ?? ''}</td>
 										<td className="num">{filesByVersion[version.version]?.length ?? 0}</td>
 										<td className="num">{formatBytes(sizeOf(version.version))}</td>
 										<td className="num" title={version.lastDownloadedAt ? `Last downloaded ${formatDate(version.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(version.downloads)}</td>
@@ -193,7 +193,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 							<dt>Published</dt>
 							<dd>{formatDate(selected.createdAt)}</dd>
 							<dt>By</dt>
-							<dd>{selected.createdBy ?? '—'}</dd>
+							<dd>{selected.createdBy ?? ''}</dd>
 							<dt>Downloads</dt>
 							<dd>{formatNumber(selected.downloads)}{selected.lastDownloadedAt ? `, last ${formatRelative(selected.lastDownloadedAt)}` : ''}</dd>
 							{selectedTags.length > 0 && <>

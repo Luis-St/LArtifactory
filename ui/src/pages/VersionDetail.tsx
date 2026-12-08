@@ -125,7 +125,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 			
 			<Stats>
 				<Stat label="Published" value={formatRelative(entry.createdAt)} hint={formatDate(entry.createdAt)}/>
-				<Stat label="Published by" value={entry.createdBy ?? '—'}/>
+				<Stat label="Published by" value={entry.createdBy ?? ''}/>
 				<Stat label="Files" value={files.data ? formatNumber(versionFiles.length) : '…'}/>
 				<Stat label="Size" value={files.data ? formatBytes(size) : '…'}/>
 				<Stat label="Downloads" value={formatNumber(entry.downloads)} hint={entry.lastDownloadedAt ? `Last ${formatRelative(entry.lastDownloadedAt)}` : 'Never downloaded'}/>
@@ -162,7 +162,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 						<dt>Published</dt>
 						<dd>{formatDate(entry.createdAt)}</dd>
 						<dt>By</dt>
-						<dd>{entry.createdBy ?? '—'}</dd>
+						<dd>{entry.createdBy ?? ''}</dd>
 						<dt>Last download</dt>
 						<dd>{entry.lastDownloadedAt ? formatDate(entry.lastDownloadedAt) : 'Never'}</dd>
 						{tags.length > 0 && <>

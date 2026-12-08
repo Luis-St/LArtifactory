@@ -231,7 +231,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 										</span>
 									</td>
 									<td className="muted shrink" title={formatDate(version.createdAt)}>{formatRelative(version.createdAt)}</td>
-									<td className="muted shrink">{version.createdBy ?? '—'}</td>
+									<td className="muted shrink">{version.createdBy ?? ''}</td>
 									<td className="num shrink" title={version.lastDownloadedAt ? `Last downloaded ${formatDate(version.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(version.downloads)}</td>
 									<td>
 										<div className="file-chips">
@@ -245,7 +245,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 													<span className="muted">{formatBytes(file.size)}</span>
 												</button>
 											))}
-											{versionFiles.length === 0 && <span className="faint">{detail.data ? '—' : '…'}</span>}
+											{versionFiles.length === 0 && !detail.data && <span className="faint">…</span>}
 										</div>
 									</td>
 									<td className="actions">

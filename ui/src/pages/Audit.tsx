@@ -85,7 +85,7 @@ function shortId(value: string): string {
 function AuditTarget({entry}: { entry: AuditEntry }) {
 	const target = entry.target;
 	if (!target) {
-		return <span className="faint">—</span>;
+		return null;
 	}
 	if (entry.action.startsWith('repository.') && REPOSITORY_TYPES.includes(target as RepositoryType)) {
 		return <TypeBadge type={target as RepositoryType}/>;
@@ -228,7 +228,7 @@ export function Audit() {
 								<td className="shrink"><Badge tone={actionTone(entry.action)} title={entry.action}>{ACTIONS.find(candidate => candidate.id === entry.action)?.label ?? entry.action}</Badge></td>
 								<td className="nowrap">{entry.actor ? <button type="button" className="link" onClick={() => setActor(entry.actor!)}>{entry.actor}</button> : <span className="muted">anonymous</span>}</td>
 								<td className="nowrap">{entry.repository && entry.repository !== '*' ? <button type="button" className="link" onClick={() => setRepository(entry.repository!)}>{entry.repository}</button> :
-									<span className="faint">{entry.repository ?? '—'}</span>}</td>
+									<span className="faint">{entry.repository}</span>}</td>
 								<td><AuditTarget entry={entry}/></td>
 								<td><AuditDetail detail={entry.detail}/></td>
 								<td className="muted small nowrap tabular">{formatIp(entry.ip)}</td>

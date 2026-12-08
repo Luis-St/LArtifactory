@@ -22,14 +22,14 @@ export function formatDownloads(count: number): string {
 
 export function formatDate(value: string | null | undefined): string {
 	if (!value) {
-		return '—';
+		return '';
 	}
 	return new Date(value).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 }
 
 export function formatRelative(value: string | null | undefined): string {
 	if (!value) {
-		return '—';
+		return '';
 	}
 	const seconds = (Date.now() - new Date(value).getTime()) / 1000;
 	const steps: [number, Intl.RelativeTimeFormatUnit][] = [[60, 'second'], [60, 'minute'], [24, 'hour'], [30, 'day'], [12, 'month'], [Infinity, 'year']];
@@ -90,7 +90,7 @@ export function fileName(path: string): string {
  */
 export function formatIp(value: string | null | undefined): string {
 	if (!value) {
-		return '—';
+		return '';
 	}
 	const ip = value.replace(/^\[|]$/g, '');
 	if (!ip.includes(':')) {
