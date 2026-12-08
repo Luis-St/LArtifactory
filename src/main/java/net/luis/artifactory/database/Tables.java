@@ -57,6 +57,7 @@ public final class Tables {
 	public static final SqlColumn<RepositoryEntity, Boolean> REPOSITORY_PUBLIC_READ = REPOSITORIES.column("public_read", SqlTypes.BOOLEAN, RepositoryEntity::publicRead, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RepositoryEntity, Boolean> REPOSITORY_ALLOW_REDEPLOY = REPOSITORIES.column("allow_redeploy", SqlTypes.BOOLEAN, RepositoryEntity::allowRedeploy, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RepositoryEntity, Instant> REPOSITORY_CREATED_AT = REPOSITORIES.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), RepositoryEntity::createdAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<RepositoryEntity, String> REPOSITORY_MUTABLE_TAGS = REPOSITORIES.column("mutable_tags", SqlTypes.TEXT, RepositoryEntity::mutableTags);
 	
 	public static final SqlTable<RepositoryKindEntity> REPOSITORY_KINDS = SqlTable.create(RepositoryKindEntity.class, "repository_kinds");
 	public static final SqlColumn<RepositoryKindEntity, String> KIND_REPOSITORY = REPOSITORY_KINDS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), RepositoryKindEntity::repository, col -> col.primaryKey().notNull());

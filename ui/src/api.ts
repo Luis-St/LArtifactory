@@ -182,6 +182,7 @@ export const api = {
 		description?: string;
 		publicRead: boolean;
 		allowRedeploy: boolean;
+		mutableTags?: string[];
 		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string; upstreamKey?: string };
 		members?: string[];
 	}) => request<Repository>('POST', '/api/repositories', body),
@@ -189,6 +190,7 @@ export const api = {
 		description?: string;
 		publicRead?: boolean;
 		allowRedeploy?: boolean;
+		mutableTags?: string[];
 		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string; upstreamKey?: string };
 		members?: string[];
 	}) => request<Repository>('PATCH', `/api/repositories/${enc(name)}`, body),

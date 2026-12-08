@@ -10,6 +10,7 @@ import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.ArtifactService;
+import net.luis.artifactory.repository.MutableTags;
 import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
@@ -705,11 +706,19 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	/**
+	 * Whether an existing tag of the repository can be moved to another manifest, either because the repository allows redeploys
+	 * or because the tag matches one of its mutable tag patterns (e.g. {@code latest}).<br>
+	 */
+	private static boolean canMoveTag(@NonNull RepositoryEntity repository, @NonNull String tag) {
+		return repository.allowRedeploy() || MutableTags.parse(repository.mutableTags()).matches(tag);
+	}
+	
+	/**
 	 * Records a manifest after checking that its references exist, and points the tag to it, the caller holds the read lock of the references.<br>
 	 *
 	 * @param tag The tag, null for a manifest pushed by digest
 	 * @return The metadata of the manifest
-	 * @throws HttpError 409 if the tag points to another manifest and the repository does not allow redeploys
+	 * @throws HttpError 409 if the tag points to another manifest, the repository does not allow redeploys and the tag is not mutable
 	 */
 	@NonNull
 	private ObjectNode recordManifest(@NonNull RepositoryEntity repository, @NonNull String image, @Nullable String tag, @Nullable Principal principal, byte @NonNull [] body, @NonNull String digest,
@@ -717,10 +726,10 @@ public class OciHandler extends FormatHandler {
 		ObjectNode metadata = this.validateReferences(repository, image, manifest, mediaType);
 		metadata.put("size", body.length);
 		
-		if (tag != null && !repository.allowRedeploy()) {
+		if (tag != null && !canMoveTag(repository, tag)) {
 			String current = this.services.packages().tags(repository.name(), image).get(tag);
 			if (current != null && !current.equals(digest)) {
-				throw error(409, "DENIED", "Tag " + tag + " already exists, the repository does not allow redeploys");
+				throw error(409, "DENIED", "Tag " + tag + " already exists, the repository does not allow redeploys and the tag matches none of its mutable tag patterns");
 			}
 		}
 		
@@ -1729,7 +1738,8 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	/**
-	 * Points the tags of the source to the promoted manifest, an existing tag of another manifest is only moved if the target allows redeploys.<br>
+	 * Points the tags of the source to the promoted manifest, an existing tag of another manifest is only moved if the target allows redeploys
+	 * or the tag matches one of its mutable tag patterns.<br>
 	 */
 	@Override
 	protected boolean promoteTags(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
@@ -1742,8 +1752,8 @@ public class OciHandler extends FormatHandler {
 			if (Objects.equals(existing, plan.version())) {
 				continue;
 			}
-			if (existing != null && !target.allowRedeploy()) {
-				throw HttpError.conflict("Tag " + tag + " of " + image + " already exists in repository " + target.name() + ", the repository does not allow redeploys");
+			if (existing != null && !canMoveTag(target, tag)) {
+				throw HttpError.conflict("Tag " + tag + " of " + image + " already exists in repository " + target.name() + ", the repository does not allow redeploys and the tag matches none of its mutable tag patterns");
 			}
 			this.services.packages().setTag(work, target.name(), image, tag, Objects.requireNonNull(plan.version()));
 			changed = true;

@@ -11,5 +11,6 @@ public record RepositoryEntity(
 	@Nullable String description,
 	boolean publicRead,
 	boolean allowRedeploy,
-	@NonNull Instant createdAt
+	@NonNull Instant createdAt,
+	@Nullable String mutableTags
 ) {}

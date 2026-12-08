@@ -71,8 +71,9 @@ public class RepositoryService {
 	 * repository, its members, all in one transaction.<br>
 	 */
 	@NonNull
-	public RepositoryEntity create(@NonNull String name, @NonNull RepositoryType type, @NonNull RepositoryClass kind, @Nullable String description, boolean publicRead, boolean allowRedeploy, @Nullable RemoteConfigEntity remote, @NonNull List<String> members) throws SqlException {
-		RepositoryEntity repository = new RepositoryEntity(name, type.id(), description, publicRead, allowRedeploy, Instant.now());
+	public RepositoryEntity create(@NonNull String name, @NonNull RepositoryType type, @NonNull RepositoryClass kind, @Nullable String description, boolean publicRead, boolean allowRedeploy, @NonNull List<String> mutableTags,
+								   @Nullable RemoteConfigEntity remote, @NonNull List<String> members) throws SqlException {
+		RepositoryEntity repository = new RepositoryEntity(name, type.id(), description, publicRead, allowRedeploy, Instant.now(), MutableTags.format(mutableTags));
 		this.database.inTransaction(transaction -> {
 			transaction.from(REPOSITORIES).insert(repository).execute();
 			transaction.from(REPOSITORY_KINDS).insert(new RepositoryKindEntity(name, kind.name())).execute();
@@ -92,7 +93,7 @@ public class RepositoryService {
 	
 	@NonNull
 	public RepositoryEntity create(@NonNull String name, @NonNull RepositoryType type, @Nullable String description, boolean publicRead, boolean allowRedeploy) throws SqlException {
-		return this.create(name, type, RepositoryClass.LOCAL, description, publicRead, allowRedeploy, null, List.of());
+		return this.create(name, type, RepositoryClass.LOCAL, description, publicRead, allowRedeploy, List.of(), null, List.of());
 	}
 	
 	/**
@@ -124,10 +125,13 @@ public class RepositoryService {
 	
 	/**
 	 * Applies an update in one transaction: the general settings, and the upstream configuration or the members if given.<br>
+	 *
+	 * @param mutableTags The validated mutable tag patterns, null to keep them, empty to remove them
 	 */
-	public void update(@NonNull String name, @Nullable String description, @Nullable Boolean publicRead, @Nullable Boolean allowRedeploy, @Nullable RemoteConfigEntity remote, @Nullable List<String> members) throws SqlException {
+	public void update(@NonNull String name, @Nullable String description, @Nullable Boolean publicRead, @Nullable Boolean allowRedeploy, @Nullable List<String> mutableTags,
+					   @Nullable RemoteConfigEntity remote, @Nullable List<String> members) throws SqlException {
 		this.database.inTransaction(transaction -> {
-			if (description != null || publicRead != null || allowRedeploy != null) {
+			if (description != null || publicRead != null || allowRedeploy != null || mutableTags != null) {
 				var update = transaction.from(REPOSITORIES).update();
 				if (description != null) {
 					update = update.set(REPOSITORY_DESCRIPTION, description);
@@ -137,6 +141,9 @@ public class RepositoryService {
 				}
 				if (allowRedeploy != null) {
 					update = update.set(REPOSITORY_ALLOW_REDEPLOY, allowRedeploy);
+				}
+				if (mutableTags != null) {
+					update = update.set(REPOSITORY_MUTABLE_TAGS, MutableTags.format(mutableTags));
 				}
 				update.where(Sql.equalTo(REPOSITORY_NAME, name)).execute();
 			}

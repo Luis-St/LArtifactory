@@ -10,7 +10,7 @@ import {latestLabel} from '../inventory';
 import {href, navigate, versionHref} from '../router';
 import {useSession} from '../session';
 import {ociImage, setupSnippets} from '../setup';
-import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT} from '../types';
+import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, MUTABLE_TAGS_HINT, parseTagPatterns, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
@@ -555,17 +555,22 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
 	const [description, setDescription] = useState(repository.description ?? '');
 	const [publicRead, setPublicRead] = useState(repository.publicRead);
 	const [allowRedeploy, setAllowRedeploy] = useState(repository.allowRedeploy);
+	const [mutableTags, setMutableTags] = useState(repository.mutableTags.join(', '));
+	const tagPatterns = parseTagPatterns(mutableTags);
+	const tagsChanged = tagPatterns.join('\n') !== repository.mutableTags.join('\n');
+	const showTags = repository.type === 'oci' && repository.kind === 'LOCAL';
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [deleting, setDeleting] = useState(false);
-	const dirty = description !== (repository.description ?? '') || publicRead !== repository.publicRead || allowRedeploy !== repository.allowRedeploy;
+	const dirty = description !== (repository.description ?? '') || publicRead !== repository.publicRead || allowRedeploy !== repository.allowRedeploy || tagsChanged;
 	
 	const save = async (event: FormEvent) => {
 		event.preventDefault();
 		setBusy(true);
 		setError(undefined);
 		try {
-			await api.updateRepository(repository.name, {description, publicRead, allowRedeploy: allowRedeploy && !IMMUTABLE_TYPES.includes(repository.type)});
+			await api.updateRepository(repository.name, {description, publicRead, allowRedeploy: allowRedeploy && !IMMUTABLE_TYPES.includes(repository.type),
+				mutableTags: showTags && tagsChanged ? tagPatterns : undefined});
 			notify('Repository settings saved');
 			onSaved();
 		} catch (e) {
@@ -586,6 +591,11 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
 					<Field label="Description"><input value={description} onChange={event => setDescription(event.target.value)}/></Field>
 					<Toggle checked={publicRead} onChange={setPublicRead} label="Public read" description="Anyone can download without credentials"/>
 					{!IMMUTABLE_TYPES.includes(repository.type) && <Toggle checked={allowRedeploy} onChange={setAllowRedeploy} label="Allow redeploy" description="Released versions can be overwritten"/>}
+					{showTags && !allowRedeploy && (
+						<Field label="Mutable tags" hint={MUTABLE_TAGS_HINT}>
+							<input value={mutableTags} onChange={event => setMutableTags(event.target.value)} placeholder="latest" autoComplete="off"/>
+						</Field>
+					)}
 					{error && <ErrorBox error={error}/>}
 					<div><Button variant="primary" type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save changes'}</Button></div>
 				</form>

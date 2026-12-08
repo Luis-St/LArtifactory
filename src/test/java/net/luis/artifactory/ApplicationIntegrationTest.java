@@ -517,6 +517,38 @@ class ApplicationIntegrationTest {
 	}
 	
 	@Test
+	void ociMutableTagsCanBeMovedWithoutRedeploys() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(400, this.send("POST", "/api/repositories", admin, "{\"name\":\"maven-tags\",\"type\":\"maven\",\"mutableTags\":[\"latest\"]}").statusCode(), "only oci has tags");
+		assertEquals(400, this.send("POST", "/api/repositories", admin, "{\"name\":\"oci-bad-tags\",\"type\":\"oci\",\"mutableTags\":[\"team/latest\"]}").statusCode(), "a pattern must fit a tag");
+		HttpResponse<String> created = this.send("POST", "/api/repositories", admin, "{\"name\":\"oci-tags\",\"type\":\"oci\",\"mutableTags\":[\" latest \",\"*-dev\",\"latest\"]}");
+		assertEquals(201, created.statusCode(), created.body());
+		assertEquals("[\"latest\",\"*-dev\"]", Json.parse(created.body()).get("mutableTags").toString());
+		
+		byte[] config = "{}".getBytes(StandardCharsets.UTF_8);
+		String configDigest = sha256(config);
+		assertEquals(201, this.sendBytes("POST", URI.create(this.base + "/v2/oci-tags/app/blobs/uploads/?digest=" + configDigest), admin, null, config).statusCode());
+		String manifestType = "application/vnd.oci.image.manifest.v1+json";
+		String first = "{\"schemaVersion\":2,\"mediaType\":\"" + manifestType + "\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"" + configDigest + "\",\"size\":" + config.length + "},\"layers\":[]}";
+		String second = first.replace("\"layers\"", "\"annotations\":{\"build\":\"2\"},\"layers\"");
+		for (String tag : List.of("latest", "1.0", "feature-dev")) {
+			assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/" + tag), admin, manifestType, first.getBytes(StandardCharsets.UTF_8)).statusCode());
+		}
+		assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/latest"), admin, manifestType, second.getBytes(StandardCharsets.UTF_8)).statusCode(), "latest is mutable");
+		assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/feature-dev"), admin, manifestType, second.getBytes(StandardCharsets.UTF_8)).statusCode(), "*-dev is mutable");
+		assertEquals(409, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/1.0"), admin, manifestType, second.getBytes(StandardCharsets.UTF_8)).statusCode(), "release tags stay immutable");
+		assertEquals(second, this.send("GET", "/v2/oci-tags/app/manifests/latest", admin, null).body());
+		assertEquals(first, this.send("GET", "/v2/oci-tags/app/manifests/1.0", admin, null).body());
+		
+		// Removing the patterns makes latest immutable again, omitting them keeps them
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci-tags", admin, "{\"description\":\"tags\"}").statusCode());
+		assertEquals("[\"latest\",\"*-dev\"]", Json.parse(this.send("GET", "/api/repositories/oci-tags", admin, null).body()).get("mutableTags").toString());
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci-tags", admin, "{\"mutableTags\":[]}").statusCode());
+		assertEquals("[]", Json.parse(this.send("GET", "/api/repositories/oci-tags", admin, null).body()).get("mutableTags").toString());
+		assertEquals(409, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/latest"), admin, manifestType, first.getBytes(StandardCharsets.UTF_8)).statusCode());
+	}
+	
+	@Test
 	void ociTokenFlowAllowsAnonymousPullFromPublicRepositories() throws Exception {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"oci-public\",\"type\":\"oci\",\"publicRead\":true}").statusCode());

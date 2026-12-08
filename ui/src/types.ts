@@ -103,6 +103,8 @@ export interface Repository {
 	description: string | null;
 	publicRead: boolean;
 	allowRedeploy: boolean;
+	/** Tag patterns of an OCI repository whose tags can be moved without allowing redeploys, e.g. latest. */
+	mutableTags: string[];
 	createdAt: string;
 	url: string;
 	kind: RepositoryClass;
@@ -439,4 +441,12 @@ export interface UploadResult {
 	paths: string[];
 	/** Whether something was stored, false if the identical files were already stored. */
 	created: boolean;
+}
+
+/** The hint of the mutable tag patterns of an OCI repository. */
+export const MUTABLE_TAGS_HINT = 'Comma separated tags that can be pushed again although redeploys are off, * matches any characters and ? one character, e.g. latest, nightly, *-dev';
+
+/** Splits the comma or whitespace separated mutable tag patterns of an input. */
+export function parseTagPatterns(text: string): string[] {
+	return [...new Set(text.split(/[\s,]+/).map(pattern => pattern.trim()).filter(pattern => pattern.length > 0))];
 }

@@ -268,7 +268,13 @@ public final class Migrations {
 				.column(DOCUMENT_EXTRACTED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
 				.primaryKey(DOCUMENT_REPOSITORY, DOCUMENT_PACKAGE, DOCUMENT_VERSION)
 			);
-		}, (builder, _) -> builder.dropTable(PACKAGE_DOCUMENTS))
+		}, (builder, _) -> builder.dropTable(PACKAGE_DOCUMENTS)),
+		migration(Version.of(2, 6, 0), "Tag patterns of OCI repositories whose tags can be moved without allowing redeploys", (builder, schema) -> {
+			// The baseline creates the repositories with all of their current columns, only a database created before has to add it
+			if (!schema.hasColumn(REPOSITORIES.name(), REPOSITORY_MUTABLE_TAGS.name())) {
+				builder.addColumn(REPOSITORY_MUTABLE_TAGS, SqlTypes.TEXT);
+			}
+		}, (builder, _) -> builder.dropColumn(REPOSITORY_MUTABLE_TAGS))
 	);
 	
 	private Migrations() {}

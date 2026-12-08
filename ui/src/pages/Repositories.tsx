@@ -7,7 +7,7 @@ import {loadSummary} from '../inventory';
 import {useAsync} from '../hooks';
 import {href, navigate} from '../router';
 import {useSession} from '../session';
-import {canAdminister, IMMUTABLE_TYPES, PROXYABLE_TYPES, type Repository, REPOSITORY_TYPES, type RepositoryClass, type RepositorySummary, type RepositoryType, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT, visibleTypes} from '../types';
+import {canAdminister, IMMUTABLE_TYPES, MUTABLE_TAGS_HINT, parseTagPatterns, PROXYABLE_TYPES, type Repository, REPOSITORY_TYPES, type RepositoryClass, type RepositorySummary, type RepositoryType, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT, visibleTypes} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging} from '../components/paging';
@@ -185,6 +185,7 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 	const [description, setDescription] = useState('');
 	const [publicRead, setPublicRead] = useState(false);
 	const [allowRedeploy, setAllowRedeploy] = useState(false);
+	const [mutableTags, setMutableTags] = useState('');
 	const [remoteUrl, setRemoteUrl] = useState('');
 	const [cacheEnabled, setCacheEnabled] = useState(true);
 	const [remoteUser, setRemoteUser] = useState('');
@@ -210,6 +211,7 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 				description: description.trim() || undefined,
 				publicRead,
 				allowRedeploy: allowRedeploy && !IMMUTABLE_TYPES.includes(type),
+				mutableTags: kind === 'LOCAL' && type === 'oci' ? parseTagPatterns(mutableTags) : undefined,
 				remote: kind === 'REMOTE' ? {
 					url: remoteUrl.trim(),
 					cacheEnabled,
@@ -297,6 +299,11 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 				)}
 				
 				{kind === 'LOCAL' && !IMMUTABLE_TYPES.includes(type) && <Toggle checked={allowRedeploy} onChange={setAllowRedeploy} label="Allow redeploy" description="Released versions can be overwritten (not recommended)"/>}
+				{kind === 'LOCAL' && type === 'oci' && !allowRedeploy && (
+					<Field label="Mutable tags" hint={MUTABLE_TAGS_HINT}>
+						<input value={mutableTags} onChange={event => setMutableTags(event.target.value)} placeholder="latest" autoComplete="off"/>
+					</Field>
+				)}
 				<Toggle checked={publicRead} onChange={setPublicRead} label="Public read" description="Anyone can download without credentials"/>
 				{error && <ErrorBox error={error}/>}
 				<div className="modal-footer">

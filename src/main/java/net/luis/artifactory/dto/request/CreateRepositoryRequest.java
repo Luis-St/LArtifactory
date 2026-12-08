@@ -10,6 +10,7 @@ public record CreateRepositoryRequest(
 	@Nullable String description,
 	@Nullable Boolean publicRead,
 	@Nullable Boolean allowRedeploy,
+	@Nullable List<String> mutableTags,
 	@Nullable Remote remote,
 	@Nullable List<String> members
 ) {

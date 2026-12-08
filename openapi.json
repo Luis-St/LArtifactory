@@ -2,7 +2,7 @@
   "openapi" : "3.1.0",
   "info" : {
     "title" : "LArtifactory",
-    "version" : "2.0.0",
+    "version" : "2.1.0",
     "description" : "Artifact repository management API"
   },
   "paths" : {
@@ -2821,6 +2821,12 @@
           "allowRedeploy" : {
             "type" : "boolean"
           },
+          "mutableTags" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "remote" : {
             "$ref" : "#/components/schemas/Remote"
           },
@@ -3063,6 +3069,12 @@
           },
           "allowRedeploy" : {
             "type" : "boolean"
+          },
+          "mutableTags" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           },
           "remote" : {
             "$ref" : "#/components/schemas/Remote"
@@ -3646,6 +3658,12 @@
           },
           "allowRedeploy" : {
             "type" : "boolean"
+          },
+          "mutableTags" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           },
           "createdAt" : {
             "type" : "string",

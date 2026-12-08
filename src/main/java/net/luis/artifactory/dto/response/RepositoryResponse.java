@@ -2,6 +2,7 @@ package net.luis.artifactory.dto.response;
 
 import net.luis.artifactory.database.entity.RemoteConfigEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
+import net.luis.artifactory.repository.MutableTags;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -14,6 +15,7 @@ public record RepositoryResponse(
 	@Nullable String description,
 	boolean publicRead,
 	boolean allowRedeploy,
+	@NonNull List<String> mutableTags,
 	@NonNull Instant createdAt,
 	@NonNull String url,
 	@NonNull String kind,
@@ -28,10 +30,11 @@ public record RepositoryResponse(
 	 * @param access The highest access level of the caller (READ, WRITE or DELETE), null for an anonymous reader of a public repository
 	 * @param restricted Whether the access level only applies to the packages or paths of patterns of the grants of the caller
 	 * @param maxSize The storage quota in bytes, null for no limit
+	 * @param mutableTags The tag patterns of an OCI repository whose tags can be moved although the repository does not allow redeploys
 	 */
 	@NonNull
 	public static RepositoryResponse of(@NonNull RepositoryEntity entity, @NonNull String url, @NonNull String kind, @Nullable RemoteInfo remote, @NonNull List<String> members, @Nullable String access, boolean restricted, @Nullable Long maxSize) {
-		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), entity.createdAt(), url, kind, remote, members, access, restricted, maxSize);
+		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), MutableTags.parse(entity.mutableTags()).patterns(), entity.createdAt(), url, kind, remote, members, access, restricted, maxSize);
 	}
 	
 	/**

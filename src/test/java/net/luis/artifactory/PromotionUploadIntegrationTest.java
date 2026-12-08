@@ -348,6 +348,10 @@ class PromotionUploadIntegrationTest {
 		this.expect(200, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "latest"), List.of(new Part("file", "layout.tar", tar(layout)))));
 		// The tag of another image is not moved in a repository without redeploys
 		this.expect(409, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "latest"), List.of(new Part("file", "demo.tar", tar(legacy)))));
+		// unless the tag matches a mutable tag pattern of the repository
+		this.expect(200, this.send("PATCH", "/api/repositories/up-oci", this.admin, "{\"mutableTags\":[\"lat*\"]}"));
+		this.expect(201, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "latest"), List.of(new Part("file", "demo.tar", tar(legacy)))));
+		this.expect(409, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "2.0"), List.of(new Part("file", "demo.tar", tar(legacy)))));
 		this.expect(400, this.upload("up-oci", this.admin, Map.of("image", "team/broken"), List.of(new Part("file", "broken.tar", tar(Map.of("readme.txt", utf8("no image")))))));
 	}
 

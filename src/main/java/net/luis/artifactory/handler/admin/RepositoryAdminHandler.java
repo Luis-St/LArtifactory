@@ -125,6 +125,29 @@ public class RepositoryAdminHandler {
 		}
 	}
 	
+	/**
+	 * Validates the mutable tag patterns of a request, only OCI repositories have tags that are protected like releases.<br>
+	 * The tags of npm are moved freely and the other types have no tags, so patterns for them are rejected instead of silently ignored.<br>
+	 *
+	 * @return The validated patterns, null if the request does not change them
+	 */
+	@Nullable
+	private static List<String> validateMutableTags(@NonNull RepositoryType type, @Nullable List<String> mutableTags) {
+		if (mutableTags == null) {
+			return null;
+		}
+		List<String> patterns;
+		try {
+			patterns = MutableTags.validate(mutableTags);
+		} catch (IllegalArgumentException e) {
+			throw HttpError.badRequest(e.getMessage());
+		}
+		if (!patterns.isEmpty() && type != RepositoryType.OCI) {
+			throw HttpError.badRequest("Only oci repositories support mutable tags");
+		}
+		return patterns;
+	}
+	
 	@OpenApi(
 		summary = "List repositories readable by the caller",
 		operationId = "listRepositories",
@@ -230,6 +253,7 @@ public class RepositoryAdminHandler {
 		}
 		
 		requireRedeploySupported(type, request.allowRedeploy());
+		List<String> mutableTags = validateMutableTags(type, request.mutableTags());
 		boolean remote = request.remote() != null;
 		boolean virtual = request.members() != null;
 		if (remote && virtual) {
@@ -252,7 +276,8 @@ public class RepositoryAdminHandler {
 			remoteConfig = new RemoteConfigEntity(request.name(), Objects.requireNonNull(remoteUrl), Boolean.TRUE.equals(config.cacheEnabled()), blankToNull(config.username()), blankToNull(config.password()), upstreamKey);
 		}
 		List<String> members = virtual ? normalizeMembers(Objects.requireNonNull(request.members())) : List.of();
-		RepositoryEntity repository = this.services.repositories().create(request.name(), type, kind, request.description(), Boolean.TRUE.equals(request.publicRead()), Boolean.TRUE.equals(request.allowRedeploy()), remoteConfig, members);
+		RepositoryEntity repository = this.services.repositories().create(request.name(), type, kind, request.description(), Boolean.TRUE.equals(request.publicRead()), Boolean.TRUE.equals(request.allowRedeploy()),
+			mutableTags == null ? List.of() : mutableTags, remoteConfig, members);
 		String kindName = kind.name().toLowerCase(Locale.ROOT);
 		this.services.audit().record(principal.username(), AuditService.REPOSITORY_CREATE, repository.name(), type.id(), Requests.clientIp(ctx, this.services.config()), kindName + (repository.publicRead() ? ", publicRead" : ""));
 		this.services.webhooks().dispatch(WebhookService.REPOSITORY_CREATED, repository.name(), type.id());
@@ -275,6 +300,7 @@ public class RepositoryAdminHandler {
 		UpdateRepositoryRequest request = ctx.bodyAsClass(UpdateRepositoryRequest.class);
 		RepositoryType type = Objects.requireNonNull(RepositoryType.byId(repository.type()));
 		requireRedeploySupported(type, request.allowRedeploy());
+		List<String> mutableTags = validateMutableTags(type, request.mutableTags());
 		
 		// Everything is validated before anything is written, a rejected request leaves the repository unchanged
 		RepositoryClass kind = this.services.repositories().classOf(repository.name());
@@ -305,7 +331,7 @@ public class RepositoryAdminHandler {
 				throw HttpError.badRequest("A virtual repository can not be its own member");
 			}
 		}
-		this.services.repositories().update(repository.name(), request.description(), request.publicRead(), request.allowRedeploy(), remote, members);
+		this.services.repositories().update(repository.name(), request.description(), request.publicRead(), request.allowRedeploy(), mutableTags, remote, members);
 		this.services.audit().record(principal.username(), AuditService.REPOSITORY_UPDATE, repository.name(), null, Requests.clientIp(ctx, this.services.config()), null);
 		ctx.json(this.response(ctx, principal, Objects.requireNonNull(this.services.repositories().get(repository.name()))));
 	}

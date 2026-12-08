@@ -16,7 +16,7 @@ class RepositoryAccessTest {
 	private static final Principal USER = new Principal("dev", false, null);
 	
 	private static RepositoryEntity repository(String name, String type, boolean publicRead) {
-		return new RepositoryEntity(name, type, null, publicRead, false, Instant.now());
+		return new RepositoryEntity(name, type, null, publicRead, false, Instant.now(), null);
 	}
 	
 	private static GrantEntity grant(String repository, String pattern, AccessLevel level) {

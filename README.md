@@ -541,6 +541,9 @@ A manifest is stored as version `sha256:{digest}` of the package `{image}` and t
 which makes images, versions and tags show up in the web ui like the packages of the other types.
 Tags are immutable like releases, moving an existing tag to another manifest returns `409 Conflict` unless the repository allows redeploys.
 This is stricter than Docker Hub, but a moved tag silently changes what a deployment pulls, so it is opt-in per repository like every other redeploy.
+Floating tags like `latest` are meant to move, so a repository can list them in `mutableTags` instead of allowing every redeploy,
+e.g. `{"mutableTags": ["latest", "nightly", "*-dev"]}` lets these tags move while release tags like `1.2.3` stay immutable.
+`*` matches any characters and `?` one character, an empty list removes the patterns and only `oci` repositories accept them.
 Deleting a manifest removes its tags, its layers stay until the maintenance job removes blobs no manifest references once they are older than a day.
 The age protects a push in progress, which uploads all blobs before its manifest.
 Chunked uploads are kept in memory and in a temporary file, an upload interrupted by a restart of the server has to be started again.
@@ -952,7 +955,7 @@ Debian indexes and Go version lists) is generated from the stored versions and f
 - npm copies the dist tags of the source that point to the version, `latest` only moves forward to a release above the current one,
   because promoting an older version or a pre-release should not change what installs resolve.
 - OCI promotes a manifest with its config and layers, an index with its platform manifests, and the tags of the source that point to it.
-  A version can also be given as a tag, an existing tag of the target is only moved if it allows redeploys.
+  A version can also be given as a tag, an existing tag of the target is only moved if it allows redeploys or the tag matches its `mutableTags`.
 - Debian promotes the packages of every architecture of the version, `distribution` and `component` move them into another one of the target.
 - Cargo rejects a crate whose name only differs in `-` and `_` from a crate of the target and a version that only differs in its build metadata, like a publish.
 - Yanked Cargo versions and unlisted NuGet versions stay yanked in the target, because new builds should not resolve them there either.
