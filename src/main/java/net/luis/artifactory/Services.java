@@ -10,6 +10,7 @@ import net.luis.artifactory.settings.SettingsService;
 import net.luis.artifactory.storage.StorageMigrationService;
 import net.luis.artifactory.storage.StorageService;
 import net.luis.artifactory.storage.StorageSweepService;
+import net.luis.artifactory.signing.SignatureService;
 import net.luis.utils.io.database.SqlDatabase;
 import org.jspecify.annotations.NonNull;
 
@@ -38,6 +39,8 @@ public record Services(
 	@NonNull StorageService storage,
 	@NonNull StorageMigrationService storageMigrations,
 	@NonNull StorageSweepService storageSweeps,
+	@NonNull SigningKeys signingKeys,
+	@NonNull SignatureService signatures,
 	@NonNull SqlDatabase database
 ) {
 	
@@ -64,6 +67,8 @@ public record Services(
 		Objects.requireNonNull(storage, "Storage service must not be null");
 		Objects.requireNonNull(storageMigrations, "Storage migration service must not be null");
 		Objects.requireNonNull(storageSweeps, "Storage sweep service must not be null");
+		Objects.requireNonNull(signingKeys, "Signing keys must not be null");
+		Objects.requireNonNull(signatures, "Signature service must not be null");
 		Objects.requireNonNull(database, "Database must not be null");
 	}
 }

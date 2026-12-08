@@ -421,6 +421,58 @@ export interface Documents {
 	license: PackageDocument | null;
 }
 
+/** The result of the verification of a signature against the trusted keys of a repository. */
+export type SignatureStatus = 'valid' | 'invalid' | 'unknown-key' | 'unsigned' | 'unverified';
+
+export interface Signature {
+	/** openpgp, cosign or notation */
+	format: string;
+	status: SignatureStatus;
+	keyFingerprint: string | null;
+	signer: string | null;
+	detail: string | null;
+	/** The .asc file or the digest of the signature manifest */
+	reference: string | null;
+}
+
+export interface FileSignature {
+	/** The path of the file, the digest of an OCI manifest */
+	path: string;
+	/** null while the repository does not verify signatures */
+	check: { status: SignatureStatus; signatures: Signature[]; checkedAt: string } | null;
+	/** Whether the server serves a signature of its own, because the file was uploaded without one */
+	serverSigned: boolean;
+}
+
+export interface Signatures {
+	policy: 'off' | 'verify' | 'require';
+	signs: boolean;
+	files: FileSignature[];
+}
+
+export interface TrustedKey {
+	fingerprint: string;
+	/** openpgp, cosign or x509 */
+	kind: string;
+	userIds: string[];
+	expiresAt: string | null;
+	expired: boolean;
+	addedAt: string;
+	addedBy: string | null;
+	key: string;
+}
+
+export interface SigningKey {
+	purpose: string;
+	fingerprint: string;
+	signingFingerprint: string;
+	userIds: string[];
+	createdAt: string;
+	/** The path below the repository the public key is served at */
+	path: string;
+	publicKey: string;
+}
+
 export interface PromoteResult {
 	source: string;
 	target: string;

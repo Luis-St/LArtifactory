@@ -1,5 +1,6 @@
 package net.luis.artifactory.settings;
 
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.database.entity.RepositorySettingEntity;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.RepositoryClass;
@@ -16,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 
 import static net.luis.artifactory.database.Tables.*;
@@ -26,6 +28,8 @@ import static net.luis.artifactory.database.Tables.*;
  * while the job is enabled for the instance. A setting that is not available keeps its stored value, it applies again once it is available.<br>
  * A setting can also be limited to a {@linkplain RepositoryScope scope} of repositories, e.g. to local OCI repositories,
  * it is then neither listed nor accepted for the other repositories.<br>
+ * A setting can be limited further by a condition on the type and class of a repository that no scope can express, e.g. the signature policy that applies to
+ * local Maven and PyPI repositories and to all OCI repositories.<br>
  * The changed values of recently used repositories are kept in memory, so reading a setting of a repository (e.g. its storage quota on an upload)
  * queries the database once.<br>
  */
@@ -35,6 +39,7 @@ public class RepositorySettingsService {
 	private final SqlDatabase database;
 	private final SettingRegistry registry = new SettingRegistry();
 	private final Map<String, RepositoryScope> scopes = new ConcurrentHashMap<>();
+	private final Map<String, BiPredicate<String, RepositoryClass>> conditions = new ConcurrentHashMap<>();
 	private final Map<String, Map<String, RepositorySettingEntity>> cache = Collections.synchronizedMap(new LinkedHashMap<String, Map<String, RepositorySettingEntity>>(256, 0.75f, true) {
 		@Override
 		protected boolean removeEldestEntry(Map.Entry<String, Map<String, RepositorySettingEntity>> eldest) {
@@ -78,6 +83,41 @@ public class RepositorySettingsService {
 		return registered;
 	}
 	
+	/**
+	 * Registers a setting that only repositories of some types and classes have, for a set of repositories that no {@link RepositoryScope} can express.<br>
+	 *
+	 * @param condition Whether the setting applies to a repository of the type (its id) and class
+	 */
+	@NonNull
+	public <T> Setting<T> register(@NonNull Setting<T> setting, @NonNull BiPredicate<String, RepositoryClass> condition) {
+		Objects.requireNonNull(condition, "Condition must not be null");
+		Setting<T> registered = this.registry.register(setting, () -> true);
+		this.conditions.put(setting.key(), condition);
+		return registered;
+	}
+	
+	/**
+	 * Whether a setting applies to a repository of the type and class, it has to be in the {@linkplain #scope(Setting) scope} of the setting and meet its condition.<br>
+	 *
+	 * @param type The type of the repository, null for an unknown type, which only a setting of every type without a condition applies to
+	 */
+	public boolean appliesTo(@NonNull Setting<?> setting, @Nullable RepositoryType type, @NonNull RepositoryClass kind) {
+		return this.scope(setting).includes(type, kind) && this.meetsCondition(setting, type, kind);
+	}
+	
+	private boolean meetsCondition(@NonNull Setting<?> setting, @Nullable RepositoryType type, @NonNull RepositoryClass kind) {
+		BiPredicate<String, RepositoryClass> condition = this.conditions.get(setting.key());
+		return condition == null || (type != null && condition.test(type.id(), kind));
+	}
+	
+	/**
+	 * The settings that can currently be changed for a repository, the api and the ui only show these.<br>
+	 */
+	@NonNull
+	public List<Setting<?>> available(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind) {
+		return this.available(RepositoryType.byId(repository.type()), kind);
+	}
+	
 	@NonNull
 	public List<Setting<?>> settings() {
 		return this.registry.all();
@@ -96,7 +136,7 @@ public class RepositorySettingsService {
 	 */
 	@NonNull
 	public List<Setting<?>> available(@Nullable RepositoryType type, @NonNull RepositoryClass kind) {
-		return this.registry.available().stream().filter(setting -> this.scope(setting).includes(type, kind)).toList();
+		return this.registry.available().stream().filter(setting -> this.appliesTo(setting, type, kind)).toList();
 	}
 	
 	public boolean isAvailable(@NonNull Setting<?> setting) {
@@ -156,7 +196,25 @@ public class RepositorySettingsService {
 			if (!scope.includes(type, kind)) {
 				throw HttpError.badRequest("Setting " + setting.key() + " does not apply to repository " + repository + ", only to " + scope.describe());
 			}
+			if (!this.meetsCondition(setting, type, kind)) {
+				throw HttpError.badRequest("Setting " + setting.key() + " does not apply to " + kind.name().toLowerCase(Locale.ROOT) + " " + (type == null ? "unknown" : type.id()) + " repositories");
+			}
 		}
+		return this.apply(repository, resolved, actor);
+	}
+	
+	/**
+	 * Changes several settings of a repository at once like {@link #update(String, RepositoryType, RepositoryClass, Map, String)}.<br>
+	 *
+	 * @throws HttpError 400 if a key is unknown, does not apply to the repository, the setting is not available or a value does not fit its setting
+	 */
+	@NonNull
+	public List<SettingChange> update(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull Map<String, JsonNode> changes, @Nullable String actor) throws SqlException {
+		return this.update(repository.name(), RepositoryType.byId(repository.type()), kind, changes, actor);
+	}
+	
+	@NonNull
+	private List<SettingChange> apply(@NonNull String repository, @NonNull Map<Setting<?>, Optional<String>> resolved, @Nullable String actor) throws SqlException {
 		Map<String, RepositorySettingEntity> stored = this.stored(repository);
 		List<SettingChange> applied = new ArrayList<>();
 		for (Map.Entry<Setting<?>, Optional<String>> entry : resolved.entrySet()) {

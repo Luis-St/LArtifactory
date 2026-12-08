@@ -282,6 +282,35 @@ public final class Tables {
 	public static final SqlColumn<StorageSweepEntity, Long> SWEEP_MISSING_BLOBS = STORAGE_SWEEPS.column("missing_blobs", SqlTypes.LONG, StorageSweepEntity::missingBlobs, SqlColumnBuilder::notNull);
 	public static final SqlColumn<StorageSweepEntity, Long> SWEEP_DELETED_PARTS = STORAGE_SWEEPS.column("deleted_parts", SqlTypes.LONG, StorageSweepEntity::deletedParts, SqlColumnBuilder::notNull);
 	
+	public static final SqlTable<TrustedKeyEntity> TRUSTED_KEYS = SqlTable.create(TrustedKeyEntity.class, "trusted_keys");
+	public static final SqlColumn<TrustedKeyEntity, String> TRUSTED_KEY_REPOSITORY = TRUSTED_KEYS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), TrustedKeyEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<TrustedKeyEntity, String> TRUSTED_KEY_FINGERPRINT = TRUSTED_KEYS.column("fingerprint", SqlTypes.STRING.configure(SqlParameter.length(128)), TrustedKeyEntity::fingerprint, col -> col.primaryKey().notNull());
+	public static final SqlColumn<TrustedKeyEntity, String> TRUSTED_KEY_KIND = TRUSTED_KEYS.column("kind", SqlTypes.STRING.configure(SqlParameter.length(16)), TrustedKeyEntity::kind, SqlColumnBuilder::notNull);
+	public static final SqlColumn<TrustedKeyEntity, String> TRUSTED_KEY_KEY = TRUSTED_KEYS.column("key_text", SqlTypes.TEXT, TrustedKeyEntity::key, SqlColumnBuilder::notNull);
+	public static final SqlColumn<TrustedKeyEntity, String> TRUSTED_KEY_USER_IDS = TRUSTED_KEYS.column("user_ids", SqlTypes.TEXT, TrustedKeyEntity::userIds);
+	public static final SqlColumn<TrustedKeyEntity, Instant> TRUSTED_KEY_EXPIRES_AT = TRUSTED_KEYS.column("expires_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), TrustedKeyEntity::expiresAt);
+	public static final SqlColumn<TrustedKeyEntity, Instant> TRUSTED_KEY_ADDED_AT = TRUSTED_KEYS.column("added_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), TrustedKeyEntity::addedAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<TrustedKeyEntity, String> TRUSTED_KEY_ADDED_BY = TRUSTED_KEYS.column("added_by", SqlTypes.STRING.configure(SqlParameter.length(128)), TrustedKeyEntity::addedBy);
+	public static final SqlCompositePrimaryKey<TrustedKeyEntity> TRUSTED_KEY_PK = TRUSTED_KEYS.compositePrimaryKey(TRUSTED_KEY_REPOSITORY, TRUSTED_KEY_FINGERPRINT);
+	
+	public static final SqlTable<GeneratedSignatureEntity> GENERATED_SIGNATURES = SqlTable.create(GeneratedSignatureEntity.class, "generated_signatures");
+	public static final SqlColumn<GeneratedSignatureEntity, String> GENERATED_REPOSITORY = GENERATED_SIGNATURES.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), GeneratedSignatureEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GeneratedSignatureEntity, String> GENERATED_PATH = GENERATED_SIGNATURES.column("path", SqlTypes.STRING.configure(SqlParameter.length(1024)), GeneratedSignatureEntity::path, col -> col.primaryKey().notNull());
+	public static final SqlColumn<GeneratedSignatureEntity, String> GENERATED_SHA256 = GENERATED_SIGNATURES.column("sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), GeneratedSignatureEntity::sha256, SqlColumnBuilder::notNull);
+	public static final SqlColumn<GeneratedSignatureEntity, String> GENERATED_FINGERPRINT = GENERATED_SIGNATURES.column("fingerprint", SqlTypes.STRING.configure(SqlParameter.length(128)), GeneratedSignatureEntity::fingerprint, SqlColumnBuilder::notNull);
+	public static final SqlColumn<GeneratedSignatureEntity, String> GENERATED_SIGNATURE = GENERATED_SIGNATURES.column("signature", SqlTypes.TEXT, GeneratedSignatureEntity::signature, SqlColumnBuilder::notNull);
+	public static final SqlColumn<GeneratedSignatureEntity, Instant> GENERATED_CREATED_AT = GENERATED_SIGNATURES.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), GeneratedSignatureEntity::createdAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<GeneratedSignatureEntity> GENERATED_PK = GENERATED_SIGNATURES.compositePrimaryKey(GENERATED_REPOSITORY, GENERATED_PATH);
+	
+	public static final SqlTable<SignatureCheckEntity> SIGNATURE_CHECKS = SqlTable.create(SignatureCheckEntity.class, "signature_checks");
+	public static final SqlColumn<SignatureCheckEntity, String> CHECK_REPOSITORY = SIGNATURE_CHECKS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), SignatureCheckEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<SignatureCheckEntity, String> CHECK_PATH = SIGNATURE_CHECKS.column("path", SqlTypes.STRING.configure(SqlParameter.length(1024)), SignatureCheckEntity::path, col -> col.primaryKey().notNull());
+	public static final SqlColumn<SignatureCheckEntity, String> CHECK_STATE = SIGNATURE_CHECKS.column("state", SqlTypes.STRING.configure(SqlParameter.length(64)), SignatureCheckEntity::state, SqlColumnBuilder::notNull);
+	public static final SqlColumn<SignatureCheckEntity, String> CHECK_STATUS = SIGNATURE_CHECKS.column("status", SqlTypes.STRING.configure(SqlParameter.length(16)), SignatureCheckEntity::status, SqlColumnBuilder::notNull);
+	public static final SqlColumn<SignatureCheckEntity, String> CHECK_RESULT = SIGNATURE_CHECKS.column("result", SqlTypes.TEXT, SignatureCheckEntity::result, SqlColumnBuilder::notNull);
+	public static final SqlColumn<SignatureCheckEntity, Instant> CHECK_CHECKED_AT = SIGNATURE_CHECKS.column("checked_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SignatureCheckEntity::checkedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<SignatureCheckEntity> CHECK_PK = SIGNATURE_CHECKS.compositePrimaryKey(CHECK_REPOSITORY, CHECK_PATH);
+	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>
 	 * Every later schema change (new tables, columns, indexes) is a migration in {@link Migrations}.<br>

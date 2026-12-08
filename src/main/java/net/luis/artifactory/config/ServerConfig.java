@@ -32,7 +32,9 @@ public record ServerConfig(
 	int auditRetentionDays,
 	@Nullable String debianSigningKey,
 	@Nullable String debianSigningPassphrase,
-	@NonNull List<String> debianArchitectures
+	@NonNull List<String> debianArchitectures,
+	@Nullable String mavenSigningKey,
+	@Nullable String mavenSigningPassphrase
 ) {
 	
 	public ServerConfig {
@@ -118,7 +120,9 @@ public record ServerConfig(
 			env.integer(EnvKeys.AUDIT_RETENTION_DAYS, 365),
 			env.optional(EnvKeys.DEBIAN_SIGNING_KEY),
 			env.optional(EnvKeys.DEBIAN_SIGNING_PASSPHRASE),
-			parseList(env.string(EnvKeys.DEBIAN_ARCHITECTURES, "amd64,arm64,armhf,i386,ppc64el,riscv64,s390x"))
+			parseList(env.string(EnvKeys.DEBIAN_ARCHITECTURES, "amd64,arm64,armhf,i386,ppc64el,riscv64,s390x")),
+			env.optional(EnvKeys.MAVEN_SIGNING_KEY),
+			env.optional(EnvKeys.MAVEN_SIGNING_PASSPHRASE)
 		);
 	}
 	

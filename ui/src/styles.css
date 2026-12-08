@@ -3919,6 +3919,10 @@ input[aria-invalid='true'] {
 	align-items: center;
 }
 
+.extra-list .extra-signature {
+	grid-column: span 2;
+}
+
 .upload-actions {
 	gap: 6px;
 }

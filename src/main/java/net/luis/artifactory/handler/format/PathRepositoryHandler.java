@@ -215,9 +215,17 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		if (file == null) {
 			return false;
 		}
+		this.beforeServe(repository, file);
 		this.services.artifacts().serve(ctx, file);
 		return true;
 	}
+	
+	/**
+	 * Called before a stored file of a local repository is served, nothing by default.<br>
+	 *
+	 * @throws HttpError If the file may not be served, e.g. because the repository requires a valid signature and the file has none
+	 */
+	protected void beforeServe(@NonNull RepositoryEntity repository, @NonNull FileEntity file) throws Exception {}
 	
 	/**
 	 * Answers a checksum sidecar ({@code file.sha1}) that was not uploaded with the digest of the stored file, if the format uses sidecars.<br>

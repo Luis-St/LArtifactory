@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OCI repository: build, push and pull images with docker, build on a pulled base image, tags and deletes with curl.
+# OCI repository: build, push and pull images with docker, build on a pulled base image, tags and deletes with curl, cosign signatures.
 # Requires: docker (the server must be reachable as localhost or be configured as insecure registry for plain http)
 
 fresh_work_dir oci
@@ -107,6 +107,34 @@ check "docker tags the image for the virtual repository" docker tag "$VIRTUAL_IM
 check_fails "docker push to the virtual repository is rejected" docker push "$VIRTUAL_IMAGE:2.0"
 check_status "tag delete in the remote repository is unsupported" 405 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$ARTIFACTORY_URL/v2/oci-remote/lartifactory/test-image/manifests/1.1"
 docker rmi "$VIRTUAL_IMAGE:1.1" "$VIRTUAL_IMAGE:2.0" > /dev/null 2>&1
+docker logout "$REGISTRY" > /dev/null 2>&1
+
+# Signatures: cosign signs an image after it was pushed, a repository that requires signatures serves it to readers once it is signed
+COSIGN_IMAGE="${COSIGN_IMAGE:-gcr.io/projectsigstore/cosign:v2.4.1}"
+SIGNED_IMAGE="$REGISTRY/oci-signed/lartifactory/test-image"
+mkdir -p "$OCI_DIR/cosign"
+cosign() {
+	docker run --rm --network host -u "$(id -u)" -v "$OCI_DIR/cosign:/keys" -v "$DOCKER_CONFIG:/docker" -e DOCKER_CONFIG=/docker -e COSIGN_PASSWORD= "$COSIGN_IMAGE" "$@"
+}
+api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/oci-signed"
+api -o /dev/null -X POST "$ARTIFACTORY_URL/api/repositories" -d '{"name":"oci-signed","type":"oci"}'
+check "cosign generates a key pair" cosign generate-key-pair --output-key-prefix /keys/cosign
+check_status "require signatures in oci-signed" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH "$ARTIFACTORY_URL/api/repositories/oci-signed/settings" -d '{"signatures.policy":"require"}'
+check_status "trust the cosign key in oci-signed" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories/oci-signed/trusted-keys" \
+	-d "{\"key\":$(python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$OCI_DIR/cosign/cosign.pub")}"
+check "docker login with a write token for the signed repository" docker_login lat-ci "$CI_TOKEN"
+check "docker tags the image for the signed repository" docker tag "$IMAGE:1.1" "$SIGNED_IMAGE:1.1"
+check "docker pushes to the signed repository" docker push "$SIGNED_IMAGE:1.1"
+# The writer reads the unsigned manifest, a reader is refused until it is signed
+SIGNED_DIGEST="$(curl -sS -I -u "lat-ci:$CI_TOKEN" -H "Accept: $MANIFEST_TYPES" "$ARTIFACTORY_URL/v2/oci-signed/lartifactory/test-image/manifests/1.1" | tr -d '\r' | sed -n 's/^Docker-Content-Digest: //Ip')"
+check_status "an unsigned image is refused" 403 "${READER[@]}" -H "Accept: $MANIFEST_TYPES" "$ARTIFACTORY_URL/v2/oci-signed/lartifactory/test-image/manifests/1.1"
+check "cosign signs the image" cosign sign --key /keys/cosign.key --tlog-upload=false --allow-http-registry -y "$SIGNED_IMAGE@$SIGNED_DIGEST"
+check_status "the signed image is served" 200 "${READER[@]}" -H "Accept: $MANIFEST_TYPES" "$ARTIFACTORY_URL/v2/oci-signed/lartifactory/test-image/manifests/1.1"
+check "docker login as reader for the signed repository" docker_login lat-reader "$READER_TOKEN"
+check "cosign verifies the image" cosign verify --key /keys/cosign.pub --insecure-ignore-tlog --allow-http-registry "$SIGNED_IMAGE@$SIGNED_DIGEST"
+check_contains "the version page shows the valid signature" '"status":"valid"' \
+	"$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci-signed/signatures?package=lartifactory/test-image&version=$SIGNED_DIGEST")"
+docker rmi "$SIGNED_IMAGE:1.1" > /dev/null 2>&1
 docker logout "$REGISTRY" > /dev/null 2>&1
 
 # Delete

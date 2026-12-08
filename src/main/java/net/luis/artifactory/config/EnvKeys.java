@@ -32,6 +32,8 @@ public final class EnvKeys {
 	public static final String DEBIAN_SIGNING_KEY = "ARTIFACTORY_DEBIAN_SIGNING_KEY";
 	public static final String DEBIAN_SIGNING_PASSPHRASE = "ARTIFACTORY_DEBIAN_SIGNING_PASSPHRASE";
 	public static final String DEBIAN_ARCHITECTURES = "ARTIFACTORY_DEBIAN_ARCHITECTURES";
+	public static final String MAVEN_SIGNING_KEY = "ARTIFACTORY_MAVEN_SIGNING_KEY";
+	public static final String MAVEN_SIGNING_PASSPHRASE = "ARTIFACTORY_MAVEN_SIGNING_PASSPHRASE";
 	
 	// Mail
 	public static final String SMTP_HOST = "ARTIFACTORY_SMTP_HOST";

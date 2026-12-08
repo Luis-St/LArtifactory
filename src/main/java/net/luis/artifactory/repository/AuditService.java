@@ -74,6 +74,8 @@ public class AuditService {
 	public static final String STORAGE_MIGRATION_CANCEL = "storage.migration.cancel";
 	public static final String STORAGE_TEMP_CLEAR = "storage.temp.clear";
 	public static final String STORAGE_SWEEP = "storage.sweep";
+	public static final String TRUSTED_KEY_ADD = "repository.key.add";
+	public static final String TRUSTED_KEY_REMOVE = "repository.key.remove";
 	//endregion
 	
 	/**

@@ -1826,6 +1826,96 @@
         }
       }
     },
+    "/api/repositories/{name}/signatures" : {
+      "get" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "The signature status of the files of a version",
+        "description" : "Each signed file (a Maven artifact, a PyPI distribution, an OCI manifest) with the result of the verification against the trusted keys of the repository (valid, invalid, unknown-key, unsigned or unverified), the signatures with their key fingerprint, and whether the server serves a signature of its own",
+        "operationId" : "getSignatures",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "package",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "version",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SignaturesResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/signing-key" : {
+      "get" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "The public key the server signs the content of a repository with",
+        "description" : "The key that signs the indexes of a Debian repository, or the artifacts of a Maven repository that signs its artifacts, 404 for every other repository",
+        "operationId" : "getSigningKey",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SigningKeyResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/repositories/{name}/tree" : {
       "get" : {
         "tags" : [ "Repositories" ],
@@ -1853,6 +1943,152 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/TreeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/trusted-keys" : {
+      "get" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "List the public keys a repository trusts for the verification of signatures (admin)",
+        "operationId" : "listTrustedKeys",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/TrustedKeyResponse"
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "Add public keys a repository trusts for the verification of signatures (admin)",
+        "description" : "Maven and PyPI repositories trust armored OpenPGP public keys, OCI repositories PEM public keys of cosign and PEM certificates of Notation. Several keys can be added at once, a key the repository already trusts is kept. The files of the repository are verified again in the background",
+        "operationId" : "addTrustedKeys",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/TrustedKeyRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/TrustedKeyResponse"
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/trusted-keys/{fingerprint}" : {
+      "delete" : {
+        "tags" : [ "Repositories" ],
+        "summary" : "Remove a public key a repository trusts (admin)",
+        "description" : "The files of the repository are verified again in the background, signatures of the key become signatures of an unknown key",
+        "operationId" : "removeTrustedKey",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "fingerprint",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -3800,6 +4036,14 @@
           }
         }
       },
+      "TrustedKeyRequest" : {
+        "type" : "object",
+        "properties" : {
+          "key" : {
+            "type" : "string"
+          }
+        }
+      },
       "UpdateGroupRequest" : {
         "type" : "object",
         "properties" : {
@@ -4577,6 +4821,54 @@
         },
         "required" : [ "changed" ]
       },
+      "SignaturesResponse" : {
+        "type" : "object",
+        "properties" : {
+          "policy" : {
+            "type" : "string"
+          },
+          "signs" : {
+            "type" : "boolean"
+          },
+          "files" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FileSignature"
+            }
+          }
+        },
+        "required" : [ "signs" ]
+      },
+      "SigningKeyResponse" : {
+        "type" : "object",
+        "properties" : {
+          "purpose" : {
+            "type" : "string"
+          },
+          "fingerprint" : {
+            "type" : "string"
+          },
+          "signingFingerprint" : {
+            "type" : "string"
+          },
+          "userIds" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "path" : {
+            "type" : "string"
+          },
+          "publicKey" : {
+            "type" : "string"
+          }
+        }
+      },
       "StorageLocationConfigResponse" : {
         "type" : "object",
         "properties" : {
@@ -5052,6 +5344,41 @@
           }
         }
       },
+      "TrustedKeyResponse" : {
+        "type" : "object",
+        "properties" : {
+          "fingerprint" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "userIds" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "expiresAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "expired" : {
+            "type" : "boolean"
+          },
+          "addedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "addedBy" : {
+            "type" : "string"
+          },
+          "key" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "expired" ]
+      },
       "UploadResponse" : {
         "type" : "object",
         "properties" : {
@@ -5230,6 +5557,82 @@
             "type" : "string"
           }
         }
+      },
+      "FileSignature" : {
+        "type" : "object",
+        "properties" : {
+          "path" : {
+            "type" : "string"
+          },
+          "check" : {
+            "$ref" : "#/components/schemas/SignatureCheck"
+          },
+          "serverSigned" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "serverSigned" ]
+      },
+      "SignatureCheck" : {
+        "type" : "object",
+        "properties" : {
+          "statusValue" : {
+            "$ref" : "#/components/schemas/SignatureStatus"
+          },
+          "valid" : {
+            "type" : "boolean"
+          },
+          "primary" : {
+            "$ref" : "#/components/schemas/Signature"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "signatures" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Signature"
+            }
+          },
+          "checkedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        },
+        "required" : [ "valid" ]
+      },
+      "Signature" : {
+        "type" : "object",
+        "properties" : {
+          "statusValue" : {
+            "$ref" : "#/components/schemas/SignatureStatus"
+          },
+          "withReference" : {
+            "$ref" : "#/components/schemas/Signature"
+          },
+          "format" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "keyFingerprint" : {
+            "type" : "string"
+          },
+          "signer" : {
+            "type" : "string"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "reference" : {
+            "type" : "string"
+          }
+        }
+      },
+      "SignatureStatus" : {
+        "type" : "string",
+        "enum" : [ "VALID", "INVALID", "UNKNOWN_KEY", "UNSIGNED", "UNVERIFIED" ]
       }
     }
   }

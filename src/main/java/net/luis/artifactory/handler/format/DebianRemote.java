@@ -7,7 +7,7 @@ import net.luis.artifactory.auth.RepositoryAccess;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.handler.format.DebianPackage.Control;
 import net.luis.artifactory.http.HttpError;
-import net.luis.artifactory.repository.DebianSigningKey;
+import net.luis.artifactory.repository.SigningKey;
 import net.luis.artifactory.repository.OpenPgpVerifier;
 import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.storage.BlobStore;
@@ -53,7 +53,7 @@ final class DebianRemote {
 	private static final int MAX_SIGNED_RELEASES = 1024;
 	private final Services services;
 	private final RemoteContent remoteContent;
-	private final Supplier<DebianSigningKey> signingKey;
+	private final Supplier<SigningKey> signingKey;
 	private final Map<String, Signed> signed = new ConcurrentHashMap<>();
 	private final Map<String, Seen> seen = new ConcurrentHashMap<>();
 	private final Map<String, PGPPublicKeyRingCollection> keys = new ConcurrentHashMap<>();
@@ -64,7 +64,7 @@ final class DebianRemote {
 		}
 	});
 
-	DebianRemote(@NonNull Services services, @NonNull RemoteContent remoteContent, @NonNull Supplier<DebianSigningKey> signingKey) {
+	DebianRemote(@NonNull Services services, @NonNull RemoteContent remoteContent, @NonNull Supplier<SigningKey> signingKey) {
 		this.services = Objects.requireNonNull(services, "Services must not be null");
 		this.remoteContent = Objects.requireNonNull(remoteContent, "Remote content must not be null");
 		this.signingKey = Objects.requireNonNull(signingKey, "Signing key must not be null");
@@ -235,7 +235,7 @@ final class DebianRemote {
 				return current;
 			}
 			Instant date = DebianHandler.generationDate(current == null ? null : current.date());
-			DebianSigningKey signer = this.signingKey.get();
+			SigningKey signer = this.signingKey.get();
 			Signed generated = new Signed(hash, date, signer.clearSign(text, date).getBytes(StandardCharsets.UTF_8),
 				signer.detachedSignature(text.getBytes(StandardCharsets.UTF_8), date).getBytes(StandardCharsets.US_ASCII));
 			if (this.signed.size() >= MAX_SIGNED_RELEASES) {

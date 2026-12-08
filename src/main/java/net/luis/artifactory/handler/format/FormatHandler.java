@@ -10,6 +10,7 @@ import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.ArtifactService;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
+import net.luis.artifactory.signing.FileSignature;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
@@ -162,6 +163,37 @@ public abstract class FormatHandler {
 	public Upload.@NonNull Result upload(@NonNull Upload upload) throws Exception {
 		throw HttpError.badRequest(this.type().id() + " repositories do not support uploads through the web ui");
 	}
+	
+	//region Signatures
+	
+	/**
+	 * The signature status of the files of a version, verified with the trusted keys of the repository, empty if the type verifies no signatures.<br>
+	 */
+	@NonNull
+	public List<FileSignature> signatures(@NonNull RepositoryAccess access, @NonNull String packageName, @NonNull String version) throws Exception {
+		return List.of();
+	}
+	
+	/**
+	 * Verifies the signatures of every file of a repository whose stored result is outdated, run by the signature job after the trusted keys changed.<br>
+	 *
+	 * @return The number of files that were verified and how many of them have a valid signature
+	 */
+	public SignatureSummary verifySignatures(@NonNull RepositoryEntity repository) throws Exception {
+		return new SignatureSummary(0, 0);
+	}
+	
+	/**
+	 * The number of verified files of a repository and of those with a valid signature.<br>
+	 */
+	public record SignatureSummary(int files, int valid) {
+		
+		@NonNull
+		public SignatureSummary plus(@NonNull SignatureSummary other) {
+			return new SignatureSummary(this.files + other.files, this.valid + other.valid);
+		}
+	}
+	//endregion
 	
 	//region Promotion
 	

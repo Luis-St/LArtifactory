@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import net.luis.artifactory.config.*;
 import net.luis.artifactory.mail.MailSender;
-import net.luis.artifactory.repository.DebianSigningKey;
+import net.luis.artifactory.repository.SigningKey;
 import net.luis.artifactory.repository.OpenPgpVerifier;
 import net.luis.artifactory.util.Json;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
@@ -411,7 +411,7 @@ class OciDebianProxyIntegrationTest {
 		assertEquals(405, this.sendBody("PUT", "/debian/deb-remote/pool/stable/main/upload.deb", this.admin, null, app).statusCode());
 
 		// A release that does not verify against the configured key is rejected
-		String wrongKey = DebianSigningKey.load(null, null, otherKey).armoredPublicKey();
+		String wrongKey = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, otherKey).armoredPublicKey();
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"deb-wrong\",\"type\":\"debian\",\"remote\":{" + remote + ",\"upstreamKey\":" + Json.write(wrongKey) + "}}");
 		assertEquals(502, this.send("GET", "/debian/deb-wrong/dists/stable/InRelease", this.admin, null).statusCode());
 

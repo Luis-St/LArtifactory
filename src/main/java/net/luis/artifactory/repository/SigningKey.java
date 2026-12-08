@@ -23,22 +23,23 @@ import java.time.Instant;
 import java.util.*;
 
 /**
- * The OpenPGP key that signs the indexes ({@code InRelease}, {@code Release.gpg}) of all Debian repositories.<br>
+ * An OpenPGP key of the server that signs content, the indexes of all Debian repositories or the artifacts of Maven repositories.<br>
  * <p>
- *     APT refuses unsigned repositories unless they are marked {@code trusted=yes}, so every repository is signed.
- *     The key is read from the environment, or from a file generated into the storage directory on first use.
+ *     APT refuses unsigned repositories unless they are marked {@code trusted=yes}, so every Debian repository is signed.
+ *     Maven repositories sign their artifacts if the repository setting asks for it.
+ *     Each purpose has a key of its own, read from the environment, or from a file generated into the storage directory on first use.
  * </p>
  */
-public final class DebianSigningKey {
+public final class SigningKey {
 	
-	private static final Logger LOGGER = LogManager.getLogger(DebianSigningKey.class);
-	public static final String FILE_NAME = "debian-signing-key.asc";
-	private static final String USER_ID = "LArtifactory Debian repository signing key";
+	private static final Logger LOGGER = LogManager.getLogger(SigningKey.class);
+	private final Purpose purpose;
 	private final PGPPrivateKey privateKey;
 	private final PGPPublicKey signingKey;
 	private final PGPPublicKeyRing publicRing;
 	
-	private DebianSigningKey(@NonNull PGPPrivateKey privateKey, @NonNull PGPPublicKey signingKey, @NonNull PGPPublicKeyRing publicRing) {
+	private SigningKey(@NonNull Purpose purpose, @NonNull PGPPrivateKey privateKey, @NonNull PGPPublicKey signingKey, @NonNull PGPPublicKeyRing publicRing) {
+		this.purpose = purpose;
 		this.privateKey = privateKey;
 		this.signingKey = signingKey;
 		this.publicRing = publicRing;
@@ -47,48 +48,49 @@ public final class DebianSigningKey {
 	/**
 	 * Loads the configured key, or the key stored in the storage directory, which is generated if it does not exist yet.<br>
 	 *
+	 * @param purpose What the key signs, it names the generated file and the environment variables
 	 * @param configured An armored secret key, or the path of a file containing one, null to use the generated key
 	 * @param passphrase The passphrase of the configured key, null if it is not protected
 	 * @param storagePath The storage directory holding the generated key
 	 */
 	@NonNull
-	public static DebianSigningKey load(@Nullable String configured, @Nullable String passphrase, @NonNull Path storagePath) {
+	public static SigningKey load(@NonNull Purpose purpose, @Nullable String configured, @Nullable String passphrase, @NonNull Path storagePath) {
 		try {
 			if (configured != null) {
 				String armored = configured.strip().startsWith("-----BEGIN") ? configured : Files.readString(Path.of(configured.strip()), StandardCharsets.US_ASCII);
-				return parse(armored, passphrase);
+				return parse(purpose, armored, passphrase);
 			}
-			Path file = storagePath.resolve(FILE_NAME);
+			Path file = storagePath.resolve(purpose.fileName());
 			if (Files.exists(file)) {
-				return parse(Files.readString(file, StandardCharsets.US_ASCII), null);
+				return parse(purpose, Files.readString(file, StandardCharsets.US_ASCII), null);
 			}
 			Files.createDirectories(storagePath);
-			String armored = generate();
+			String armored = generate(purpose);
 			write(file, armored);
-			LOGGER.warn("No Debian signing key configured, generated one in {}. Back it up, clients have to import a new public key if it changes. " +
-				"To keep it in the environment instead, set {} to the content or the path of that file", file, "ARTIFACTORY_DEBIAN_SIGNING_KEY");
-			return parse(armored, null);
+			LOGGER.warn("No {} signing key configured, generated one in {}. Back it up, clients have to import a new public key if it changes. " +
+				"To keep it in the environment instead, set {} to the content or the path of that file", purpose.label(), file, purpose.keyVariable());
+			return parse(purpose, armored, null);
 		} catch (IOException | PGPException e) {
-			throw new IllegalStateException("Failed to load the Debian signing key: " + e.getMessage(), e);
+			throw new IllegalStateException("Failed to load the " + purpose.label() + " signing key: " + e.getMessage(), e);
 		}
 	}
 	
 	/**
 	 * Loads the key at startup if it already exists (configured or generated before), so a wrong passphrase or a broken key
-	 * stops the start instead of failing every index request. A key that still has to be generated is generated on first use.<br>
+	 * stops the start instead of failing every signing request. A key that still has to be generated is generated on first use.<br>
 	 *
 	 * @return The key, null if it has not been generated yet
 	 */
 	@Nullable
-	public static DebianSigningKey loadExisting(@Nullable String configured, @Nullable String passphrase, @NonNull Path storagePath) {
-		if (configured == null && !Files.exists(storagePath.resolve(FILE_NAME))) {
+	public static SigningKey loadExisting(@NonNull Purpose purpose, @Nullable String configured, @Nullable String passphrase, @NonNull Path storagePath) {
+		if (configured == null && !Files.exists(storagePath.resolve(purpose.fileName()))) {
 			return null;
 		}
-		return load(configured, passphrase, storagePath);
+		return load(purpose, configured, passphrase, storagePath);
 	}
 	
 	@NonNull
-	private static DebianSigningKey parse(@NonNull String armored, @Nullable String passphrase) throws IOException, PGPException {
+	private static SigningKey parse(@NonNull Purpose purpose, @NonNull String armored, @Nullable String passphrase) throws IOException, PGPException {
 		PGPSecretKeyRingCollection rings;
 		try (InputStream input = PGPUtil.getDecoderStream(new ByteArrayInputStream(armored.getBytes(StandardCharsets.US_ASCII)))) {
 			rings = new BcPGPSecretKeyRingCollection(input);
@@ -110,14 +112,14 @@ public final class DebianSigningKey {
 				try {
 					privateKey = selected.extractPrivateKey(new BcPBESecretKeyDecryptorBuilder(new BcPGPDigestCalculatorProvider()).build(password));
 				} catch (PGPException e) {
-					throw new PGPException("Failed to unlock the Debian signing key, check " + "ARTIFACTORY_DEBIAN_SIGNING_PASSPHRASE", e);
+					throw new PGPException("Failed to unlock the " + purpose.label() + " signing key, check " + purpose.passphraseVariable(), e);
 				}
 				List<PGPPublicKey> publicKeys = new ArrayList<>();
 				ring.getPublicKeys().forEachRemaining(publicKeys::add);
-				return new DebianSigningKey(privateKey, selected.getPublicKey(), new PGPPublicKeyRing(publicKeys));
+				return new SigningKey(purpose, privateKey, selected.getPublicKey(), new PGPPublicKeyRing(publicKeys));
 			}
 		}
-		throw new PGPException("The Debian signing key contains no usable secret key that can sign (key flag S, not revoked, not expired)");
+		throw new PGPException("The " + purpose.label() + " signing key contains no usable secret key that can sign (key flag S, not revoked, not expired)");
 	}
 	
 	/**
@@ -155,7 +157,7 @@ public final class DebianSigningKey {
 	 * Generates an RSA 3072 key that can sign and certify, without passphrase, armored.<br>
 	 */
 	@NonNull
-	private static String generate() throws IOException, PGPException {
+	private static String generate(@NonNull Purpose purpose) throws IOException, PGPException {
 		RSAKeyPairGenerator generator = new RSAKeyPairGenerator();
 		generator.init(new RSAKeyGenerationParameters(BigInteger.valueOf(0x10001), new SecureRandom(), 3072, 80));
 		AsymmetricCipherKeyPair pair = generator.generateKeyPair();
@@ -166,7 +168,7 @@ public final class DebianSigningKey {
 		hashed.setPreferredHashAlgorithms(false, new int[] { HashAlgorithmTags.SHA512, HashAlgorithmTags.SHA256 });
 		hashed.setIssuerFingerprint(false, keyPair.getPublicKey());
 		PGPKeyRingGenerator ringGenerator = new PGPKeyRingGenerator(
-			PGPSignature.POSITIVE_CERTIFICATION, keyPair, USER_ID,
+			PGPSignature.POSITIVE_CERTIFICATION, keyPair, purpose.userId(),
 			new BcPGPDigestCalculatorProvider().get(HashAlgorithmTags.SHA1), hashed.generate(), null,
 			new BcPGPContentSignerBuilder(PublicKeyAlgorithmTags.RSA_GENERAL, HashAlgorithmTags.SHA512), null
 		);
@@ -210,6 +212,34 @@ public final class DebianSigningKey {
 		return line.substring(0, end);
 	}
 	
+	@NonNull
+	public Purpose purpose() {
+		return this.purpose;
+	}
+	
+	/**
+	 * The fingerprint of the primary key, hex in upper case, as {@code gpg --fingerprint} shows it without spaces.<br>
+	 */
+	@NonNull
+	public String fingerprint() {
+		return HexFormat.of().withUpperCase().formatHex(this.publicRing.getPublicKey().getFingerprint());
+	}
+	
+	/**
+	 * The fingerprint of the key that signs, the primary key or a signing subkey.<br>
+	 */
+	@NonNull
+	public String signingFingerprint() {
+		return HexFormat.of().withUpperCase().formatHex(this.signingKey.getFingerprint());
+	}
+	
+	@NonNull
+	public List<String> userIds() {
+		List<String> userIds = new ArrayList<>();
+		this.publicRing.getPublicKey().getUserIDs().forEachRemaining(userIds::add);
+		return userIds;
+	}
+	
 	/**
 	 * The creation time of the signing key, a signature must not be older than it.<br>
 	 */
@@ -235,7 +265,7 @@ public final class DebianSigningKey {
 	}
 	
 	/**
-	 * Creates a detached armored signature of the data ({@code Release.gpg}).<br>
+	 * Creates a detached armored signature of the data ({@code Release.gpg}, the {@code .asc} of a Maven artifact).<br>
 	 *
 	 * @param time The creation time of the signature, makes the signature a function of the signed content
 	 */
@@ -243,6 +273,22 @@ public final class DebianSigningKey {
 	public String detachedSignature(byte @NonNull [] data, @NonNull Instant time) {
 		PGPSignatureGenerator generator = this.generator(PGPSignature.BINARY_DOCUMENT, time);
 		generator.update(data);
+		return this.armor(generator);
+	}
+	
+	/**
+	 * Creates a detached armored signature of a stream, a large artifact is signed without reading it into memory.<br>
+	 *
+	 * @param time The creation time of the signature, the same content signed at the same time by an RSA key gives the same signature
+	 */
+	@NonNull
+	public String detachedSignature(@NonNull InputStream data, @NonNull Instant time) throws IOException {
+		PGPSignatureGenerator generator = this.generator(PGPSignature.BINARY_DOCUMENT, time);
+		byte[] buffer = new byte[64 * 1024];
+		int read;
+		while ((read = data.read(buffer)) >= 0) {
+			generator.update(buffer, 0, read);
+		}
 		return this.armor(generator);
 	}
 	
@@ -286,7 +332,7 @@ public final class DebianSigningKey {
 			generator.setUnhashedSubpackets(unhashed.generate());
 			return generator;
 		} catch (PGPException e) {
-			throw new IllegalStateException("Failed to initialize the Debian signing key", e);
+			throw new IllegalStateException("Failed to initialize the " + this.purpose.label() + " signing key", e);
 		}
 	}
 	
@@ -299,7 +345,22 @@ public final class DebianSigningKey {
 			}
 			return output.toString(StandardCharsets.US_ASCII);
 		} catch (IOException | PGPException e) {
-			throw new IllegalStateException("Failed to sign with the Debian signing key", e);
+			throw new IllegalStateException("Failed to sign with the " + this.purpose.label() + " signing key", e);
 		}
+	}
+	
+	/**
+	 * What a key of the server signs, each purpose has a key of its own.<br>
+	 *
+	 * @param label The name in messages and logs
+	 * @param fileName The file the generated key is stored in below the storage directory
+	 * @param userId The user id of a generated key
+	 * @param keyVariable The environment variable of a configured key
+	 * @param passphraseVariable The environment variable of the passphrase of a configured key
+	 */
+	public record Purpose(@NonNull String label, @NonNull String fileName, @NonNull String userId, @NonNull String keyVariable, @NonNull String passphraseVariable) {
+		
+		public static final Purpose DEBIAN = new Purpose("Debian", "debian-signing-key.asc", "LArtifactory Debian repository signing key", "ARTIFACTORY_DEBIAN_SIGNING_KEY", "ARTIFACTORY_DEBIAN_SIGNING_PASSPHRASE");
+		public static final Purpose MAVEN = new Purpose("Maven", "maven-signing-key.asc", "LArtifactory Maven artifact signing key", "ARTIFACTORY_MAVEN_SIGNING_KEY", "ARTIFACTORY_MAVEN_SIGNING_PASSPHRASE");
 	}
 }

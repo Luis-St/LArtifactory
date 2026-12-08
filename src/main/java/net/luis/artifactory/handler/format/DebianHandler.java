@@ -14,7 +14,7 @@ import net.luis.artifactory.handler.format.DebianPackage.Control;
 import net.luis.artifactory.handler.format.DebianPackage.InvalidPackageException;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
-import net.luis.artifactory.repository.DebianSigningKey;
+import net.luis.artifactory.repository.SigningKey;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.StoredBlob;
@@ -84,13 +84,10 @@ public class DebianHandler extends FormatHandler {
 	 * Serializes the uploads, deletes and promotions of a repository, shared by every handler instance and the version retention job.<br>
 	 */
 	private static final Map<String, Object> REPOSITORY_LOCKS = new ConcurrentHashMap<>();
-	private volatile DebianSigningKey signingKey;
 	private final DebianRemote remote;
 	
 	public DebianHandler(@NonNull Services services) {
 		super(services);
-		// An existing key is loaded at startup, so a wrong passphrase or a broken key stops the start instead of failing every index request
-		this.signingKey = DebianSigningKey.loadExisting(services.config().debianSigningKey(), services.config().debianSigningPassphrase(), services.config().storagePath());
 		this.remote = new DebianRemote(services, this.remoteContent, this::signingKey);
 	}
 	
@@ -268,18 +265,8 @@ public class DebianHandler extends FormatHandler {
 	}
 	
 	@NonNull
-	private DebianSigningKey signingKey() {
-		DebianSigningKey key = this.signingKey;
-		if (key == null) {
-			synchronized (this) {
-				key = this.signingKey;
-				if (key == null) {
-					key = DebianSigningKey.load(this.services.config().debianSigningKey(), this.services.config().debianSigningPassphrase(), this.services.config().storagePath());
-					this.signingKey = key;
-				}
-			}
-		}
-		return key;
+	private SigningKey signingKey() {
+		return this.services.signingKeys().debian();
 	}
 	
 	/**
@@ -561,7 +548,7 @@ public class DebianHandler extends FormatHandler {
 			}
 		}
 		String releaseText = release.toString();
-		DebianSigningKey key = this.signingKey();
+		SigningKey key = this.signingKey();
 		generated.put("Release", releaseText.getBytes(StandardCharsets.UTF_8));
 		generated.put("Release.gpg", key.detachedSignature(releaseText.getBytes(StandardCharsets.UTF_8), date).getBytes(StandardCharsets.US_ASCII));
 		generated.put("InRelease", key.clearSign(releaseText, date).getBytes(StandardCharsets.UTF_8));

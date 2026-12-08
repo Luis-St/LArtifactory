@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type HostKey, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type UploadResult, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type HostKey, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -207,6 +207,13 @@ export const api = {
 		documents: (name: string, target: { packageName: string; version: string } | { path: string }) => request<Documents>('GET', `/api/repositories/${enc(name)}/documents${query('path' in target
 			? {path: target.path}
 			: {package: target.packageName, version: target.version})}`),
+		// The signature status of the files of a version, verified against the trusted keys of the repository
+		signatures: (name: string, packageName: string, version: string) => request<Signatures>('GET', `/api/repositories/${enc(name)}/signatures${query({package: packageName, version})}`),
+		// The public key the server signs the Debian indexes or the Maven artifacts of the repository with, 404 if it signs nothing
+		signingKey: (name: string) => request<SigningKey>('GET', `/api/repositories/${enc(name)}/signing-key`),
+		trustedKeys: (name: string) => request<TrustedKey[]>('GET', `/api/repositories/${enc(name)}/trusted-keys`),
+		addTrustedKeys: (name: string, key: string) => request<TrustedKey[]>('POST', `/api/repositories/${enc(name)}/trusted-keys`, {key}),
+		removeTrustedKey: (name: string, fingerprint: string) => request<void>('DELETE', `/api/repositories/${enc(name)}/trusted-keys/${enc(fingerprint)}`),
 		// Copies or moves versions (or a path of a generic repository) into a local repository of the same type
 		promote: (name: string, body: {
 			target: string;

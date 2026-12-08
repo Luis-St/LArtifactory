@@ -13,6 +13,7 @@ import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.settings.SettingChange;
+import net.luis.artifactory.signing.SignatureService;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -561,6 +562,10 @@ public class RepositoryAdminHandler {
 		List<SettingChange> changes = this.services.repositorySettings().update(repository.name(), RepositoryType.byId(repository.type()), kind, SettingsAdminHandler.changes(ctx), principal.username());
 		if (!changes.isEmpty()) {
 			this.services.audit().record(principal.username(), AuditService.REPOSITORY_SETTINGS_UPDATE, repository.name(), SettingChange.keys(changes), Requests.clientIp(ctx, this.services.config()), SettingChange.describe(changes));
+			// A repository that starts to verify signatures gets the status of its files in the background, instead of on the first view of each version
+			if (changes.stream().anyMatch(change -> change.setting().key().equals(SignatureService.POLICY.key()))) {
+				this.services.scheduler().runNow(SignatureHandler.SIGNATURE_JOB, principal.username());
+			}
 		}
 		ctx.json(this.settingResponses(repository));
 	}

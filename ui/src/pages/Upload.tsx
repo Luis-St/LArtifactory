@@ -23,7 +23,7 @@ interface Item {
 
 /** The files a type accepts, the file picker offers them first. */
 const ACCEPT: Partial<Record<RepositoryType, string>> = {
-	pypi: '.whl,.tar.gz,.zip',
+	pypi: '.whl,.tar.gz,.zip,.asc',
 	npm: '.tgz',
 	nuget: '.nupkg',
 	cargo: '.crate',
@@ -35,7 +35,7 @@ const ACCEPT: Partial<Record<RepositoryType, string>> = {
 
 /** What the server reads from the files of the per file types, shown above the drop zone. */
 const READS: Partial<Record<RepositoryType, string>> = {
-	pypi: 'Wheels and source distributions, the name and version are read from their METADATA or PKG-INFO.',
+	pypi: 'Wheels and source distributions, the name and version are read from their METADATA or PKG-INFO. A dropped .asc named like a distribution is uploaded as its signature.',
 	npm: 'Tarballs of npm pack, the package.json of the tarball is the manifest and its README is published with it.',
 	nuget: 'NuGet packages, the id and version are read from their nuspec.',
 	cargo: 'Crates of cargo package, the index entry is built from their Cargo.toml.',
@@ -285,7 +285,14 @@ function PerFileForm({type, onAdd}: { type: RepositoryType; onAdd: Add }) {
 					<Field label="Component"><input value={component} onChange={event => setComponent(event.target.value)} required/></Field>
 				</div>
 			)}
-			<DropZone accept={ACCEPT[type]} onFiles={files => onAdd(files.map(({file}) => ({label: file.name, hint, fields, files: [{name: 'file', file}]})))}/>
+			<DropZone accept={ACCEPT[type]} onFiles={files => {
+				// A signature of PyPI is sent with its distribution in one request, like twine upload --sign
+				const signatures = new Map(type === 'pypi' ? files.filter(({file}) => file.name.endsWith('.asc')).map(({file}) => [file.name.slice(0, -4), file]) : []);
+				onAdd(files.filter(({file}) => type !== 'pypi' || !file.name.endsWith('.asc')).map(({file}) => {
+					const signature = signatures.get(file.name);
+					return {label: file.name, hint: signature ? [hint, 'signed'].filter(Boolean).join(', ') : hint, fields, files: [{name: 'file', file}, ...(signature ? [{name: 'signature', file: signature}] : [])]};
+				}));
+			}}/>
 		</div>
 	);
 }
@@ -314,6 +321,11 @@ function classifierOf(name: string, artifactId: string, version: string): string
 	}
 	const known = ['sources', 'javadoc', 'tests', 'test-sources'].find(classifier => stem.endsWith(`-${classifier}`));
 	return known ?? '';
+}
+
+/** Whether an additional file is a detached signature, it is stored next to the file of the upload it is named after. */
+function isSignature(file: File): boolean {
+	return file.name.endsWith('.asc');
 }
 
 function MavenForm({onAdd}: { onAdd: Add }) {
@@ -390,20 +402,23 @@ function MavenForm({onAdd}: { onAdd: Add }) {
 				<Field label="Version"><input value={version} onChange={event => setVersion(event.target.value)} required placeholder="1.0.0"/></Field>
 				<Field label="Packaging"><input value={packaging} onChange={event => setPackaging(event.target.value)} placeholder="jar"/></Field>
 			</div>
-			<Field label="Additional files" hint="Sources, javadoc or other files of the version, stored with their classifier and extension" group>
+			<Field label="Additional files" hint="Sources, javadoc or other files of the version, stored with their classifier and extension, and .asc signatures named like the file they sign" group>
 				{extras.length > 0 && (
 					<ul className="extra-list">
 						{extras.map(extra => (
 							<li key={extra.id}>
 								<span className="name ellipsis" title={extra.file.name}>{extra.file.name}</span>
-								<input aria-label="Classifier" placeholder="classifier" value={extra.classifier} onChange={event => setExtras(current => current.map(entry => entry.id === extra.id ? {...entry, classifier: event.target.value} : entry))}/>
-								<input aria-label="Extension" placeholder="extension" value={extra.extension} onChange={event => setExtras(current => current.map(entry => entry.id === extra.id ? {...entry, extension: event.target.value} : entry))}/>
+								{isSignature(extra.file) ? <span className="muted small extra-signature">Signature of {extra.file.name.slice(0, -4)}</span> : <>
+									<input aria-label="Classifier" placeholder="classifier" value={extra.classifier} onChange={event => setExtras(current => current.map(entry => entry.id === extra.id ? {...entry, classifier: event.target.value} : entry))}/>
+									<input aria-label="Extension" placeholder="extension" value={extra.extension} onChange={event => setExtras(current => current.map(entry => entry.id === extra.id ? {...entry, extension: event.target.value} : entry))}/>
+								</>}
 								<Button small variant="ghost" className="btn-icon" aria-label={`Remove ${extra.file.name}`} onClick={() => setExtras(current => current.filter(entry => entry.id !== extra.id))}><Icon name="close" size={15}/></Button>
 							</li>
 						))}
 					</ul>
 				)}
-				<DropZone onFiles={files => setExtras(current => [...current, ...files.map(({file}) => ({id: nextId++, file, classifier: classifierOf(file.name, artifactId, version), extension: extensionOf(file.name)}))])}>
+				<DropZone onFiles={files => setExtras(current => [...current, ...files.map(({file}) => isSignature(file) ? {id: nextId++, file, classifier: '', extension: ''}
+					: {id: nextId++, file, classifier: classifierOf(file.name, artifactId, version), extension: extensionOf(file.name)})])}>
 					Drop additional files here
 				</DropZone>
 			</Field>

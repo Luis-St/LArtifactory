@@ -16,6 +16,7 @@ import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
 import {groupSettings, QuotaMeter, SettingsCard} from '../components/settings';
 import {GrantForm, SubjectBadge} from '../components/grants';
+import {SigningKeyCard, TrustedKeysCard, verifiesSignatures} from '../components/signatures';
 
 type Tab = 'packages' | 'files' | 'setup' | 'settings' | 'access';
 type BrowserColumn = 'name' | 'size' | 'downloads' | 'uploaded';
@@ -546,6 +547,7 @@ function Setup({repository}: { repository: Repository }) {
 				{repository.publicRead && ' Downloads work without credentials because the repository is public.'}
 			</p>
 			<SnippetTabs key={repository.name} snippets={setupSnippets(repository, principal?.username ?? 'user')}/>
+			{(repository.type === 'maven' || repository.type === 'debian') && <SigningKeyCard key={`key-${repository.name}`} repository={repository}/>}
 		</div>
 	);
 }
@@ -585,6 +587,7 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
 			{repository.kind === 'REMOTE' && repository.remote && <RemoteSettings repository={repository} remote={repository.remote} onSaved={onSaved}/>}
 			{repository.kind === 'VIRTUAL' && <MemberSettings repository={repository} onSaved={onSaved}/>}
 			<RepositorySettings repository={repository} used={used} onSaved={onSaved}/>
+			{verifiesSignatures(repository) && <TrustedKeysCard repository={repository}/>}
 			<Card title="General">
 				<form className="form" onSubmit={save}>
 					<Field label="Name"><input value={repository.name} disabled/></Field>

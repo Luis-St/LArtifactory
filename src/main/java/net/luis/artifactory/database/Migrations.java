@@ -385,7 +385,43 @@ public final class Migrations {
 				.column(SWEEP_DELETED_PARTS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
 				.primaryKey(SWEEP_LOCATION)
 			);
-		}, (builder, _) -> builder.dropTable(STORAGE_SWEEPS))
+		}, (builder, _) -> builder.dropTable(STORAGE_SWEEPS)),
+		migration(Version.of(2, 10, 0), "Trusted keys, generated signatures and signature checks of repositories", (builder, _) -> {
+			builder.createTable(TRUSTED_KEYS, table -> table
+				.column(TRUSTED_KEY_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(TRUSTED_KEY_FINGERPRINT, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(TRUSTED_KEY_KIND, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(TRUSTED_KEY_KEY, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(TRUSTED_KEY_USER_IDS, SqlTypes.TEXT)
+				.column(TRUSTED_KEY_EXPIRES_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)))
+				.column(TRUSTED_KEY_ADDED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(TRUSTED_KEY_ADDED_BY, SqlTypes.STRING.configure(SqlParameter.length(128)))
+				.primaryKey(TRUSTED_KEY_REPOSITORY, TRUSTED_KEY_FINGERPRINT)
+			);
+			// Tables of their own instead of files of the repository, the signatures are generated content and the checks are a cache
+			builder.createTable(GENERATED_SIGNATURES, table -> table
+				.column(GENERATED_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(GENERATED_PATH, SqlTypes.STRING.configure(SqlParameter.length(1024)), SqlMigrationColumnBuilder::notNull)
+				.column(GENERATED_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(GENERATED_FINGERPRINT, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(GENERATED_SIGNATURE, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(GENERATED_CREATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(GENERATED_REPOSITORY, GENERATED_PATH)
+			);
+			builder.createTable(SIGNATURE_CHECKS, table -> table
+				.column(CHECK_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(CHECK_PATH, SqlTypes.STRING.configure(SqlParameter.length(1024)), SqlMigrationColumnBuilder::notNull)
+				.column(CHECK_STATE, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(CHECK_STATUS, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(CHECK_RESULT, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(CHECK_CHECKED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(CHECK_REPOSITORY, CHECK_PATH)
+			);
+		}, (builder, _) -> {
+			builder.dropTable(SIGNATURE_CHECKS);
+			builder.dropTable(GENERATED_SIGNATURES);
+			builder.dropTable(TRUSTED_KEYS);
+		})
 	);
 	
 	private Migrations() {}

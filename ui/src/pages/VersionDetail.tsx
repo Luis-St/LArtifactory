@@ -4,6 +4,7 @@ import {DocumentsCard} from '../components/documents';
 import {Icon} from '../components/icons';
 import {PromoteDialog} from '../components/promote';
 import {Select} from '../components/Select';
+import {SignaturesCard} from '../components/signatures';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHeader, SnippetTabs, Spinner, Stat, Stats, TypeBadge} from '../components/ui';
 import {compareVersions, formatBytes, formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
@@ -148,6 +149,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 							: !files.data ? <Spinner/>
 								: <FileBrowser key={version} repository={repo} files={versionFiles} root={root} rootLabel={versionLabel(version)}/>}
 					</Card>
+					<SignaturesCard repository={repo} packageName={pkg.name} version={version}/>
 					<DocumentsCard repository={repo} target={{packageName: pkg.name, version}}/>
 				</div>
 				

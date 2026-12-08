@@ -14,6 +14,9 @@ import net.luis.artifactory.repository.MutableTags;
 import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
+import net.luis.artifactory.signing.CosignVerifier;
+import net.luis.artifactory.signing.FileSignature;
+import net.luis.artifactory.signing.SignatureService;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
 import net.luis.artifactory.util.TarReader;
@@ -112,14 +115,16 @@ public class OciHandler extends FormatHandler {
 	public static final String OCI_INDEX = "application/vnd.oci.image.index.v1+json";
 	public static final String DOCKER_MANIFEST = "application/vnd.docker.distribution.manifest.v2+json";
 	public static final String DOCKER_MANIFEST_LIST = "application/vnd.docker.distribution.manifest.list.v2+json";
-	private static final Set<String> INDEX_TYPES = Set.of(OCI_INDEX, DOCKER_MANIFEST_LIST);
+	static final Set<String> INDEX_TYPES = Set.of(OCI_INDEX, DOCKER_MANIFEST_LIST);
 	private static final Set<String> MANIFEST_TYPES = Set.of(OCI_MANIFEST, OCI_INDEX, DOCKER_MANIFEST, DOCKER_MANIFEST_LIST);
 	private final Map<String, UploadSession> uploads = new ConcurrentHashMap<>();
+	private final OciSignatures signatures;
 	private final OciUpstream upstream;
 	
 	public OciHandler(@NonNull Services services) {
 		super(services);
 		this.upstream = new OciUpstream(services);
+		this.signatures = new OciSignatures(services, this);
 	}
 	
 	@NonNull
@@ -654,6 +659,9 @@ public class OciHandler extends FormatHandler {
 		if (manifest == null) {
 			throw error(404, "MANIFEST_UNKNOWN", "Unknown manifest " + this.clientName(ctx, repository, image) + ":" + reference);
 		}
+		if (this.requiresSignature(repository, principal, image)) {
+			this.signatures.require(repository, this.classOf(repository), principal, image, reference, manifest);
+		}
 		ctx.header("Docker-Content-Digest", manifest.digest());
 		if (manifest.file() != null) {
 			this.remoteContent.serve(ctx, manifest.file(), manifest.mediaType());
@@ -683,8 +691,20 @@ public class OciHandler extends FormatHandler {
 	 * @param accept The {@code Accept} header of the client, passed to the upstream
 	 * @return The manifest, null if it is not found
 	 */
+	/**
+	 * Whether a pull of a manifest of the image needs a valid signature: the repository requires signatures and the caller may not push the image.<br>
+	 * A caller that may push reads unsigned manifests, because cosign and Notation read the manifest they sign after it was pushed,
+	 * and the caller could push the same content again anyway.<br>
+	 */
+	private boolean requiresSignature(@NonNull RepositoryEntity repository, @Nullable Principal principal, @NonNull String image) throws SqlException {
+		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+			return false;
+		}
+		return this.classOf(repository) != RepositoryClass.LOCAL || !this.services.auth().access(principal, repository).allows(AccessLevel.WRITE, image);
+	}
+	
 	@Nullable
-	private ResolvedManifest resolveManifest(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String reference,
+	ResolvedManifest resolveManifest(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String reference,
 											 @Nullable String accept) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
@@ -697,8 +717,13 @@ public class OciHandler extends FormatHandler {
 			}
 			case VIRTUAL -> {
 				for (RepositoryAccess member : this.members(repository, principal, image)) {
-					ResolvedManifest manifest = this.resolveManifest(member.repository(), this.classOf(member.repository()), principal, image, reference, accept);
+					RepositoryClass memberKind = this.classOf(member.repository());
+					ResolvedManifest manifest = this.resolveManifest(member.repository(), memberKind, principal, image, reference, accept);
 					if (manifest != null) {
+						// A member that requires signatures refuses its unsigned manifests also through a virtual repository
+						if (this.requiresSignature(member.repository(), principal, image)) {
+							this.signatures.require(member.repository(), memberKind, principal, image, reference, manifest);
+						}
 						return manifest;
 					}
 				}
@@ -754,9 +779,10 @@ public class OciHandler extends FormatHandler {
 	/**
 	 * Whether an existing tag of the repository can be moved to another manifest, either because the repository allows redeploys
 	 * or because the tag matches one of its mutable tag patterns (e.g. {@code latest}).<br>
+	 * The tags cosign stores signatures, attestations and SBOMs at ({@code sha256-<hex>.sig}) always move, cosign adds a signature by replacing the manifest of the tag.<br>
 	 */
 	private static boolean canMoveTag(@NonNull RepositoryEntity repository, @NonNull String tag) {
-		return repository.allowRedeploy() || MutableTags.parse(repository.mutableTags()).matches(tag);
+		return repository.allowRedeploy() || OciSignatures.isSignatureTag(tag) || MutableTags.parse(repository.mutableTags()).matches(tag);
 	}
 	
 	/**
@@ -934,7 +960,7 @@ public class OciHandler extends FormatHandler {
 	 * @return The descriptors by digest, null if the upstream of a remote repository does not support the referrers api
 	 */
 	@Nullable
-	private Map<String, JsonNode> referrerDescriptors(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String digest,
+	Map<String, JsonNode> referrerDescriptors(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String digest,
 													  @Nullable String artifactType) throws Exception {
 		Map<String, JsonNode> descriptors = new LinkedHashMap<>();
 		if (kind == RepositoryClass.VIRTUAL) {
@@ -1046,6 +1072,45 @@ public class OciHandler extends FormatHandler {
 			return true;
 		}
 		return kind == RepositoryClass.REMOTE && this.remoteBlob(ctx, repository, this.remoteConfig(repository), image, digest, file != null);
+	}
+	
+	/**
+	 * Reads a small blob of an image, the stored blob of a local repository, the cached or upstream blob of a remote repository or the blob of the first member
+	 * of a virtual repository that has it, e.g. the payload of a signature.<br>
+	 *
+	 * @return The content, null if the blob is not found, larger than the limit or does not match its digest
+	 */
+	byte @Nullable [] readBlob(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String digest, int limit) throws Exception {
+		if (!DIGEST.matcher(digest).matches()) {
+			return null;
+		}
+		if (kind == RepositoryClass.VIRTUAL) {
+			for (RepositoryAccess member : this.members(repository, principal, image)) {
+				byte[] content = this.readBlob(member.repository(), this.classOf(member.repository()), principal, image, digest, limit);
+				if (content != null) {
+					return content;
+				}
+			}
+			return null;
+		}
+		FileEntity file = this.services.artifacts().get(repository.name(), blobPath(digest));
+		if (file != null) {
+			return file.size() > limit ? null : this.services.artifacts().blobStore().read(file.sha256());
+		}
+		if (kind != RepositoryClass.REMOTE) {
+			return null;
+		}
+		ProxyService.Response response = this.upstream.open(this.remoteConfig(repository), "GET", image, "blobs/" + digest, null, Map.of());
+		if (response == null) {
+			return null;
+		}
+		try (response) {
+			byte[] content = response.status() == 200 ? response.body().readNBytes(limit + 1) : null;
+			return content == null || content.length > limit || !digest.equals(sha256(content)) ? null : content;
+		} catch (IOException e) {
+			LOGGER.warn("Failed to read the blob {} of {} from the upstream of {}: {}", digest, image, repository.name(), e.getMessage());
+			return null;
+		}
 	}
 	
 	private void startUpload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image) throws Exception {
@@ -1480,6 +1545,31 @@ public class OciHandler extends FormatHandler {
 	 * @param file The stored, cached or fetched file, null if the manifest was fetched without caching it
 	 * @param content The manifest, set if it was fetched without caching it
 	 */
+	//region Signatures
+	
+	/**
+	 * The signature status of a manifest, verified with the cosign public keys and Notation certificates the repository trusts.<br>
+	 */
+	@Override
+	@NonNull
+	public List<FileSignature> signatures(@NonNull RepositoryAccess access, @NonNull String packageName, @NonNull String version) throws Exception {
+		if (this.services.signatures().policy(access.repository().name()) == SignatureService.Policy.OFF || !DIGEST.matcher(version).matches()
+			|| !access.allowsVersion(AccessLevel.READ, packageName, version)) {
+			return List.of();
+		}
+		return this.signatures.signatures(access, packageName, version);
+	}
+	
+	@Override
+	@NonNull
+	public SignatureSummary verifySignatures(@NonNull RepositoryEntity repository) throws Exception {
+		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF) {
+			return new SignatureSummary(0, 0);
+		}
+		return this.signatures.verifyAll(repository);
+	}
+	//endregion
+	
 	//region Uploads of the web ui and promotion
 	
 	/**
@@ -1785,14 +1875,30 @@ public class OciHandler extends FormatHandler {
 			files.add(new PromotedFile(file.path(), ArtifactService.blobOf(file), file.contentType(), null, null, null, file, false));
 		}
 		Map<String, String> tags = new LinkedHashMap<>();
+		Map<String, String> sourceTags = this.services.packages().tags(source.name(), image);
 		if (top) {
-			this.services.packages().tags(source.name(), image).forEach((tag, target) -> {
+			sourceTags.forEach((tag, target) -> {
 				if (target.equals(digest)) {
 					tags.put(tag, target);
 				}
 			});
 		}
 		plans.put(digest, plan.withFiles(files).withTags(tags));
+		// The signatures, attestations and SBOMs of a manifest are promoted with it, a target that requires signatures would refuse the image otherwise
+		for (PackageVersionEntity referrer : this.services.packages().versions(source.name(), image)) {
+			if (digest.equals(Json.text(Json.parseObject(referrer.metadata()), "subject"))) {
+				this.planManifest(promotion, image, referrer.version(), plans, false, depth);
+			}
+		}
+		String signatureTag = CosignVerifier.signatureTag(digest);
+		String signature = sourceTags.get(signatureTag);
+		if (signature != null && this.services.packages().get(source.name(), image, signature) != null) {
+			this.planManifest(promotion, image, signature, plans, false, depth);
+			PromotedVersion signaturePlan = plans.get(signature);
+			Map<String, String> signatureTags = new LinkedHashMap<>(signaturePlan.tags());
+			signatureTags.put(signatureTag, signature);
+			plans.put(signature, signaturePlan.withTags(signatureTags));
+		}
 	}
 	
 	/**
@@ -1849,7 +1955,7 @@ public class OciHandler extends FormatHandler {
 	private record ImageArchive(@NonNull String top, @NonNull List<ImportedManifest> manifests, @NonNull Map<String, StoredBlob> blobs, @NonNull List<String> tags) {}
 	//endregion
 	
-	private record ResolvedManifest(@NonNull String digest, @NonNull String mediaType, RemoteContent.@Nullable RemoteFile file, byte @Nullable [] content) {}
+	record ResolvedManifest(@NonNull String digest, @NonNull String mediaType, RemoteContent.@Nullable RemoteFile file, byte @Nullable [] content) {}
 	//endregion
 	
 	/**

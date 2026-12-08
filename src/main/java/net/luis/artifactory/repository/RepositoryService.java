@@ -3,6 +3,7 @@ package net.luis.artifactory.repository;
 import net.luis.artifactory.database.Conditions;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.settings.RepositorySettingsService;
+import net.luis.artifactory.signing.SignatureService;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.condition.SqlCondition;
@@ -26,6 +27,7 @@ public class RepositoryService {
 	private final RepositorySettingsService settings;
 	private final DownloadStatisticsService downloads;
 	private final DocumentService documents;
+	private final SignatureService signatures;
 	// Bounded LRU cache: repository lookups use request supplied names (including misses), an unbounded cache would
 	// let an attacker exhaust memory by requesting endless distinct repository names.
 	private final Map<String, RepositoryClass> kinds = new ConcurrentHashMap<>();
@@ -36,12 +38,14 @@ public class RepositoryService {
 		}
 	});
 	
-	public RepositoryService(@NonNull SqlDatabase database, @NonNull ArtifactService artifactService, @NonNull RepositorySettingsService settings, @NonNull DownloadStatisticsService downloads, @NonNull DocumentService documents) {
+	public RepositoryService(@NonNull SqlDatabase database, @NonNull ArtifactService artifactService, @NonNull RepositorySettingsService settings, @NonNull DownloadStatisticsService downloads, @NonNull DocumentService documents,
+							 @NonNull SignatureService signatures) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.artifactService = Objects.requireNonNull(artifactService, "Artifact service must not be null");
 		this.settings = Objects.requireNonNull(settings, "Repository settings must not be null");
 		this.downloads = Objects.requireNonNull(downloads, "Download statistics must not be null");
 		this.documents = Objects.requireNonNull(documents, "Document service must not be null");
+		this.signatures = Objects.requireNonNull(signatures, "Signature service must not be null");
 	}
 	
 	@NonNull
@@ -203,6 +207,7 @@ public class RepositoryService {
 			this.settings.delete(work.sql(), name);
 			this.downloads.delete(work.sql(), name);
 			this.documents.delete(work.sql(), name);
+			this.signatures.delete(work.sql(), name);
 			// Webhooks scoped to the repository would otherwise apply again to a new repository of the same name
 			for (String webhook : work.sql().from(WEBHOOKS).select(WEBHOOK_ID).where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).fetch()) {
 				work.sql().from(WEBHOOK_DELIVERIES).delete().where(Sql.equalTo(DELIVERY_WEBHOOK, webhook)).execute();
@@ -213,6 +218,7 @@ public class RepositoryService {
 		this.cache.remove(name);
 		this.kinds.remove(name);
 		this.settings.evict(name);
+		this.signatures.evict(name);
 	}
 	
 	//region Remote (proxy) repositories

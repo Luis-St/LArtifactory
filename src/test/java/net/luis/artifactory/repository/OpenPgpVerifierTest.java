@@ -14,7 +14,7 @@ class OpenPgpVerifierTest {
 	
 	@Test
 	void verifiesClearSignedAndDetachedSignatures(@TempDir Path storage) {
-		DebianSigningKey key = DebianSigningKey.load(null, null, storage);
+		SigningKey key = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage);
 		PGPPublicKeyRingCollection keys = OpenPgpVerifier.publicKeys(key.armoredPublicKey());
 		String text = "Origin: test\nSuite: stable\n-dash line\n";
 		String clearSigned = key.clearSign(text, Instant.now());
@@ -27,8 +27,8 @@ class OpenPgpVerifierTest {
 	
 	@Test
 	void rejectsChangedDocumentsAndOtherKeys(@TempDir Path storage) {
-		DebianSigningKey key = DebianSigningKey.load(null, null, storage.resolve("a"));
-		DebianSigningKey other = DebianSigningKey.load(null, null, storage.resolve("b"));
+		SigningKey key = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage.resolve("a"));
+		SigningKey other = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage.resolve("b"));
 		PGPPublicKeyRingCollection keys = OpenPgpVerifier.publicKeys(key.armoredPublicKey());
 		String clearSigned = key.clearSign("Origin: test\n", Instant.now());
 		assertThrows(IllegalArgumentException.class, () -> OpenPgpVerifier.verifyClearSigned(clearSigned.replace("Origin: test", "Origin: evil"), keys));
@@ -37,5 +37,24 @@ class OpenPgpVerifierTest {
 		assertThrows(IllegalArgumentException.class, () -> OpenPgpVerifier.verifyDetached("Origin: evil\n".getBytes(StandardCharsets.UTF_8), key.detachedSignature(data, Instant.now()), keys));
 		assertThrows(IllegalArgumentException.class, () -> OpenPgpVerifier.clearSignedText("Origin: test\n"), "a document without signature");
 		assertThrows(IllegalArgumentException.class, () -> OpenPgpVerifier.publicKeys("not a key"));
+	}
+	
+	@Test
+	void verifiesDetachedSignaturesOfArtifacts(@TempDir Path storage) throws Exception {
+		SigningKey key = SigningKey.load(SigningKey.Purpose.MAVEN, null, null, storage.resolve("a"));
+		SigningKey other = SigningKey.load(SigningKey.Purpose.MAVEN, null, null, storage.resolve("b"));
+		PGPPublicKeyRingCollection keys = OpenPgpVerifier.publicKeys(key.armoredPublicKey());
+		byte[] artifact = "artifact content".getBytes(StandardCharsets.UTF_8);
+		byte[] signature = key.detachedSignature(new java.io.ByteArrayInputStream(artifact), Instant.now()).getBytes(StandardCharsets.US_ASCII);
+		var valid = OpenPgpVerifier.verifyArtifact(new java.io.ByteArrayInputStream(artifact), signature, keys);
+		assertEquals(net.luis.artifactory.signing.SignatureStatus.VALID, valid.statusValue());
+		assertEquals(key.fingerprint(), valid.keyFingerprint());
+		assertEquals("LArtifactory Maven artifact signing key", valid.signer());
+		assertEquals(net.luis.artifactory.signing.SignatureStatus.INVALID, OpenPgpVerifier.verifyArtifact(new java.io.ByteArrayInputStream("changed".getBytes(StandardCharsets.UTF_8)), signature, keys).statusValue());
+		var unknown = OpenPgpVerifier.verifyArtifact(new java.io.ByteArrayInputStream(artifact), other.detachedSignature(artifact, Instant.now()).getBytes(StandardCharsets.US_ASCII), keys);
+		assertEquals(net.luis.artifactory.signing.SignatureStatus.UNKNOWN_KEY, unknown.statusValue());
+		assertEquals(other.signingFingerprint(), unknown.keyFingerprint(), "the issuer fingerprint of the signature names the unknown key");
+		assertEquals(net.luis.artifactory.signing.SignatureStatus.UNKNOWN_KEY, OpenPgpVerifier.verifyArtifact(new java.io.ByteArrayInputStream(artifact), signature, null).statusValue());
+		assertEquals(net.luis.artifactory.signing.SignatureStatus.INVALID, OpenPgpVerifier.verifyArtifact(new java.io.ByteArrayInputStream(artifact), "garbage".getBytes(StandardCharsets.US_ASCII), keys).statusValue());
 	}
 }

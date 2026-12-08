@@ -25,9 +25,9 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class DebianSigningKeyTest {
+class SigningKeyTest {
 	
-	private static PGPPublicKey publicKey(DebianSigningKey key) throws IOException, PGPException {
+	private static PGPPublicKey publicKey(SigningKey key) throws IOException, PGPException {
 		try (InputStream input = PGPUtil.getDecoderStream(new ByteArrayInputStream(key.armoredPublicKey().getBytes(StandardCharsets.US_ASCII)))) {
 			return new BcPGPPublicKeyRingCollection(input).getKeyRings().next().getPublicKey();
 		}
@@ -41,17 +41,17 @@ class DebianSigningKeyTest {
 	
 	@Test
 	void generatedKeyIsStoredAndReused(@TempDir Path storage) throws Exception {
-		DebianSigningKey first = DebianSigningKey.load(null, null, storage);
-		assertTrue(Files.exists(storage.resolve(DebianSigningKey.FILE_NAME)));
-		DebianSigningKey second = DebianSigningKey.load(null, null, storage);
+		SigningKey first = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage);
+		assertTrue(Files.exists(storage.resolve(SigningKey.Purpose.DEBIAN.fileName())));
+		SigningKey second = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage);
 		assertEquals(first.armoredPublicKey(), second.armoredPublicKey());
-		DebianSigningKey configured = DebianSigningKey.load(storage.resolve(DebianSigningKey.FILE_NAME).toString(), null, storage.resolve("other"));
+		SigningKey configured = SigningKey.load(SigningKey.Purpose.DEBIAN, storage.resolve(SigningKey.Purpose.DEBIAN.fileName()).toString(), null, storage.resolve("other"));
 		assertEquals(first.armoredPublicKey(), configured.armoredPublicKey(), "a configured path is read like the generated file");
 	}
 	
 	@Test
 	void signaturesVerify(@TempDir Path storage) throws Exception {
-		DebianSigningKey key = DebianSigningKey.load(null, null, storage);
+		SigningKey key = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage);
 		PGPPublicKey publicKey = publicKey(key);
 		byte[] data = "Origin: test\nSuite: stable\n".getBytes(StandardCharsets.UTF_8);
 		
@@ -86,7 +86,7 @@ class DebianSigningKeyTest {
 			generator.generateSecretKeyRing().encode(output);
 		}
 		
-		DebianSigningKey key = DebianSigningKey.load(armored.toString(StandardCharsets.US_ASCII), null, storage);
+		SigningKey key = SigningKey.load(SigningKey.Purpose.DEBIAN, armored.toString(StandardCharsets.US_ASCII), null, storage);
 		PGPSignature signature = signature(key.detachedSignature(new byte[] { 1 }, Instant.now()));
 		assertEquals(subkey.getKeyID(), signature.getKeyID(), "the subkey with the sign flag signs, not the certify only primary key");
 	}
@@ -99,16 +99,16 @@ class DebianSigningKeyTest {
 	
 	@Test
 	void existingKeysAreLoadedAtStartup(@TempDir Path storage) throws Exception {
-		assertNull(DebianSigningKey.loadExisting(null, null, storage), "a key that does not exist yet is generated on first use");
-		DebianSigningKey.load(null, null, storage.resolve("generated"));
-		String generated = Files.readString(storage.resolve("generated").resolve(DebianSigningKey.FILE_NAME));
-		assertNotNull(DebianSigningKey.loadExisting(generated, null, storage));
-		assertThrows(IllegalStateException.class, () -> DebianSigningKey.loadExisting("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nbroken\n-----END PGP PRIVATE KEY BLOCK-----\n", null, storage));
+		assertNull(SigningKey.loadExisting(SigningKey.Purpose.DEBIAN, null, null, storage), "a key that does not exist yet is generated on first use");
+		SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage.resolve("generated"));
+		String generated = Files.readString(storage.resolve("generated").resolve(SigningKey.Purpose.DEBIAN.fileName()));
+		assertNotNull(SigningKey.loadExisting(SigningKey.Purpose.DEBIAN, generated, null, storage));
+		assertThrows(IllegalStateException.class, () -> SigningKey.loadExisting(SigningKey.Purpose.DEBIAN, "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nbroken\n-----END PGP PRIVATE KEY BLOCK-----\n", null, storage));
 	}
 	
 	@Test
 	void signatureIsNotOlderThanTheKey(@TempDir Path storage) throws Exception {
-		DebianSigningKey key = DebianSigningKey.load(null, null, storage);
+		SigningKey key = SigningKey.load(SigningKey.Purpose.DEBIAN, null, null, storage);
 		PGPSignature signature = signature(key.detachedSignature(new byte[] { 1 }, Instant.EPOCH));
 		assertFalse(signature.getCreationTime().toInstant().isBefore(key.createdAt()));
 	}

@@ -33,6 +33,8 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_DEBIAN_SIGNING_KEY`           | generated into `<storage>`                     | Armored OpenPGP secret key or the path of a file, signs the Debian indexes                 |
 | `ARTIFACTORY_DEBIAN_SIGNING_PASSPHRASE`    |                                                | Passphrase of `ARTIFACTORY_DEBIAN_SIGNING_KEY` if it is protected                          |
 | `ARTIFACTORY_DEBIAN_ARCHITECTURES`         | `amd64,arm64,armhf,i386,ppc64el,riscv64,s390x` | Architectures every Debian distribution has an index for                                   |
+| `ARTIFACTORY_MAVEN_SIGNING_KEY`            | generated into `<storage>`                     | Armored OpenPGP secret key or the path of a file, signs Maven artifacts, see [Signatures](#signatures) |
+| `ARTIFACTORY_MAVEN_SIGNING_PASSPHRASE`     |                                                | Passphrase of `ARTIFACTORY_MAVEN_SIGNING_KEY` if it is protected                           |
 | `ARTIFACTORY_SMTP_HOST`                    | mail disabled                                  | SMTP server for codes, email verification and password recovery                            |
 | `ARTIFACTORY_SMTP_PORT`                    | default port of the security mode              | `587` for `STARTTLS`, `465` for `IMPLICIT_TLS`, `25` for `PLAINTEXT`                       |
 | `ARTIFACTORY_SMTP_SECURITY`                | `STARTTLS`                                     | `STARTTLS` (required, not opportunistic), `IMPLICIT_TLS` or `PLAINTEXT`                    |
@@ -63,7 +65,7 @@ Files are stored content addressed (sha256) in storage locations, by default bel
 A blob that no file references any more is deleted once it was not stored for one hour,
 because an upload stores its blob before the file is committed to the database and a younger blob may still be in use.
 The maintenance job removes such blobs in every storage location, temporary files older than a day, expired sessions,
-audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` and the download statistics of deleted files.
+audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS`, the download statistics of deleted files and the stored signatures and signature results of deleted files.
 It finds the orphaned blobs in the database without listing a location, the listing is left to the less frequent full sweep, see [Storage sweeps](#storage-sweeps).
 The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
 because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
@@ -94,9 +96,13 @@ All values of a request are validated before any is written, a request with one 
 
 Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
 
-| Setting            | Default  | Description                                                                      |
-|--------------------|----------|----------------------------------------------------------------------------------|
-| `storage.max-size` | no limit | Storage quota in bytes, see [Storage quotas](#storage-quotas), `null` removes it |
+| Setting             | Default  | Description                                                                                        |
+|---------------------|----------|----------------------------------------------------------------------------------------------------|
+| `storage.max-size`  | no limit | Storage quota in bytes, see [Storage quotas](#storage-quotas), `null` removes it                   |
+| `signing.enabled`   | `false`  | Local Maven repositories only, serve signatures of the server key, see [Signatures](#signatures)   |
+| `signatures.policy` | `off`    | `off`, `verify` or `require`, local Maven and PyPI and all OCI repositories, see [Signatures](#signatures) |
+
+A setting that only applies to some repositories is neither listed nor accepted for the others, so the settings tab only offers what has an effect.
 
 The settings of the [retention jobs](#retention-jobs) are repository settings as well, they are listed there.
 
@@ -691,6 +697,102 @@ A fetched file that does not fit any more is served from the upstream without ca
 because the quota should limit the storage of the cache and not break builds that resolve through it.
 Such a file is fetched again on every request until space was freed or the quota was raised.
 
+### Signatures
+The server signs Maven artifacts with a key of its own and verifies the signatures that uploaders attach to Maven artifacts,
+PyPI distributions and OCI images against the public keys a repository trusts.
+
+A local Maven repository with the setting `signing.enabled` serves a detached ASCII armored OpenPGP signature at `{file}.asc` for every artifact that was uploaded without one,
+and its checksums at `{file}.asc.sha1` and so on, like the checksums of every other file.
+A signature is made on its first request and stored with the digest of the artifact and the fingerprint of the key, and it is made again once the artifact or the key changed.
+Signing on first use instead of at upload signs the versions that existed before the setting was turned on, promoted versions and the uploads of the web ui in the same way,
+without a job that reads every artifact of a repository once and without signing artifacts nobody downloads.
+The first request of a large artifact therefore reads it once, which a signature made at upload would only move to the upload.
+A signature is dated at the creation of the file, so a signature that is made again, for example after a restore of the database, is identical to the first one.
+An uploaded `.asc` is kept as it was uploaded and always wins over the signature of the server, because it was made by the publisher.
+
+Maven artifacts are signed with a key of their own, `ARTIFACTORY_MAVEN_SIGNING_KEY` with `ARTIFACTORY_MAVEN_SIGNING_PASSPHRASE`,
+which is generated into `maven-signing-key.asc` in `ARTIFACTORY_STORAGE_PATH` on first use like the Debian key.
+Sharing the Debian key would tie both ecosystems to one key, a key that has to be replaced for Maven would then break every apt client until it imported the new key.
+apt clients pin the Debian key with `signed-by` and Maven consumers pin the key of the artifacts in their own key lists, so the two keys are rotated independently.
+A configured or previously generated key is loaded at startup, so a wrong passphrase stops the start.
+The public key is served at `{base}/maven/{repo}/public.key` while the repository signs, and `GET /api/repositories/{name}/signing-key` returns it with its fingerprint,
+its user ids and its creation time, which the setup tab of the repository shows for Maven and Debian repositories.
+
+```bash
+curl -u admin:password -X PATCH https://repo.example.com/api/repositories/releases/settings -H 'Content-Type: application/json' -d '{"signing.enabled": true}'
+curl -fsSL https://repo.example.com/maven/releases/public.key | gpg --import
+curl -fsSLO https://repo.example.com/maven/releases/com/example/lib/1.0.0/lib-1.0.0.jar
+curl -fsSLO https://repo.example.com/maven/releases/com/example/lib/1.0.0/lib-1.0.0.jar.asc
+gpg --verify lib-1.0.0.jar.asc lib-1.0.0.jar
+```
+
+The setting `signatures.policy` decides what a repository does with uploaded signatures.
+`off`, the default, verifies nothing, `verify` verifies the signatures against the trusted keys of the repository, shows the result and serves every file,
+and `require` only serves files with a valid signature of a trusted key.
+`off` is the default, because a repository without trusted keys could only report every file as unsigned or signed by an unknown key.
+The policy applies to local Maven and PyPI repositories, whose signatures are uploaded files, and to every OCI repository,
+because the signatures of an image are manifests that are found with the same resolution as a pull, which works for remote and virtual repositories as well.
+The trusted keys are added with `POST /api/repositories/{name}/trusted-keys` and the body `{"key": "..."}`, listed with `GET` and removed with `DELETE .../trusted-keys/{fingerprint}`,
+or in the settings tab of the repository, which shows the fingerprint, the user ids and the expiry of every key.
+Maven and PyPI repositories trust armored OpenPGP public keys, OCI repositories PEM public keys of cosign and PEM certificates of Notation, and several keys can be pasted at once.
+A text with a private key is rejected, so a secret key pasted by mistake is never stored.
+Adding and removing a key is audited as `repository.key.add` and `repository.key.remove`.
+
+```bash
+gpg --export --armor release@example.com > release.asc
+curl -u admin:password -X POST https://repo.example.com/api/repositories/releases/trusted-keys -H 'Content-Type: application/json' -d "{\"key\":$(jq -Rs . release.asc)}"
+curl -u admin:password -X PATCH https://repo.example.com/api/repositories/releases/settings -H 'Content-Type: application/json' -d '{"signatures.policy": "require"}'
+```
+
+The result of a file is `valid` (a trusted key signed this content), `invalid` (the signature does not match the content, cannot be read, or the key was revoked or had expired when it signed),
+`unknown-key` (a key the repository does not trust signed), `unsigned` or `unverified` (a signature of a format the server detects but does not verify).
+A file with several signatures is valid if one of them is valid, because one trusted signature is enough and a second signature of another key is common.
+A signature that was made before its key expired stays valid, because the signature time is part of the signed data.
+The page of a version shows the status of every file with the fingerprint of the key and the signer, `GET /api/repositories/{name}/signatures?package=&version=` returns it.
+A result is stored with the digest of the file, of its signatures and of the trusted keys of the repository, so a file is only verified again once one of them changed.
+Adding or removing a key and changing the policy starts the job `signatures`, which verifies the outdated results of every repository with a policy, and it also runs once a day.
+A result is verified again on first use as well, the job keeps the status of the version pages current and makes the first download after a change of the keys fast.
+
+Maven uploads the signature after the artifact, so a repository that requires signatures cannot reject the artifact when it arrives.
+It stores the artifact and answers it with `403` until its valid `.asc` arrived, and `maven-metadata.xml` only lists the versions whose artifacts all have a valid signature,
+so a build never resolves a version it cannot download.
+The uploaded `maven-metadata.xml` is the last request of a deploy and is rejected with `400` naming the artifacts without a valid signature,
+so `mvn deploy` and `gradle publish` fail with the reason instead of leaving a version that is never served.
+Holding back the response of the artifact until its signature arrived does not work, because the clients upload one file after another,
+and a separate quarantine area would only move the same check to another place.
+An upload of the web ui and a promotion bring every file of a version at once, they are checked before the first file is stored and rejected with `400`.
+A signature made by the server key does not satisfy `require`, because it says that the server stored the file and not who published it,
+unless an administrator adds the public key of the server to the trusted keys.
+
+twine sends the signature of a PyPI distribution with the distribution in one request (`twine upload --sign`, the field `gpg_signature`),
+so it is verified before the distribution is stored, and a repository that requires signatures rejects an unsigned or invalid upload with `400`.
+The signature is kept with the file and served at `{base}/pypi/{repo}/packages/{file}.asc`, where PyPI served it.
+pip does not verify these signatures and pypi.org no longer accepts them, they are supported because they cost one field and protect internal indexes whose consumers verify them.
+
+An OCI image is signed after it was pushed, so a repository that requires signatures refuses the pull of a manifest without a valid signature with `403` and the error code `DENIED`.
+The signatures of a manifest are the manifest of the cosign tag `sha256-<hex>.sig`,
+and the referrers of the manifest with the artifact type `application/vnd.dev.cosign.artifact.sig.v1+json` (cosign), `application/vnd.dev.sigstore.bundle.v0.3+json` (cosign 3) or `application/vnd.cncf.notary.signature` (Notation).
+A cosign signature is a layer with the simple signing payload, the payload has to match the digest of its layer, its `critical.image.docker-manifest-digest` has to name the pulled manifest,
+and the signature in the annotation `dev.cosignproject.cosign/signature` has to verify with a trusted ECDSA P-256, RSA or Ed25519 key.
+A Sigstore bundle of cosign 3 is verified in the same way, its DSSE envelope signs an in-toto statement whose subject is the manifest.
+A signature made for another manifest is invalid, so a signature copied from another image does not make an image signed.
+Keyless signatures with a Fulcio certificate are reported as `unknown-key`, verifying them needs the trust root of Sigstore and the transparency log, which the server does not contact.
+A Notation signature in a JWS envelope is verified against the trusted certificates, the certificate chain of the envelope has to lead to a trusted certificate,
+every certificate of the chain has to be valid at the signing time, the signature has to verify with the leaf key and the payload has to name the manifest.
+JWS is verified because it only needs json, base64 and the signature algorithms of the JDK, a COSE envelope needs a CBOR parser and is shown as signed with Notation but not verified (`unverified`).
+The trust policy of Notation (registry scopes, trusted identities, revocation) is not evaluated, a trusted certificate trusts every signature it anchors.
+
+An index has to be signed itself, and a platform manifest is pulled if it is signed itself or a valid signed index of the same image lists it,
+because cosign signs the digest the tag points to, which is the index of a multi-platform image, and docker pulls the platform manifest by digest after the index.
+Signatures, attestations, SBOMs and other referrers stay pullable, because the clients that verify an image pull them and they are not signed themselves.
+A caller that may push the image reads its unsigned manifests in a local repository, because cosign and Notation read the manifest they sign after it was pushed,
+and the caller could push the same content again anyway, so deployments should pull with credentials of the `READ` level.
+Blobs are served without a check, because a blob is useless without a manifest that references it and checking every layer request would verify the manifest again for each layer.
+A remote repository finds the signatures at its upstream (the cosign tag and the referrers api) and verifies them with its own trusted keys,
+so it asks the upstream for the referrers of a manifest each time the manifest is verified while its signatures may have changed.
+A virtual repository applies its own policy and keys, and a member that requires signatures refuses its unsigned manifests also when they are pulled through the virtual repository,
+because otherwise the virtual repository would be a way around the policy of the member.
+
 
 ### Client configuration
 **Gradle**
@@ -794,6 +896,8 @@ This is stricter than Docker Hub, but a moved tag silently changes what a deploy
 Floating tags like `latest` are meant to move, so a repository can list them in `mutableTags` instead of allowing every redeploy,
 e.g. `{"mutableTags": ["latest", "nightly", "*-dev"]}` lets these tags move while release tags like `1.2.3` stay immutable.
 `*` matches any characters and `?` one character, an empty list removes the patterns and only `oci` repositories accept them.
+The tags cosign stores signatures, attestations and SBOMs at (`sha256-<hex>.sig`, `.att`, `.sbom`) always move,
+because cosign adds a signature by pushing a new manifest to the same tag, and a second signature would otherwise fail in every repository without redeploys.
 Deleting a manifest removes its tags, its layers stay until the maintenance job removes blobs no manifest references once they are older than a day.
 The age protects a push in progress, which uploads all blobs before its manifest.
 Chunked uploads are kept in memory and in a temporary file, an upload interrupted by a restart of the server has to be started again.
@@ -838,7 +942,7 @@ They are kept in memory, so a client that fetched `InRelease` right before a res
 A file is deleted with `DELETE` on its pool path and the `DELETE` level, the version disappears with its last file.
 
 apt refuses unsigned repositories unless they are marked `trusted=yes`, so every Debian repository is signed.
-One key signs all repositories, and it is served at `{base}/debian/{repo}/public.key`.
+One key signs all repositories, and it is served at `{base}/debian/{repo}/public.key` and shown with its fingerprint in the setup tab of the repository.
 Without `ARTIFACTORY_DEBIAN_SIGNING_KEY` the server generates an RSA 3072 key into `debian-signing-key.asc` in `ARTIFACTORY_STORAGE_PATH` on first use.
 Back it up, because a new key makes every client fail until it imports the new public key.
 A configured or previously generated key is loaded at startup, so a wrong passphrase or a broken key stops the start.
@@ -1089,6 +1193,10 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET`                  | `/api/repositories/{name}/documents`          | README and LICENSE of a version (`?package=&version=`) or a generic folder (`?path=`)     |
 | `POST`                 | `/api/repositories/{name}/promote`            | Copy or move versions into a local repository of the same type, see [Promotion](#promotion) |
 | `POST`                 | `/api/repositories/{name}/upload`             | Upload without a package client (`multipart/form-data`), see [Uploads of the web ui](#uploads-of-the-web-ui) |
+| `GET` `POST`           | `/api/repositories/{name}/trusted-keys`       | List / add the public keys a repository verifies signatures with (admin), see [Signatures](#signatures) |
+| `DELETE`               | `/api/repositories/{name}/trusted-keys/{fingerprint}` | Remove a trusted key (admin)                                                      |
+| `GET`                  | `/api/repositories/{name}/signatures`         | Signature status of the files of a version (`?package=&version=`)                         |
+| `GET`                  | `/api/repositories/{name}/signing-key`        | The public key the server signs the Debian indexes or Maven artifacts of a repository with |
 | `GET`                  | `/api/summary`                                | Content counts per readable repository, newest versions, activity (`?repository=`)        |
 | `GET`                  | `/api/packages`                               | Packages of all readable repositories (`?type=&repository=&q=&sort=&dir=&offset=&limit=`) |
 | `GET`                  | `/api/files`                                  | Files of all readable repositories (`?type=&repository=&q=&sort=&dir=&offset=&limit=`)    |
@@ -1170,7 +1278,7 @@ The setting `downloads.statistics` turns the counting off, the stored counts are
 
 ### Audit log
 
-The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, jobs started by hand, package deletions and promotions),
+The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, trusted keys, jobs started by hand, package deletions and promotions),
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
 Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.
@@ -1212,11 +1320,13 @@ and the storage quota of the target applies as well (`507`).
 The derived content of every format (Maven metadata and checksums, npm packuments, the PyPI simple index, NuGet registrations, Cargo index lines, OCI tags and catalogs,
 Debian indexes and Go version lists) is generated from the stored versions and files, so the target serves a promoted version right after the commit.
 
-- Maven promotes the files of the version folder, checksum sidecars and `maven-metadata.xml` are generated by the target.
+- Maven promotes the files of the version folder with their uploaded `.asc` signatures, checksum sidecars and `maven-metadata.xml` are generated by the target.
 - npm copies the dist tags of the source that point to the version, `latest` only moves forward to a release above the current one,
   because promoting an older version or a pre-release should not change what installs resolve.
 - OCI promotes a manifest with its config and layers, an index with its platform manifests, and the tags of the source that point to it.
   A version can also be given as a tag, an existing tag of the target is only moved if it allows redeploys or the tag matches its `mutableTags`.
+  The signatures, attestations and SBOMs of a promoted manifest (its referrers and its cosign tag) are promoted with it,
+  because they describe the promoted image and a target that requires signatures would otherwise refuse it.
 - Debian promotes the packages of every architecture of the version, `distribution` and `component` move them into another one of the target.
 - Cargo rejects a crate whose name only differs in `-` and `_` from a crate of the target and a version that only differs in its build metadata, like a publish.
 - Yanked Cargo versions and unlisted NuGet versions stay yanked in the target, because new builds should not resolve them there either.
@@ -1246,9 +1356,9 @@ The page shows the progress and the result of every request with a link to the v
 
 | Type      | Fields and files                                                                                                                        |
 | --- | --- |
-| `maven`   | `file`, optional `pom`, `extra0` with `extra0.classifier` and `extra0.extension` and so on, `groupId`, `artifactId`, `version`, `packaging` |
+| `maven`   | `file`, optional `pom`, `extra0` with `extra0.classifier` and `extra0.extension` and so on, `groupId`, `artifactId`, `version`, `packaging`, an extra `{file}.asc` is the signature of `{file}` |
 | `generic` | `file` and `path`, a dropped folder keeps its structure below the target folder                                                         |
-| `pypi`    | `file`, a wheel or a source distribution                                                                                                |
+| `pypi`    | `file`, a wheel or a source distribution, optional `signature`, its detached OpenPGP signature                                         |
 | `npm`     | `file`, a tarball of `npm pack`, optional `tag` (default `latest`)                                                                      |
 | `nuget`   | `file`, a `.nupkg`                                                                                                                      |
 | `cargo`   | `file`, a crate of `cargo package`                                                                                                      |

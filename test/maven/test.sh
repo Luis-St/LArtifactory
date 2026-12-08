@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Maven repository: publish with Gradle (maven-publish) and Maven (deploy), resolve with Maven and Gradle.
-# Requires: mvn, java (Gradle runs through the repository's ./gradlew wrapper, falling back to a 'gradle' on PATH)
+# Requires: mvn, java, gpg (Gradle runs through the repository's ./gradlew wrapper, falling back to a 'gradle' on PATH)
 
 fresh_work_dir maven
 MAVEN_DIR="$WORK_DIR/maven"
@@ -55,6 +55,17 @@ check_status "missing artifact returns 404" 404 -u "lat-reader:$READER_TOKEN" "$
 check_status "anonymous read of a private repository is rejected" 401 "$RELEASES/$GROUP_PATH/gradle-lib/maven-metadata.xml"
 check_contains "non unique snapshot name resolves to the latest build" "gradle-lib snapshot 2" \
 	"$(curl -sS -u "lat-reader:$READER_TOKEN" -o "$MAVEN_DIR/snapshot.jar" "$SNAPSHOTS/$GROUP_PATH/gradle-lib/1.1.0-SNAPSHOT/gradle-lib-1.1.0-SNAPSHOT.jar" && unzip -p "$MAVEN_DIR/snapshot.jar" 'net/luis/lartifactory/test/gradle/GradleLib.class' | strings)"
+
+# Signatures of the server, verified with gpg in a keyring of its own
+check_status "enable signing in maven-releases" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH "$ARTIFACTORY_URL/api/repositories/maven-releases/settings" -d '{"signing.enabled":true}'
+export GNUPGHOME="$MAVEN_DIR/gnupg"
+mkdir -m 700 -p "$GNUPGHOME"
+curl -sS -u "lat-reader:$READER_TOKEN" -o "$MAVEN_DIR/public.key" "$RELEASES/public.key"
+check "gpg imports the public key of the repository" gpg --batch -q --import "$MAVEN_DIR/public.key"
+curl -sS -u "lat-reader:$READER_TOKEN" -o "$MAVEN_DIR/downloaded.jar.asc" "$RELEASES/$GROUP_PATH/gradle-lib/1.0.0/gradle-lib-1.0.0.jar.asc"
+check "gpg verifies the signature of the server" gpg --batch -q --verify "$MAVEN_DIR/downloaded.jar.asc" "$MAVEN_DIR/downloaded.jar"
+check_equals "signature checksum matches the signature" "$(sha1sum "$MAVEN_DIR/downloaded.jar.asc" | cut -d' ' -f1)" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$RELEASES/$GROUP_PATH/gradle-lib/1.0.0/gradle-lib-1.0.0.jar.asc.sha1")"
+unset GNUPGHOME
 
 # List
 PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/maven-releases/packages")"

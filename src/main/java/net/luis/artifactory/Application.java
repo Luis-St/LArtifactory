@@ -29,6 +29,8 @@ import net.luis.artifactory.scheduler.JobDefinition;
 import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositorySettingsService;
 import net.luis.artifactory.settings.SettingsService;
+import net.luis.artifactory.signing.SignatureService;
+import net.luis.artifactory.signing.TrustedKeyService;
 import net.luis.artifactory.storage.*;
 import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.SqlDatabase;
@@ -117,7 +119,8 @@ public class Application {
 		ArtifactService artifactService = new ArtifactService(database, blobStore, webhookService, auditService, repositorySettings, downloads);
 		TokenUsageService tokenUsageService = new TokenUsageService(userService);
 		DocumentService documents = new DocumentService(database);
-		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads, documents);
+		SignatureService signatures = new SignatureService(database, repositorySettings, new TrustedKeyService(database), blobStore);
+		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads, documents, signatures);
 		int backfilled = repositoryService.backfillKinds();
 		if (backfilled > 0) {
 			LOGGER.info("Stored the class of {} existing repositories", backfilled);
@@ -147,15 +150,19 @@ public class Application {
 			storage,
 			storageMigrations,
 			storageSweeps,
+			new SigningKeys(serverConfig),
+			signatures,
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
 		services.scheduler().register(storageSweepJob(services));
 		RetentionJobs.register(services);
+		RepositoryDispatcher dispatcher = new RepositoryDispatcher(services);
+		services.scheduler().register(SignatureHandler.signatureJob(services, dispatcher));
 		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
 		services.scheduler().every("blob-deletions", BLOB_DELETION_INTERVAL, blobStore::processDeletions);
 		
-		Javalin app = createApp(services, databaseProvider).start(serverConfig.port());
+		Javalin app = createApp(services, databaseProvider, dispatcher).start(serverConfig.port());
 		LOGGER.info("LArtifactory started on port {}", app.port());
 		services.scheduler().start();
 		storageMigrations.resumeInterrupted();
@@ -163,7 +170,8 @@ public class Application {
 	}
 	
 	/**
-	 * Removes orphaned blobs in every storage location, the due source copies of migrated blobs, stale temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions.<br>
+	 * Removes orphaned blobs in every storage location, the due source copies of migrated blobs, stale temporary files, expired sessions, expired audit entries, the download statistics of deleted files,
+	 * the documents of deleted versions and the signatures and signature results of deleted files.<br>
 	 * Its interval defaults to {@code ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES}, administrators can change it and disable the job in the settings.<br>
 	 */
 	@NonNull
@@ -177,17 +185,19 @@ public class Application {
 			int audit = services.audit().prune(services.config().auditRetentionDays());
 			int statistics = services.downloads().prune();
 			int documents = services.documents().prune();
+			int signatures = services.signatures().prune();
 			services.auth().cleanup();
 			services.security().cleanup();
 			StringBuilder summary = new StringBuilder("Removed " + sweep.deleted() + " orphaned blobs, " + copies + " copies of migrated blobs, " + temporary + " temporary files, " + sessions
 				+ " expired sessions, " + ociBlobs + " unreferenced OCI blobs, "
-				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files and the documents of " + documents + " deleted versions");
+				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files, the documents of " + documents + " deleted versions and " + signatures + " signatures and signature results of deleted files");
 			// An unreachable storage location never fails the job, the other locations are swept and the summary names the skipped ones
 			if (!sweep.unreachable().isEmpty()) {
 				summary.append(". Skipped the unreachable storage locations ").append(String.join(", ", sweep.unreachable()));
 			}
 			return summary.toString();
-		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions")
+		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files, the documents of deleted versions "
+			+ "and the signatures and signature results of deleted files")
 			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
 			.build();
 	}
@@ -206,7 +216,7 @@ public class Application {
 	}
 	
 	@NonNull
-	private static Javalin createApp(@NonNull Services services, @NonNull DatabaseProvider databaseProvider) {
+	private static Javalin createApp(@NonNull Services services, @NonNull DatabaseProvider databaseProvider, @NonNull RepositoryDispatcher dispatcher) {
 		ServerConfig serverConfig = services.config();
 		var healthHandler = new HealthHandler(databaseProvider, serverConfig.apiDocsEnabled());
 		var browseHandler = new BrowseHandler(services);
@@ -218,10 +228,10 @@ public class Application {
 		var auditAdminHandler = new AuditAdminHandler(services);
 		var webhookAdminHandler = new WebhookAdminHandler(services);
 		var settingsAdminHandler = new SettingsAdminHandler(services);
-		var dispatcher = new RepositoryDispatcher(services);
 		var promotionHandler = new PromotionHandler(services, dispatcher);
 		var uploadHandler = new UploadHandler(services, dispatcher);
 		var storageAdminHandler = new StorageAdminHandler(services);
+		var signatureHandler = new SignatureHandler(services, dispatcher);
 		
 		return Javalin.create(config -> {
 			config.startup.showJavalinBanner = false;
@@ -398,6 +408,11 @@ public class Application {
 			config.routes.get("/api/repositories/{name}/documents", browseHandler::documents);
 			config.routes.post("/api/repositories/{name}/promote", promotionHandler::promote);
 			config.routes.post("/api/repositories/{name}/upload", uploadHandler::upload);
+			config.routes.get("/api/repositories/{name}/trusted-keys", signatureHandler::list);
+			config.routes.post("/api/repositories/{name}/trusted-keys", signatureHandler::add);
+			config.routes.delete("/api/repositories/{name}/trusted-keys/{fingerprint}", signatureHandler::remove);
+			config.routes.get("/api/repositories/{name}/signatures", signatureHandler::signatures);
+			config.routes.get("/api/repositories/{name}/signing-key", signatureHandler::signingKey);
 			config.routes.get("/api/summary", browseHandler::summary);
 			config.routes.get("/api/packages", browseHandler::packages);
 			config.routes.get("/api/files", browseHandler::files);

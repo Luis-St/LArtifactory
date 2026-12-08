@@ -14,6 +14,7 @@ import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.repository.UpstreamPolicy;
+import net.luis.artifactory.signing.*;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
 import net.luis.artifactory.util.Versions;
@@ -64,6 +65,8 @@ public class PypiHandler extends FormatHandler {
 	 */
 	private static final String UPSTREAM_ACCEPT = JSON_TYPE + ", " + HTML_TYPE + ";q=0.2, text/html;q=0.1";
 	private static final int MAX_PROJECT_PAGE_SIZE = 32 * 1024 * 1024;
+	private static final int MAX_SIGNATURE_SIZE = 64 * 1024;
+	private static final String SIGNATURE = ".asc";
 	
 	public PypiHandler(@NonNull Services services) {
 		super(services);
@@ -212,6 +215,9 @@ public class PypiHandler extends FormatHandler {
 			}
 		} else if ("packages".equals(segments.getFirst()) && segments.size() == 2) {
 			FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + segments.get(1));
+			if (file == null && segments.get(1).endsWith(SIGNATURE) && this.serveSignature(ctx, access, repository, segments.get(1))) {
+				return;
+			}
 			if (file == null) {
 				throw HttpError.notFound();
 			}
@@ -708,12 +714,58 @@ public class PypiHandler extends FormatHandler {
 		}
 		// Checked before the file is stored, the upload of a file that already exists is rejected without reading it
 		this.checkUpload(access, form, content.filename());
+		UploadedFile signatureFile = ctx.uploadedFile("gpg_signature");
+		byte[] signature = null;
+		if (signatureFile != null) {
+			try (InputStream input = signatureFile.content()) {
+				signature = input.readNBytes(MAX_SIGNATURE_SIZE + 1);
+			}
+			if (signature.length > MAX_SIGNATURE_SIZE) {
+				throw HttpError.badRequest("The gpg_signature is larger than " + MAX_SIGNATURE_SIZE + " bytes");
+			}
+		}
 		StoredBlob blob;
 		try (InputStream input = content.content()) {
 			blob = this.services.artifacts().upload(input);
 		}
-		this.publish(access, form, content.filename(), blob);
+		this.publish(access, form, content.filename(), blob, signature);
 		text(ctx, 200, "OK");
+	}
+	
+	/**
+	 * Serves the signature that was uploaded with a file ({@code gpg_signature}) at the url of the file with {@code .asc}, as PyPI served it.<br>
+	 *
+	 * @return true if the file has a signature
+	 */
+	private boolean serveSignature(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull RepositoryEntity repository, @NonNull String fileName) throws Exception {
+		FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + fileName.substring(0, fileName.length() - SIGNATURE.length()));
+		byte[] signature = file == null ? null : signature(file);
+		if (signature == null) {
+			return false;
+		}
+		access.requireFound(AccessLevel.READ, file.packageName(), HttpError::notFound);
+		ctx.status(200).contentType("text/plain").header("Content-Length", String.valueOf(signature.length));
+		if (!Requests.isHead(ctx)) {
+			ctx.result(signature);
+		}
+		return true;
+	}
+	
+	/**
+	 * The signature that was uploaded with a file, it is kept base64 encoded in the metadata of the file, it is small and belongs to the file.<br>
+	 *
+	 * @return The signature, null if the file was uploaded without one
+	 */
+	static byte @Nullable [] signature(@NonNull FileEntity file) {
+		if (file.metadata() == null) {
+			return null;
+		}
+		String encoded = Json.text(Json.parseObject(file.metadata()), "gpg_signature");
+		try {
+			return encoded == null ? null : Base64.getDecoder().decode(encoded);
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
 	}
 	
 	@Nullable
@@ -778,7 +830,7 @@ public class PypiHandler extends FormatHandler {
 	 * @return The path of the file
 	 */
 	@NonNull
-	private String publish(@NonNull RepositoryAccess access, @NonNull Map<String, String> form, @NonNull String fileName, @NonNull StoredBlob blob) throws Exception {
+	private String publish(@NonNull RepositoryAccess access, @NonNull Map<String, String> form, @NonNull String fileName, @NonNull StoredBlob blob, byte @Nullable [] signature) throws Exception {
 		RepositoryEntity repository = access.repository();
 		Principal principal = access.principal();
 		try {
@@ -797,6 +849,10 @@ public class PypiHandler extends FormatHandler {
 			putIfPresent(form, fileMetadata, "filetype");
 			putIfPresent(form, fileMetadata, "pyversion");
 			putIfPresent(form, fileMetadata, "metadata_version");
+			this.requireSignature(repository, fileName, blob, signature);
+			if (signature != null) {
+				fileMetadata.put("gpg_signature", Base64.getEncoder().encodeToString(signature));
+			}
 			ObjectNode versionMetadata = Json.object();
 			versionMetadata.put("name", name);
 			putIfPresent(form, versionMetadata, "summary");
@@ -821,6 +877,59 @@ public class PypiHandler extends FormatHandler {
 			}
 			throw e;
 		}
+	}
+	
+	/**
+	 * Requires a valid signature of a trusted key if the repository requires signatures.<br>
+	 * twine sends the signature with the file in one request, so an unsigned or invalid upload is rejected before anything is stored.<br>
+	 *
+	 * @throws HttpError 400 if the repository requires signatures and the file has no valid one
+	 */
+	private void requireSignature(@NonNull RepositoryEntity repository, @NonNull String fileName, @NonNull StoredBlob blob, byte @Nullable [] signature) throws SqlException {
+		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+			return;
+		}
+		if (signature == null) {
+			throw HttpError.badRequest(fileName + " has no signature (gpg_signature, twine upload --sign), the repository requires a valid signature of a trusted key");
+		}
+		SignatureCheck.Signature result = this.services.signatures().verifyDetached(repository.name(), blob.sha256(), signature);
+		if (result.statusValue() != SignatureStatus.VALID) {
+			throw HttpError.badRequest(fileName + (result.statusValue() == SignatureStatus.UNKNOWN_KEY ? " is signed by a key the repository does not trust" + (result.keyFingerprint() == null ? "" : " (" + result.keyFingerprint() + ")")
+				: " has an invalid signature" + (result.detail() == null ? "" : ": " + result.detail())) + ", the repository requires a valid signature of a trusted key");
+		}
+	}
+	
+	/**
+	 * The signature status of the files of a version: the result of the signature that was uploaded with each file, if the repository verifies signatures.<br>
+	 */
+	@Override
+	@NonNull
+	public List<FileSignature> signatures(@NonNull RepositoryAccess access, @NonNull String packageName, @NonNull String version) throws Exception {
+		RepositoryEntity repository = access.repository();
+		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF || !access.allowsVersion(AccessLevel.READ, packageName, version)) {
+			return List.of();
+		}
+		List<FileSignature> result = new ArrayList<>();
+		for (FileEntity file : this.services.artifacts().listByVersion(repository.name(), packageName, version)) {
+			result.add(new FileSignature(file.path(), this.services.signatures().checkDetached(file, signature(file), null), false));
+		}
+		result.sort(Comparator.comparing(FileSignature::path));
+		return result;
+	}
+	
+	@Override
+	@NonNull
+	public SignatureSummary verifySignatures(@NonNull RepositoryEntity repository) throws Exception {
+		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF) {
+			return new SignatureSummary(0, 0);
+		}
+		List<SignatureService.Detached> files = new ArrayList<>();
+		for (FileEntity file : this.services.artifacts().list(repository.name(), "packages/")) {
+			byte[] signature = signature(file);
+			files.add(new SignatureService.Detached(file, signature == null ? null : TrustedKey.sha256Hex(signature), () -> signature, null));
+		}
+		Map<String, SignatureCheck> checks = this.services.signatures().checkAll(repository.name(), "packages/", files);
+		return new SignatureSummary(checks.size(), (int) checks.values().stream().filter(SignatureCheck::valid).count());
 	}
 	
 	/**
@@ -863,7 +972,11 @@ public class PypiHandler extends FormatHandler {
 		if (existing != null && existing.sha256().equals(file.blob().sha256())) {
 			return new Upload.Result(normalize(form.get("name")), this.releaseVersion(upload.repository(), normalize(form.get("name")), form.get("version")), List.of(path), false);
 		}
-		this.publish(upload.access(), form, fileName, file.blob());
+		Upload.Part signature = upload.file("signature");
+		if (signature != null && signature.blob().size() > MAX_SIGNATURE_SIZE) {
+			throw HttpError.badRequest("The signature is larger than " + MAX_SIGNATURE_SIZE + " bytes");
+		}
+		this.publish(upload.access(), form, fileName, file.blob(), signature == null ? null : this.services.artifacts().blobStore().read(signature.blob().sha256()));
 		String normalized = normalize(form.get("name"));
 		return new Upload.Result(normalized, this.releaseVersion(upload.repository(), normalized, form.get("version")), List.of(path), true);
 	}
