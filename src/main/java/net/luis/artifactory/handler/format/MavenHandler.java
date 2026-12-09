@@ -407,30 +407,37 @@ public class MavenHandler extends PathRepositoryHandler {
 	 */
 	@Nullable
 	private String pluginDescriptor(@NonNull StoredBlob blob) {
-		try (ZipFile zip = new ZipFile(this.services.artifacts().blobStore().path(blob.sha256()).toFile())) {
-			ZipEntry entry = zip.getEntry(PLUGIN_DESCRIPTOR);
-			if (entry == null) {
-				return null;
-			}
-			byte[] data;
-			try (InputStream input = zip.getInputStream(entry)) {
-				data = input.readNBytes(MAX_REMOTE_METADATA_SIZE + 1);
-			}
-			if (data.length > MAX_REMOTE_METADATA_SIZE) {
-				return null;
-			}
-			Element root = MavenMetadata.parse(data).getDocumentElement();
-			String prefix = MavenMetadata.childText(root, "goalPrefix");
-			if (prefix == null) {
-				return null;
-			}
-			ObjectNode metadata = Json.object();
-			metadata.put("goalPrefix", prefix);
-			String name = MavenMetadata.childText(root, "name");
-			if (name != null) {
-				metadata.put("pluginName", name);
-			}
-			return Json.write(metadata);
+		try {
+			return this.services.artifacts().blobStore().withLocalFile(blob.sha256(), path -> {
+				try (ZipFile zip = new ZipFile(path.toFile())) {
+					ZipEntry entry = zip.getEntry(PLUGIN_DESCRIPTOR);
+					if (entry == null) {
+						return null;
+					}
+					byte[] data;
+					try (InputStream input = zip.getInputStream(entry)) {
+						data = input.readNBytes(MAX_REMOTE_METADATA_SIZE + 1);
+					}
+					if (data.length > MAX_REMOTE_METADATA_SIZE) {
+						return null;
+					}
+					Element root = MavenMetadata.parse(data).getDocumentElement();
+					String prefix = MavenMetadata.childText(root, "goalPrefix");
+					if (prefix == null) {
+						return null;
+					}
+					ObjectNode metadata = Json.object();
+					metadata.put("goalPrefix", prefix);
+					String name = MavenMetadata.childText(root, "name");
+					if (name != null) {
+						metadata.put("pluginName", name);
+					}
+					return Json.write(metadata);
+				}
+			});
+		} catch (HttpError e) {
+			// An unreachable storage location fails the upload instead of storing it without plugin information
+			throw e;
 		} catch (Exception e) {
 			// Not a readable jar or descriptor, the artifact is stored without plugin information
 			return null;
@@ -486,14 +493,16 @@ public class MavenHandler extends PathRepositoryHandler {
 	@Nullable
 	private Pom embeddedPom(@NonNull StoredBlob blob) {
 		try {
-			Map<String, byte[]> entries = PackageArchive.zip(this.services.artifacts().blobStore().path(blob.sha256()),
-				name -> name.startsWith("META-INF/maven/") && name.endsWith("/pom.properties") && PackageArchive.depth(name) == 4, 64 * 1024);
+			Map<String, byte[]> entries = this.services.artifacts().blobStore().withLocalFile(blob.sha256(), path -> PackageArchive.zip(path,
+				name -> name.startsWith("META-INF/maven/") && name.endsWith("/pom.properties") && PackageArchive.depth(name) == 4, 64 * 1024));
 			if (entries.size() != 1) {
 				return null;
 			}
 			Properties properties = new Properties();
 			properties.load(new java.io.ByteArrayInputStream(entries.values().iterator().next()));
 			return new Pom(properties.getProperty("groupId"), properties.getProperty("artifactId"), properties.getProperty("version"), null);
+		} catch (HttpError e) {
+			throw e;
 		} catch (Exception e) {
 			// Not a zip, the coordinates have to be entered
 			return null;

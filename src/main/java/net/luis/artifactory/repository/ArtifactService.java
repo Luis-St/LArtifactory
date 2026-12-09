@@ -518,11 +518,11 @@ public class ArtifactService {
 	}
 	
 	/**
-	 * Deletes the blobs that no file references, e.g. rejected uploads or blobs skipped by {@link #releaseBlobs(Collection)}.<br>
+	 * Deletes the blobs that no file references, e.g. rejected uploads or blobs skipped by {@link #releaseBlobs(Collection)}, in every storage location.<br>
 	 *
-	 * @return The number of deleted blobs
+	 * @return The number of deleted blobs, the blobs missing from their location and the locations that could not be reached
 	 */
-	public int sweepOrphanedBlobs() throws SqlException {
+	public BlobStore.@NonNull SweepResult sweepOrphanedBlobs() throws SqlException {
 		return this.blobStore.sweepOrphans(this::isReferenced);
 	}
 	
@@ -594,13 +594,7 @@ public class ArtifactService {
 		}
 		if (range != null) {
 			long length = range[1] - range[0] + 1;
-			InputStream input = this.blobStore.open(file.sha256());
-			try {
-				input.skipNBytes(range[0]);
-			} catch (IOException e) {
-				input.close();
-				throw e;
-			}
+			InputStream input = this.blobStore.open(file.sha256(), range[0]);
 			ctx.status(206).contentType(contentType);
 			ctx.header("Content-Range", "bytes " + range[0] + "-" + range[1] + "/" + file.size());
 			ctx.header("Content-Length", String.valueOf(length));

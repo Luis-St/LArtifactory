@@ -16,7 +16,8 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_HOST_REPOSITORIES`            |                                                | Serve repositories at the root of a host, e.g. `npm.example.com=npm-local`                 |
 | `ARTIFACTORY_TRUST_PROXY`                  | `false`                                        | Honor `X-Forwarded-For/Proto/Host/Prefix` (only enable behind a trusted proxy)             |
 | `ARTIFACTORY_ENABLE_API_DOCS`              | `false`                                        | Serve the (unauthenticated) OpenAPI spec and Swagger UI                                    |
-| `ARTIFACTORY_STORAGE_PATH`                 | `data`                                         | Directory for the artifact files                                                           |
+| `ARTIFACTORY_STORAGE_PATH`                 | `data`                                         | Directory of the default storage location, the pepper and generated keys                   |
+| `ARTIFACTORY_TEMP_PATH`                    | `<storage>/tmp`                                | Local directory of temporary files, see [Temporary files](#temporary-files)                |
 | `ARTIFACTORY_MAX_UPLOAD_SIZE_MB`           | `1024`                                         | Maximum size of a single artifact                                                          |
 | `ARTIFACTORY_MAX_BUFFERED_UPLOAD_SIZE_MB`  | `256`                                          | Maximum size of an npm or Cargo publish request, these are parsed in memory                |
 | `ARTIFACTORY_ADMIN_USERNAME`               | `admin`                                        | Name of the initial administrator                                                          |
@@ -58,10 +59,10 @@ Without `ARTIFACTORY_TRUST_PROXY` every client behind a reverse proxy has the ad
 The login lockout then locks all users out after the failures of anyone, and token ip allowlists and the addresses in the audit log only show the proxy.
 The server logs a warning once when a request carries `X-Forwarded-For` while the option is off, because the misconfiguration is otherwise silent.
 The database schema is created on startup and later schema changes are applied as versioned migrations (recorded in `_sql_migrations`).
-Files are stored content addressed (sha256) below `ARTIFACTORY_STORAGE_PATH`.
-A blob that no file references any more is deleted once it is older than one hour,
+Files are stored content addressed (sha256) in storage locations, by default below `ARTIFACTORY_STORAGE_PATH`, see [Storage locations](#storage-locations).
+A blob that no file references any more is deleted once it was not stored for one hour,
 because an upload stores its blob before the file is committed to the database and a younger blob may still be in use.
-The maintenance job removes such blobs, temporary files older than a day, expired sessions,
+The maintenance job removes such blobs in every storage location, temporary files older than a day, expired sessions,
 audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` and the download statistics of deleted files.
 The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
 because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
@@ -84,6 +85,10 @@ All values of a request are validated before any is written, a request with one 
 | `downloads.statistics`      | `true`                                     | Count the downloads of every file, see [Download statistics](#download-statistics) |
 | `jobs.maintenance.enabled`  | `true`                                     | Run the maintenance job                                                            |
 | `jobs.maintenance.interval` | `ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES` | Minutes between the end of a maintenance run and the start of the next one         |
+| `storage.migration.parallelism` | `2`                                        | Blobs a storage migration copies at the same time, see [Storage migrations](#storage-migrations) |
+| `storage.migration.max-bytes-per-second` | `0`                                        | Bandwidth limit of all running storage migrations together, `0` for no limit       |
+| `storage.temp.clear-min-age` | `60`                                       | Default and lowest minimum age in minutes of temporary files cleared by hand       |
+| `storage.sftp.max-channels` | `8`                                        | Concurrent sftp channels of an sftp location, downloads use at most one less       |
 
 Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
 
@@ -104,6 +109,110 @@ Two jobs run at the same time at most, because the jobs are housekeeping and sho
 A job can also be configured per repository, its settings then appear in the settings tab of each repository while the job is enabled for the instance,
 because a repository setting of a disabled job would have no effect.
 The stored repository settings of a job are kept while it is disabled and apply again once it is enabled.
+
+### Storage locations
+The content of the blobs is stored in storage locations, the database records which location holds which blob (table `blobs`).
+An existing installation gets the location `default` on the upgrade, a local location without a path that follows `ARTIFACTORY_STORAGE_PATH`,
+and the upgrade records every blob referenced by a file in it, so no file has to move and the layout `blobs/ab/cd/<sha256>` stays the same.
+The `default` location keeps following `ARTIFACTORY_STORAGE_PATH` as long as no path was set for it,
+because then a changed variable keeps working as before, and once an administrator sets a path the location keeps that path.
+It can be renamed, changed and deleted like any other location once it holds no blobs and is not the write target.
+Exactly one active location is the write target, new blobs are written to it while existing blobs are read from the location that holds them.
+A location is `active`, `read_only` (blobs are read, it can not be the write target or the target of a migration) or `draining` (the source of a running migration).
+Two locations must never store to the same place, because the orphan sweep of one would delete the blobs of the other, so such a location is rejected.
+The path, host, user and base directory of a location that holds blobs can not change (`409`), because its blobs would stay behind,
+a new location is created and the blobs are migrated to it instead.
+A location that is the target of a migration stays `active` until the migration ended, because the migration writes to it.
+Locations are managed on the storage page of the web ui or through `/api/storage/locations`, all changes are recorded in the audit log.
+A test (`POST /api/storage/locations/{id}/test`) writes, reads back and deletes a probe file, its result is shown as the health of the location until the next test or restart.
+The list of locations shows the number and size of their blobs and, where the location can tell, the free and total space.
+
+Every location has a random marker id, stored with the location and written to the file `.lartifactory-location` in its root when it is created or first used.
+Comparing paths alone can not detect two locations that reach the same place, such as a bind mount, a Storage Box reached through its main and a sub account,
+two spellings of a base directory or a host alias next to its address, but the marker of the other location in the root can.
+The marker is checked before a location is read or written and again before every deletion, that is the orphan sweep, the deletion of stray copies,
+the delayed deletion of migrated source copies and the deletion of the location.
+A location whose root holds the marker of another location is never activated, made the write target or the target of a migration,
+nothing is read, written or deleted there and the location shows `markerState: foreign`.
+A location that holds blobs while its root has no marker answers `503` for its blobs and is not swept (`markerState: missing`),
+because an empty directory is the mount point of a share that is not mounted, and writing below it would fill the local disk with blobs the share never sees.
+A missing marker is written if the location holds no blobs or its root has the `blobs` directory,
+so the `default` location of an existing installation gets its marker on the first start without any action.
+The maintenance job names a skipped location with the reason in the summary of its run, and the test of a location fails with it.
+Use a subdirectory of a mount as the path of a `local` location, not the mount point itself,
+because the subdirectory does not exist while the share is not mounted, so the location is unavailable at once instead of looking empty.
+
+Two types of locations exist:
+
+- `local`: an absolute directory on the host or in the container.
+  It also covers network shares the operator mounts, such as CIFS/SMB, sshfs or WebDAV through davfs2 or rclone, so these need no protocol code in the server.
+  A missing directory is reported as unavailable and never created, because it would otherwise be created on the mount point of an unmounted share.
+- `sftp`: native SFTP over ssh, the secure way to reach a Hetzner Storage Box over the internet.
+  The configuration holds host, port (default `22`, `23` for the sftp access of a Storage Box), username, a base directory relative to the directory the user starts in,
+  a private key in the OpenSSH format (ed25519 recommended) and optionally its passphrase.
+  The key is given as a file path on the server, the recommended way with a secret mounted read only, or inline,
+  then it is stored in the database in plain text like the upstream passwords, because it is needed in plain form to log in.
+  Password authentication works as well but is discouraged, because a password can be guessed and is sent to the server, while a key never leaves the server.
+  Secrets are write only, the api only returns whether they are configured, and an omitted or empty secret keeps the stored one on a change.
+
+The host key of an sftp location is pinned, the configuration holds its SHA256 fingerprint and a server that presents another key is rejected.
+`POST /api/storage/locations/host-key` connects without logging in and returns the fingerprint of a server,
+the web ui shows it for confirmation before it is stored, because trusting the first key silently would let a man in the middle in on the first connection.
+Compare it with the fingerprint the provider documents.
+One ssh session per location is opened on first use and reused for at most `storage.sftp.max-channels` concurrent sftp channels (default 8),
+because OpenSSH allows 10 channels per connection by default and the providers limit the connections per account.
+Downloads use at most one channel less, because a download holds its channel while the client reads, and many slow downloads would otherwise block uploads and migrations.
+A channel that broke is closed alone and the operation is retried once on another channel,
+the session is only replaced once it is closed itself, because replacing it would abort every other transfer on it.
+A blob is uploaded under a temporary name in its target directory and renamed afterwards, so a half written blob is never visible.
+Readers that need random access to a blob, such as the reading of a jar, a wheel or a Go module zip, get a local copy downloaded into the temporary directory for a remote location.
+The startup never fails because a remote location is unreachable, only the requests that need its content answer `503`.
+
+For a Hetzner Storage Box, create a sub account with its own base directory in the Hetzner console,
+because a sub account is restricted to its directory and a leaked key then only exposes the blobs and not the backups of the box.
+Enable SSH support for it, add the public key to `.ssh/authorized_keys` of the sub account and use port `23`.
+
+FTP, FTPS, WebDAV and SMB are not implemented natively.
+Plain FTP sends the credentials and the content unencrypted, SMB is not meant to be exposed to the internet,
+and WebDAV has no reliable atomic rename and modification time, which the content addressed storage relies on.
+These are mounted by the operator and used as a `local` location instead.
+Borg, restic and rclone are backup tools that store snapshots and are no storage backends, back up the storage locations with them instead.
+
+### Storage migrations
+A storage migration (`POST /api/storage/migrations` with `source`, `target` and `verify`) moves all blobs of one location to another one in the background.
+It runs on a thread of its own and is no scheduled job, because a migration of many blobs may take hours and must not block the two job slots of the maintenance.
+While it runs, the source is `draining`, its blobs are still read but no new blob is written to it.
+A source that is the write target hands that over to the target when the migration starts, because new blobs must not be written to a draining location.
+The target must be `active` and hold its marker when the migration starts or resumes,
+and only one migration at a time may use a location, because two migrations of the same blobs would compete for them.
+Every blob is copied to a temporary name in the target and read back and compared with its digest if `verify` is set (the default),
+without holding the lock of the blob, because a copy over the internet may take minutes and uploads of the same content would wait for it.
+Under the lock the blob is checked to be still recorded in the source, then the copy is renamed to its final name and the blob is recorded in the target,
+otherwise the copy is discarded.
+The source copy is always deleted after the orphan grace period of one hour instead of right away (table `blob_deletions`),
+because a reader may have opened it just before the blob moved.
+Keeping source copies is no option, because a copy outside the location that records the blob is a stray copy the orphan sweep removes,
+so a kept copy would silently disappear later, backups of a location are made with external tools such as restic or borg instead.
+A due source copy is only deleted if the target still holds the content, otherwise the blob is recorded in the source again, because the source copy may be the last one.
+The progress is stored after every batch of 100 blobs, so a migration that was running when the server stopped continues after the start.
+`storage.migration.parallelism` blobs are copied at the same time and `storage.migration.max-bytes-per-second` limits the bandwidth, which applies to running migrations right away.
+A migration can be paused, resumed and cancelled (`POST /api/storage/migrations/{id}/pause`, `/resume`, `/cancel`), the blobs moved so far stay in the target.
+A blob recorded in the source after the migration passed its digest is moved by a further pass,
+and a blob that fails is retried once at the end.
+The migration then ends as `completed` once the source holds no blob any more, or as `failed` with the digests left in the source,
+and the source gets its state from before the migration back.
+The maintenance job sweeps orphaned blobs and stray copies in every location and reports blobs missing from their location,
+a location that can not be reached is skipped and named in the summary of the run instead of failing it.
+The sweep lists every blob of every location, so for a remote location with many blobs the interval of the maintenance job may be raised.
+
+### Temporary files
+Temporary files are always local, in `ARTIFACTORY_TEMP_PATH`, which defaults to `tmp` below `ARTIFACTORY_STORAGE_PATH`, because uploads are hashed into them before they are stored.
+The multipart uploads of the web ui and the downloads of blobs of remote locations use the same directory.
+The maintenance job deletes files older than a day.
+`GET /api/storage/temp` shows the number, size and oldest file, and `POST /api/storage/temp/clear?minAgeMinutes=` deletes older files by hand.
+The minimum age defaults to `storage.temp.clear-min-age` and can not be lower, because younger files may belong to uploads in progress,
+and the files of open OCI upload sessions are always kept.
+It can be at most a year, a larger value is answered with `400`.
 ## Web UI
 The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview of the stored artifacts per repository type,
 lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, groups, permissions and tokens,
@@ -862,6 +971,16 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET` `PATCH`          | `/api/settings`                               | List / change the runtime settings of the instance (admin)                                |
 | `GET`                  | `/api/jobs`                                   | List the scheduled jobs with their schedule and last run (admin)                          |
 | `POST`                 | `/api/jobs/{name}/run`                        | Start a run of a job now, `202` while it runs, `409` if it is already running (admin)     |
+| `GET` `POST`           | `/api/storage/locations`                      | List / create storage locations (admin), see [Storage locations](#storage-locations)      |
+| `GET` `PATCH` `DELETE` | `/api/storage/locations/{id}`                 | Get / change / delete a storage location (admin)                                          |
+| `POST`                 | `/api/storage/locations/{id}/test`            | Write, read back and delete a probe file (admin)                                          |
+| `POST`                 | `/api/storage/locations/{id}/write-target`    | Write new blobs to the location (admin)                                                   |
+| `POST`                 | `/api/storage/locations/host-key`             | Fetch the SSH host key fingerprint of a server (admin)                                    |
+| `GET` `POST`           | `/api/storage/migrations`                     | List / start storage migrations (admin), see [Storage migrations](#storage-migrations)    |
+| `GET`                  | `/api/storage/migrations/{id}`                | Get a storage migration with its progress (admin)                                         |
+| `POST`                 | `/api/storage/migrations/{id}/pause`          | Pause a migration, `/resume` and `/cancel` likewise (admin)                               |
+| `GET`                  | `/api/storage/temp`                           | Number, size and oldest file of the temporary directory (admin)                           |
+| `POST`                 | `/api/storage/temp/clear`                     | Delete temporary files older than `?minAgeMinutes=` (admin)                               |
 
 Users changing their own password also send `currentPassword`,
 so a stolen web ui session alone can not be used to take over the account.

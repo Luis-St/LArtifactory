@@ -2198,6 +2198,644 @@
         }
       }
     },
+    "/api/storage/locations" : {
+      "get" : {
+        "tags" : [ "Storage" ],
+        "summary" : "List the storage locations with their usage and health (admin)",
+        "operationId" : "listStorageLocations",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/StorageLocationResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Create a storage location (admin)",
+        "description" : "Types: local (an absolute directory, also for mounted network shares) and sftp (host key pinning is mandatory, fetch the fingerprint with POST /api/storage/locations/host-key). A new location is active but no write target, secrets are never returned",
+        "operationId" : "createStorageLocation",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/StorageLocationRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageLocationResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/locations/host-key" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Fetch the ssh host key of a server to pin it in an sftp location (admin)",
+        "description" : "Connects without logging in and returns the key the server presents, compare its fingerprint with the one of the provider before storing it",
+        "operationId" : "fetchStorageHostKey",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/HostKeyRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/HostKeyResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502" : {
+            "description" : "Bad Gateway",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/locations/{id}" : {
+      "get" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Get a storage location (admin)",
+        "operationId" : "getStorageLocation",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageLocationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Change the name, configuration or state of a storage location (admin)",
+        "description" : "Omitted fields are kept, an empty secret keeps the stored one. The state can be active or read_only, the target of a migration stays active. The path, host, user and base directory of a location that holds blobs can not change (409), create a new location and migrate the blobs instead",
+        "operationId" : "updateStorageLocation",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/StorageLocationRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageLocationResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Delete an empty storage location that is not the write target (admin)",
+        "operationId" : "deleteStorageLocation",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/locations/{id}/test" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Test a storage location by writing, reading back and deleting a probe file (admin)",
+        "description" : "The result is kept as the health of the location until the next test or restart",
+        "operationId" : "testStorageLocation",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageTestResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/locations/{id}/write-target" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Make a storage location the write target, new blobs are written to it (admin)",
+        "operationId" : "setStorageWriteTarget",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageLocationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/migrations" : {
+      "get" : {
+        "tags" : [ "Storage" ],
+        "summary" : "List the storage migrations, the newest first (admin)",
+        "operationId" : "listStorageMigrations",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/StorageMigrationResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Start moving all blobs of a storage location to another one in the background (admin)",
+        "description" : "The source becomes draining (readable, no new blobs), a source that is the write target hands that over to the target. Source copies are always deleted after the orphan grace period, a reader may have opened them just before, backups are made with external tools",
+        "operationId" : "startStorageMigration",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/StorageMigrationRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageMigrationResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/migrations/{id}" : {
+      "get" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Get a storage migration (admin)",
+        "operationId" : "getStorageMigration",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageMigrationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/migrations/{id}/cancel" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Cancel a storage migration, the blobs moved so far stay in the target (admin)",
+        "operationId" : "cancelStorageMigration",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageMigrationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/migrations/{id}/pause" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Pause a storage migration after the blobs in progress (admin)",
+        "operationId" : "pauseStorageMigration",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageMigrationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/migrations/{id}/resume" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Resume a paused storage migration (admin)",
+        "operationId" : "resumeStorageMigration",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageMigrationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/temp" : {
+      "get" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Show the number, size and age of the files in the temporary directory (admin)",
+        "operationId" : "getTemporaryFiles",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TemporaryFilesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/storage/temp/clear" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Delete the temporary files older than a minimum age (admin)",
+        "description" : "Files of uploads in progress are kept: files modified within the minimum age and files of open OCI upload sessions",
+        "operationId" : "clearTemporaryFiles",
+        "parameters" : [ {
+          "name" : "minAgeMinutes",
+          "in" : "query",
+          "description" : "Minimum age in minutes, defaults to and must not be below the setting storage.temp.clear-min-age, at most a year",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TemporaryFilesClearResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/summary" : {
       "get" : {
         "tags" : [ "Browse" ],
@@ -2942,6 +3580,18 @@
           }
         }
       },
+      "HostKeyRequest" : {
+        "type" : "object",
+        "properties" : {
+          "host" : {
+            "type" : "string"
+          },
+          "port" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
       "MfaVerifyRequest" : {
         "type" : "object",
         "properties" : {
@@ -3044,6 +3694,71 @@
           },
           "component" : {
             "type" : "string"
+          }
+        }
+      },
+      "StorageLocationRequest" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "state" : {
+            "type" : "string"
+          },
+          "path" : {
+            "type" : "string"
+          },
+          "host" : {
+            "type" : "string"
+          },
+          "port" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "username" : {
+            "type" : "string"
+          },
+          "baseDirectory" : {
+            "type" : "string"
+          },
+          "privateKeyPath" : {
+            "type" : "string"
+          },
+          "privateKey" : {
+            "type" : "string"
+          },
+          "passphrase" : {
+            "type" : "string"
+          },
+          "password" : {
+            "type" : "string"
+          },
+          "clearPassword" : {
+            "type" : "boolean"
+          },
+          "clearPrivateKey" : {
+            "type" : "boolean"
+          },
+          "hostKeyFingerprint" : {
+            "type" : "string"
+          }
+        }
+      },
+      "StorageMigrationRequest" : {
+        "type" : "object",
+        "properties" : {
+          "source" : {
+            "type" : "string"
+          },
+          "target" : {
+            "type" : "string"
+          },
+          "verify" : {
+            "type" : "boolean"
           }
         }
       },
@@ -3303,6 +4018,25 @@
           }
         },
         "required" : [ "apiDocs" ]
+      },
+      "HostKeyResponse" : {
+        "type" : "object",
+        "properties" : {
+          "host" : {
+            "type" : "string"
+          },
+          "port" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "fingerprint" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "port" ]
       },
       "JobResponse" : {
         "type" : "object",
@@ -3805,6 +4539,203 @@
         },
         "required" : [ "changed" ]
       },
+      "StorageLocationConfigResponse" : {
+        "type" : "object",
+        "properties" : {
+          "path" : {
+            "type" : "string"
+          },
+          "effectivePath" : {
+            "type" : "string"
+          },
+          "followsStoragePath" : {
+            "type" : "boolean"
+          },
+          "host" : {
+            "type" : "string"
+          },
+          "port" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "username" : {
+            "type" : "string"
+          },
+          "baseDirectory" : {
+            "type" : "string"
+          },
+          "privateKeyPath" : {
+            "type" : "string"
+          },
+          "privateKeyConfigured" : {
+            "type" : "boolean"
+          },
+          "passphraseConfigured" : {
+            "type" : "boolean"
+          },
+          "passwordConfigured" : {
+            "type" : "boolean"
+          },
+          "hostKeyFingerprint" : {
+            "type" : "string"
+          },
+          "error" : {
+            "type" : "string"
+          }
+        }
+      },
+      "StorageLocationResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "state" : {
+            "type" : "string"
+          },
+          "writeTarget" : {
+            "type" : "boolean"
+          },
+          "config" : {
+            "$ref" : "#/components/schemas/StorageLocationConfigResponse"
+          },
+          "blobCount" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "usedBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "freeBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastTest" : {
+            "$ref" : "#/components/schemas/StorageTestResponse"
+          },
+          "markerState" : {
+            "type" : "string"
+          },
+          "markerMessage" : {
+            "type" : "string"
+          },
+          "activeMigration" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "writeTarget", "blobCount", "usedBytes" ]
+      },
+      "StorageMigrationResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "source" : {
+            "type" : "string"
+          },
+          "sourceName" : {
+            "type" : "string"
+          },
+          "target" : {
+            "type" : "string"
+          },
+          "targetName" : {
+            "type" : "string"
+          },
+          "state" : {
+            "type" : "string"
+          },
+          "totalBlobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "movedBlobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "movedBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "failedBlobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastError" : {
+            "type" : "string"
+          },
+          "verify" : {
+            "type" : "boolean"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "startedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "bytesPerSecond" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "etaSeconds" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "totalBlobs", "totalBytes", "movedBlobs", "movedBytes", "failedBlobs", "verify" ]
+      },
+      "StorageTestResponse" : {
+        "type" : "object",
+        "properties" : {
+          "success" : {
+            "type" : "boolean"
+          },
+          "message" : {
+            "type" : "string"
+          },
+          "testedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "durationMillis" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "success", "durationMillis" ]
+      },
       "SummaryResponse" : {
         "type" : "object",
         "properties" : {
@@ -3914,6 +4845,57 @@
           }
         },
         "required" : [ "publicRead", "packages", "versions", "files", "size" ]
+      },
+      "TemporaryFilesClearResponse" : {
+        "type" : "object",
+        "properties" : {
+          "deletedFiles" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "deletedBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "skippedFiles" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "minAgeMinutes" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "deletedFiles", "deletedBytes", "skippedFiles", "minAgeMinutes" ]
+      },
+      "TemporaryFilesResponse" : {
+        "type" : "object",
+        "properties" : {
+          "path" : {
+            "type" : "string"
+          },
+          "files" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "bytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "oldest" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "retained" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "clearMinAgeMinutes" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "files", "bytes", "retained", "clearMinAgeMinutes" ]
       },
       "TokenResponse" : {
         "type" : "object",

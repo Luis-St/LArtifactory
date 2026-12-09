@@ -11,6 +11,7 @@ public final class EnvKeys {
 	
 	// Storage
 	public static final String STORAGE_PATH = "ARTIFACTORY_STORAGE_PATH";
+	public static final String TEMP_PATH = "ARTIFACTORY_TEMP_PATH";
 	public static final String MAX_UPLOAD_SIZE = "ARTIFACTORY_MAX_UPLOAD_SIZE_MB";
 	public static final String MAX_BUFFERED_UPLOAD_SIZE = "ARTIFACTORY_MAX_BUFFERED_UPLOAD_SIZE_MB";
 	public static final String MAINTENANCE_INTERVAL = "ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES";

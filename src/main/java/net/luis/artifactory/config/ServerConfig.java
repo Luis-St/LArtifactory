@@ -12,6 +12,7 @@ public record ServerConfig(
 	@Nullable String baseUrl,
 	@NonNull Map<String, String> hostRepositories,
 	@NonNull Path storagePath,
+	@NonNull Path tempPath,
 	long maxUploadSize,
 	long maxBufferedUploadSize,
 	@NonNull String adminUsername,
@@ -36,6 +37,7 @@ public record ServerConfig(
 	
 	public ServerConfig {
 		Objects.requireNonNull(storagePath, "Storage path must not be null");
+		Objects.requireNonNull(tempPath, "Temp path must not be null");
 		Objects.requireNonNull(adminUsername, "Admin username must not be null");
 		hostRepositories = Map.copyOf(Objects.requireNonNull(hostRepositories, "Host repositories must not be null"));
 		
@@ -89,11 +91,14 @@ public record ServerConfig(
 	
 	@NonNull
 	public static ServerConfig from(@NonNull Env env) {
+		Path storagePath = Path.of(env.string(EnvKeys.STORAGE_PATH, "data")).toAbsolutePath();
+		String tempPath = env.optional(EnvKeys.TEMP_PATH);
 		return new ServerConfig(
 			env.integer(EnvKeys.PORT, 8080),
 			env.optional(EnvKeys.BASE_URL),
 			parseHostRepositories(env.optional(EnvKeys.HOST_REPOSITORIES)),
-			Path.of(env.string(EnvKeys.STORAGE_PATH, "data")).toAbsolutePath(),
+			storagePath,
+			tempPath == null || tempPath.isBlank() ? storagePath.resolve("tmp") : Path.of(tempPath).toAbsolutePath(),
 			env.integer(EnvKeys.MAX_UPLOAD_SIZE, 1024) * 1024L * 1024L,
 			env.integer(EnvKeys.MAX_BUFFERED_UPLOAD_SIZE, 256) * 1024L * 1024L,
 			env.string(EnvKeys.ADMIN_USERNAME, "admin"),

@@ -27,7 +27,7 @@ import net.luis.artifactory.scheduler.JobDefinition;
 import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositorySettingsService;
 import net.luis.artifactory.settings.SettingsService;
-import net.luis.artifactory.storage.BlobStore;
+import net.luis.artifactory.storage.*;
 import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.audit.SqlAuditUserProvider;
@@ -40,6 +40,7 @@ import tools.jackson.core.JacksonException;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -52,6 +53,10 @@ public class Application {
 	 */
 	private static final Duration ORPHAN_GRACE_PERIOD = Duration.ofHours(1);
 	private static final Duration TEMPORARY_FILE_MAX_AGE = Duration.ofHours(24);
+	/**
+	 * How often the source copies of migrated blobs are deleted once they are due.<br>
+	 */
+	private static final Duration BLOB_DELETION_INTERVAL = Duration.ofMinutes(1);
 	/**
 	 * OCI blobs no manifest references are kept this long, a push uploads all blobs before its manifest.<br>
 	 */
@@ -89,14 +94,21 @@ public class Application {
 		databaseProvider.initialize();
 		SqlDatabase database = databaseProvider.getDatabase();
 		
-		BlobStore blobStore = new BlobStore(serverConfig.storagePath(), serverConfig.maxUploadSize(), ORPHAN_GRACE_PERIOD);
+		SettingsService settings = new SettingsService(database);
+		settings.load();
+		settings.register(StorageService.TEMP_CLEAR_MIN_AGE);
+		settings.register(SftpStorageBackend.MAX_CHANNELS);
+		StorageService storage = new StorageService(database, serverConfig.storagePath(), sftp -> new SftpStorageBackend(sftp, SftpStorageBackend.DEFAULT_TIMEOUT,
+			() -> Objects.requireNonNullElse(settings.get(SftpStorageBackend.MAX_CHANNELS), (long) SftpStorageBackend.DEFAULT_MAX_CHANNELS).intValue()));
+		storage.load();
+		storage.checkLocalMarkers();
+		BlobStore blobStore = new BlobStore(new DatabaseBlobIndex(database), storage, serverConfig.tempPath(), serverConfig.maxUploadSize(), ORPHAN_GRACE_PERIOD);
 		Pepper pepper = Pepper.load(serverConfig.passwordPepper(), serverConfig.storagePath());
 		UserService userService = new UserService(database, new PasswordHasher(pepper));
 		userService.bootstrapAdmin(serverConfig.adminUsername(), serverConfig.adminPassword());
 		WebhookService webhookService = new WebhookService(database);
 		AuditService auditService = new AuditService(database);
-		SettingsService settings = new SettingsService(database);
-		settings.load();
+		StorageMigrationService storageMigrations = new StorageMigrationService(database, storage, blobStore, settings, ORPHAN_GRACE_PERIOD);
 		RepositorySettingsService repositorySettings = new RepositorySettingsService(database);
 		DownloadStatisticsService downloads = new DownloadStatisticsService(database, settings);
 		ArtifactService artifactService = new ArtifactService(database, blobStore, webhookService, auditService, repositorySettings, downloads);
@@ -129,25 +141,30 @@ public class Application {
 			new JobScheduler(database, settings, repositorySettings, repositoryService),
 			downloads,
 			documents,
+			storage,
+			storageMigrations,
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
 		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
+		services.scheduler().every("blob-deletions", BLOB_DELETION_INTERVAL, blobStore::processDeletions);
 		
 		Javalin app = createApp(services, databaseProvider).start(serverConfig.port());
 		LOGGER.info("LArtifactory started on port {}", app.port());
 		services.scheduler().start();
+		storageMigrations.resumeInterrupted();
 		return new Server(app, databaseProvider, services);
 	}
 	
 	/**
-	 * Removes orphaned blobs, stale temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions.<br>
+	 * Removes orphaned blobs in every storage location, the due source copies of migrated blobs, stale temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions.<br>
 	 * Its interval defaults to {@code ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES}, administrators can change it and disable the job in the settings.<br>
 	 */
 	@NonNull
 	static JobDefinition maintenanceJob(@NonNull Services services) {
 		return JobDefinition.builder(MAINTENANCE_JOB, "Maintenance", _ -> {
-			int blobs = services.artifacts().sweepOrphanedBlobs();
+			BlobStore.SweepResult sweep = services.artifacts().sweepOrphanedBlobs();
+			int copies = services.artifacts().blobStore().processDeletions();
 			int temporary = services.artifacts().blobStore().cleanTemporaryFiles(TEMPORARY_FILE_MAX_AGE);
 			int sessions = services.users().deleteExpiredSessions();
 			int ociBlobs = OciHandler.collectGarbage(services, OCI_BLOB_MIN_AGE);
@@ -156,9 +173,16 @@ public class Application {
 			int documents = services.documents().prune();
 			services.auth().cleanup();
 			services.security().cleanup();
-			return "Removed " + blobs + " orphaned blobs, " + temporary + " temporary files, " + sessions + " expired sessions, " + ociBlobs + " unreferenced OCI blobs, "
-				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files and the documents of " + documents + " deleted versions";
-		}).description("Removes orphaned blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions")
+			StringBuilder summary = new StringBuilder("Removed " + sweep.deleted() + " orphaned blobs, " + copies + " copies of migrated blobs, " + temporary + " temporary files, " + sessions
+				+ " expired sessions, " + ociBlobs + " unreferenced OCI blobs, "
+				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files and the documents of " + documents + " deleted versions");
+			// An unreachable storage location never fails the job, the other locations are swept and the summary names the skipped ones
+			if (!sweep.unreachable().isEmpty()) {
+				summary.append(". Skipped the unreachable storage locations ").append(String.join(", ", sweep.unreachable()));
+			}
+			sweep.missing().forEach((location, count) -> summary.append(". ").append(count).append(" blobs are missing from storage location ").append(location));
+			return summary.toString();
+		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions")
 			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
 			.build();
 	}
@@ -179,6 +203,7 @@ public class Application {
 		var dispatcher = new RepositoryDispatcher(services);
 		var promotionHandler = new PromotionHandler(services, dispatcher);
 		var uploadHandler = new UploadHandler(services, dispatcher);
+		var storageAdminHandler = new StorageAdminHandler(services);
 		
 		return Javalin.create(config -> {
 			config.startup.showJavalinBanner = false;
@@ -194,7 +219,7 @@ public class Application {
 			config.jetty.multipartConfig.maxFileSize(serverConfig.maxUploadSize(), SizeUnit.BYTES);
 			config.jetty.multipartConfig.maxTotalRequestSize(serverConfig.maxUploadSize() * 2, SizeUnit.BYTES);
 			config.jetty.multipartConfig.maxInMemoryFileSize(1, SizeUnit.MB);
-			config.jetty.multipartConfig.cacheDirectory(serverConfig.storagePath().resolve("tmp").toString());
+			config.jetty.multipartConfig.cacheDirectory(serverConfig.tempPath().toString());
 			
 			// The OpenAPI spec and Swagger UI are served without authentication, keep them disabled unless explicitly enabled.
 			if (serverConfig.apiDocsEnabled()) {
@@ -391,6 +416,22 @@ public class Application {
 			config.routes.patch("/api/settings", settingsAdminHandler::update);
 			config.routes.get("/api/jobs", settingsAdminHandler::jobs);
 			config.routes.post("/api/jobs/{name}/run", settingsAdminHandler::run);
+			config.routes.get("/api/storage/locations", storageAdminHandler::list);
+			config.routes.post("/api/storage/locations", storageAdminHandler::create);
+			config.routes.post("/api/storage/locations/host-key", storageAdminHandler::hostKey);
+			config.routes.get("/api/storage/locations/{id}", storageAdminHandler::get);
+			config.routes.patch("/api/storage/locations/{id}", storageAdminHandler::update);
+			config.routes.delete("/api/storage/locations/{id}", storageAdminHandler::delete);
+			config.routes.post("/api/storage/locations/{id}/test", storageAdminHandler::test);
+			config.routes.post("/api/storage/locations/{id}/write-target", storageAdminHandler::writeTarget);
+			config.routes.get("/api/storage/migrations", storageAdminHandler::migrations);
+			config.routes.post("/api/storage/migrations", storageAdminHandler::startMigration);
+			config.routes.get("/api/storage/migrations/{id}", storageAdminHandler::migration);
+			config.routes.post("/api/storage/migrations/{id}/pause", storageAdminHandler::pauseMigration);
+			config.routes.post("/api/storage/migrations/{id}/resume", storageAdminHandler::resumeMigration);
+			config.routes.post("/api/storage/migrations/{id}/cancel", storageAdminHandler::cancelMigration);
+			config.routes.get("/api/storage/temp", storageAdminHandler::temporaryFiles);
+			config.routes.post("/api/storage/temp/clear", storageAdminHandler::clearTemporaryFiles);
 			
 			// OCI distribution api, Docker only supports it at the root of the host
 			for (HandlerType method : REPOSITORY_METHODS) {
@@ -419,10 +460,12 @@ public class Application {
 		
 		public void stop() {
 			this.services.scheduler().close();
+			this.services.storageMigrations().close();
 			this.app.stop();
 			// Downloads counted since the last flush would otherwise be lost
 			this.services.downloads().flush();
 			this.services.webhooks().close();
+			this.services.storage().close();
 			try {
 				this.databaseProvider.close();
 			} catch (SqlException e) {

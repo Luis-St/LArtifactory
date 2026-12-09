@@ -2,7 +2,8 @@ import type {ReactNode} from 'react';
 
 export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'groups' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
-	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote';
+	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote'
+	| 'storage' | 'pause';
 
 const PATHS: Record<IconName, ReactNode> = {
 	overview: <>
@@ -173,6 +174,12 @@ const PATHS: Record<IconName, ReactNode> = {
 		<path d="M12 15V4M7 9l5-5 5 5"/>
 		<path d="M4 19h16"/>
 	</>,
+	storage: <>
+		<rect x="3" y="4" width="18" height="7" rx="1.5"/>
+		<rect x="3" y="13" width="18" height="7" rx="1.5"/>
+		<path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>
+	</>,
+	pause: <path d="M8 5v14M16 5v14"/>,
 	promote: <>
 		<path d="M5 12h11M12 7l5 5-5 5"/>
 		<path d="M20 5v14"/>

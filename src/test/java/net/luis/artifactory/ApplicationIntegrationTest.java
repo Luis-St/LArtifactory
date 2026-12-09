@@ -944,6 +944,74 @@ class ApplicationIntegrationTest {
 		return this.client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
 	}
 	
+	@Test
+	void storageLocationsAndTemporaryFiles() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(403, this.send("GET", "/api/storage/locations", basic("dev", "developer-pass-1"), null).statusCode());
+		HttpResponse<String> listed = this.send("GET", "/api/storage/locations", admin, null);
+		assertEquals(200, listed.statusCode(), listed.body());
+		JsonNode locations = Json.parse(listed.body());
+		JsonNode defaultLocation = null;
+		for (JsonNode location : locations) {
+			if ("default".equals(location.get("id").asString())) {
+				defaultLocation = location;
+			}
+		}
+		assertNotNull(defaultLocation, listed.body());
+		assertTrue(defaultLocation.get("config").get("followsStoragePath").asBoolean());
+		assertEquals(storage.toString(), defaultLocation.get("config").get("effectivePath").asString());
+		
+		// Validation errors of the builders are answered with 400
+		assertEquals(400, this.send("POST", "/api/storage/locations", admin, "{\"name\":\"bad\",\"type\":\"local\",\"path\":\"relative\"}").statusCode());
+		assertEquals(400, this.send("POST", "/api/storage/locations", admin, "{\"name\":\"remote\",\"type\":\"sftp\",\"host\":\"example.com\",\"username\":\"u1\",\"password\":\"pw\"}").statusCode(),
+			"the host key fingerprint is mandatory");
+		assertEquals(400, this.send("POST", "/api/storage/locations", admin, "{\"name\":\"same\",\"type\":\"local\",\"path\":\"" + storage + "\"}").statusCode(),
+			"two locations must not store to the same place");
+		HttpResponse<String> remote = this.send("POST", "/api/storage/locations", admin, "{\"name\":\"remote\",\"type\":\"sftp\",\"host\":\"127.0.0.1\",\"port\":1,\"username\":\"u1\","
+			+ "\"password\":\"secret-password\",\"hostKeyFingerprint\":\"SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8\"}");
+		assertEquals(201, remote.statusCode(), remote.body());
+		assertFalse(remote.body().contains("secret-password"), "secrets are never returned");
+		assertTrue(Json.parse(remote.body()).get("config").get("passwordConfigured").asBoolean());
+		String remoteId = Json.parse(remote.body()).get("id").asString();
+		HttpResponse<String> failedTest = this.send("POST", "/api/storage/locations/" + remoteId + "/test", admin, null);
+		assertEquals(200, failedTest.statusCode(), failedTest.body());
+		assertFalse(Json.parse(failedTest.body()).get("success").asBoolean(), "an unreachable location fails its test without failing the request");
+		assertEquals(204, this.send("DELETE", "/api/storage/locations/" + remoteId, admin, null).statusCode());
+		
+		Path other = java.nio.file.Files.createDirectories(storage.resolve("other-location"));
+		HttpResponse<String> created = this.send("POST", "/api/storage/locations", admin, "{\"name\":\"other\",\"type\":\"local\",\"path\":\"" + other + "\"}");
+		assertEquals(201, created.statusCode(), created.body());
+		String id = Json.parse(created.body()).get("id").asString();
+		HttpResponse<String> tested = this.send("POST", "/api/storage/locations/" + id + "/test", admin, null);
+		assertTrue(Json.parse(tested.body()).get("success").asBoolean(), tested.body());
+		HttpResponse<String> renamed = this.send("PATCH", "/api/storage/locations/" + id, admin, "{\"name\":\"other-renamed\",\"state\":\"read_only\"}");
+		assertEquals(200, renamed.statusCode(), renamed.body());
+		assertEquals("read_only", Json.parse(renamed.body()).get("state").asString());
+		assertTrue(Json.parse(renamed.body()).get("lastTest").get("success").asBoolean());
+		assertEquals(409, this.send("POST", "/api/storage/locations/" + id + "/write-target", admin, null).statusCode(), "a read only location can not be the write target");
+		assertEquals(409, this.send("POST", "/api/storage/migrations", admin, "{\"source\":\"default\",\"target\":\"" + id + "\"}").statusCode(), "the target must be active");
+		assertEquals(400, this.send("POST", "/api/storage/migrations", admin, "{\"source\":\"default\",\"target\":\"default\"}").statusCode());
+		assertEquals(409, this.send("DELETE", "/api/storage/locations/default", admin, null).statusCode(), "the write target can not be deleted");
+		assertEquals(204, this.send("DELETE", "/api/storage/locations/" + id, admin, null).statusCode());
+		assertEquals(404, this.send("GET", "/api/storage/locations/" + id, admin, null).statusCode());
+		assertEquals(200, this.send("GET", "/api/storage/migrations", admin, null).statusCode());
+		assertEquals(400, this.send("POST", "/api/storage/locations/host-key", admin, "{\"host\":\"bad host\"}").statusCode());
+		
+		// The temporary directory, files younger than the minimum age are kept
+		Path temp = storage.resolve("tmp");
+		Path old = java.nio.file.Files.writeString(temp.resolve("old-upload.tmp"), "old");
+		java.nio.file.Files.setLastModifiedTime(old, java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofHours(2))));
+		HttpResponse<String> stats = this.send("GET", "/api/storage/temp", admin, null);
+		assertEquals(200, stats.statusCode(), stats.body());
+		assertEquals(temp.toString(), Json.parse(stats.body()).get("path").asString());
+		assertEquals(60, Json.parse(stats.body()).get("clearMinAgeMinutes").asLong());
+		assertEquals(400, this.send("POST", "/api/storage/temp/clear?minAgeMinutes=5", admin, null).statusCode(), "below the minimum age of the setting");
+		HttpResponse<String> cleared = this.send("POST", "/api/storage/temp/clear", admin, null);
+		assertEquals(200, cleared.statusCode(), cleared.body());
+		assertTrue(Json.parse(cleared.body()).get("deletedFiles").asInt() >= 1);
+		assertFalse(java.nio.file.Files.exists(old));
+	}
+	
 	private HttpResponse<String> sendBytes(String method, URI uri, String authorization, String contentType, byte[] body) throws IOException, InterruptedException {
 		HttpRequest.Builder builder = HttpRequest.newBuilder(uri).method(method, HttpRequest.BodyPublishers.ofByteArray(body)).header("Authorization", authorization);
 		if (contentType != null) {

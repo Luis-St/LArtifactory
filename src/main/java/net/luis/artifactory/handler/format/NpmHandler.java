@@ -695,8 +695,8 @@ public class NpmHandler extends FormatHandler {
 		Upload.Part file = upload.requireFile("file");
 		Map<String, byte[]> entries;
 		try {
-			entries = PackageArchive.tar(this.services.artifacts().blobStore().path(file.blob().sha256()),
-				entry -> PackageArchive.depth(entry) == 1 && ("package.json".equals(PackageArchive.fileName(entry)) || PackageDocuments.readmeRank(PackageArchive.fileName(entry)) >= 0), MAX_PACKAGE_JSON_SIZE);
+			entries = this.services.artifacts().blobStore().withLocalFile(file.blob().sha256(), path -> PackageArchive.tar(path,
+				entry -> PackageArchive.depth(entry) == 1 && ("package.json".equals(PackageArchive.fileName(entry)) || PackageDocuments.readmeRank(PackageArchive.fileName(entry)) >= 0), MAX_PACKAGE_JSON_SIZE));
 		} catch (java.io.IOException e) {
 			throw HttpError.badRequest(file.fileName() + " is not a readable npm tarball: " + e.getMessage());
 		}

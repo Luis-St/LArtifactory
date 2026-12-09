@@ -1030,6 +1030,8 @@ public class OciHandler extends FormatHandler {
 		String id = UUID.randomUUID().toString();
 		Path file = this.services.artifacts().blobStore().createTemporaryFile("oci-upload-");
 		this.uploads.put(id, new UploadSession(repository.name(), image, username(principal), file));
+		// Clearing the temporary directory by hand skips the files of open upload sessions
+		this.services.artifacts().blobStore().retainTemporaryFile(file);
 		ctx.header("Location", blobUrl + "uploads/" + id);
 		ctx.header("Range", "0-0");
 		ctx.header("Docker-Upload-UUID", id);
@@ -1149,6 +1151,7 @@ public class OciHandler extends FormatHandler {
 	
 	private void closeUpload(@NonNull String id, @NonNull UploadSession session) {
 		this.uploads.remove(id);
+		this.services.artifacts().blobStore().releaseTemporaryFile(session.file);
 		try {
 			Files.deleteIfExists(session.file);
 		} catch (IOException ignored) {}
@@ -1496,13 +1499,18 @@ public class OciHandler extends FormatHandler {
 	@NonNull
 	private ImageArchive readArchive(Upload.@NonNull Part file) throws Exception {
 		Map<String, StoredBlob> entries = new HashMap<>();
-		try (TarReader tar = new TarReader(PackageArchive.decompressed(this.services.artifacts().blobStore().path(file.blob().sha256())))) {
-			TarReader.Entry entry;
-			while ((entry = tar.next()) != null) {
-				if (entry.isFile()) {
-					entries.put(entry.name(), this.services.artifacts().upload(tar.content()));
+		try {
+			this.services.artifacts().blobStore().withLocalFile(file.blob().sha256(), path -> {
+				try (TarReader tar = new TarReader(PackageArchive.decompressed(path))) {
+					TarReader.Entry entry;
+					while ((entry = tar.next()) != null) {
+						if (entry.isFile()) {
+							entries.put(entry.name(), this.services.artifacts().upload(tar.content()));
+						}
+					}
 				}
-			}
+				return null;
+			});
 		} catch (IOException e) {
 			throw HttpError.badRequest(file.fileName() + " is not a readable image tarball: " + e.getMessage());
 		}
@@ -1799,7 +1807,13 @@ public class OciHandler extends FormatHandler {
 	 */
 	private void pruneUploads() {
 		Instant threshold = Instant.now().minus(UPLOAD_MAX_AGE);
-		this.uploads.entrySet().removeIf(entry -> entry.getValue().lastUsed.isBefore(threshold) || !Files.exists(entry.getValue().file));
+		this.uploads.entrySet().removeIf(entry -> {
+			boolean abandoned = entry.getValue().lastUsed.isBefore(threshold) || !Files.exists(entry.getValue().file);
+			if (abandoned) {
+				this.services.artifacts().blobStore().releaseTemporaryFile(entry.getValue().file);
+			}
+			return abandoned;
+		});
 	}
 	
 	/**

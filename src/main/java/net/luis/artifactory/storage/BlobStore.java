@@ -1,64 +1,79 @@
 package net.luis.artifactory.storage;
 
 import com.google.common.util.concurrent.Striped;
+import net.luis.artifactory.database.entity.BlobDeletionEntity;
+import net.luis.artifactory.database.entity.BlobEntity;
 import net.luis.artifactory.http.HttpError;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.nio.file.*;
-import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HexFormat;
-import java.util.Objects;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
 /**
- * Content addressable blob storage on the local file system.<br>
- * Blobs are stored by their sha256 digest, identical uploads share the same blob.<br>
+ * Content addressable blob storage in one or more {@link StorageBackend storage locations}.<br>
+ * Blobs are stored by their sha256 digest, identical uploads share the same blob.
+ * The {@link BlobIndex} records the location of every blob, new blobs are written to the {@linkplain BlobLocations#writeTarget() write target}.<br>
  * <p>
  *     A stored blob is only referenced once the database row of its file is committed, which happens after {@link #store(InputStream)} returned.
- *     To not delete a blob that a concurrent upload of the same content is about to reference, storing a blob refreshes its modification time
- *     and unreferenced blobs are only deleted once they were not stored for the orphan grace period. Both happen under a lock per digest.
- *     Blobs that were skipped because of the grace period are removed later by {@link #sweepOrphans(ReferenceCheck)}.
+ *     To not delete a blob that a concurrent upload of the same content is about to reference, storing a blob refreshes its {@code stored_at}
+ *     and unreferenced blobs are only deleted once they were not stored for the orphan grace period. Both happen under a lock per digest,
+ *     which also covers moving a blob to another location. Blobs that were skipped because of the grace period are removed later by
+ *     {@link #sweepOrphans(ReferenceCheck)}.
+ * </p>
+ * <p>
+ *     Temporary files are always local, in the temporary directory. A blob of a remote location is downloaded there when a reader
+ *     needs a local file, see {@link #withLocalFile(String, PathFunction)}.
  * </p>
  */
-public class BlobStore {
-	
+public class BlobStore implements LocalBlobs {
+
 	private static final Logger LOGGER = LoggerFactory.getLogger(BlobStore.class);
 	private static final HexFormat HEX = HexFormat.of();
-	
-	private final Path blobRoot;
+	private static final int BUFFER_SIZE = 64 * 1024;
+	/**
+	 * Digests whose listing exceeds this are not checked for missing blobs, so the check never needs too much memory.<br>
+	 */
+	private static final int MAX_VERIFIED_BLOBS = 2_000_000;
+	private static final int DELETION_BATCH_SIZE = 500;
+	private final BlobIndex index;
+	private final BlobLocations locations;
 	private final Path tempRoot;
 	private final long maxSize;
 	private final Duration orphanGracePeriod;
-	private final Striped<Lock> locks = Striped.lock(64);
-	
-	public BlobStore(@NonNull Path root, long maxSize, @NonNull Duration orphanGracePeriod) {
-		Objects.requireNonNull(root, "Root must not be null");
-		this.blobRoot = root.resolve("blobs");
-		this.tempRoot = root.resolve("tmp");
+	private final Striped<Lock> locks = Striped.lock(1024);
+	private final Set<Path> activeTemporaryFiles = ConcurrentHashMap.newKeySet();
+
+	/**
+	 * @param tempRoot The local directory of temporary files
+	 * @param maxSize The maximum size of a blob
+	 * @param orphanGracePeriod How long an unreferenced blob is kept after it was stored, and how long the source copy of a moved blob is kept
+	 */
+	public BlobStore(@NonNull BlobIndex index, @NonNull BlobLocations locations, @NonNull Path tempRoot, long maxSize, @NonNull Duration orphanGracePeriod) {
+		this.index = Objects.requireNonNull(index, "Index must not be null");
+		this.locations = Objects.requireNonNull(locations, "Locations must not be null");
+		this.tempRoot = Objects.requireNonNull(tempRoot, "Temporary directory must not be null").toAbsolutePath().normalize();
 		this.maxSize = maxSize;
 		this.orphanGracePeriod = Objects.requireNonNull(orphanGracePeriod, "Orphan grace period must not be null");
-		
 		try {
-			Files.createDirectories(this.blobRoot);
 			Files.createDirectories(this.tempRoot);
 		} catch (IOException e) {
-			throw new UncheckedIOException("Failed to create storage directories in " + root, e);
+			throw new UncheckedIOException("Failed to create the temporary directory " + this.tempRoot, e);
 		}
-		LOGGER.info("Blob storage initialized at {}", root);
+		LOGGER.info("Blob storage initialized, temporary files in {}", this.tempRoot);
 	}
-	
-	private static boolean isDigest(@NonNull String value) {
-		return value.length() == 64 && value.chars().allMatch(c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
-	}
-	
+
 	@NonNull
 	private static MessageDigest digest(@NonNull String algorithm) {
 		try {
@@ -67,30 +82,85 @@ public class BlobStore {
 			throw new IllegalStateException("Missing digest algorithm " + algorithm, e);
 		}
 	}
-	
+
 	@NonNull
 	public static String sha256Hex(@NonNull String value) {
 		return HEX.formatHex(digest("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 	}
-	
+
+	private static void requireDigest(@NonNull String sha256) {
+		if (!StorageBackend.isDigest(sha256)) {
+			throw new IllegalArgumentException("Invalid sha256: " + sha256);
+		}
+	}
+
+	/**
+	 * Turns an unreachable location into a {@code 503} of the request that needed its content.<br>
+	 */
+	@NonNull
+	private HttpError unavailable(@NonNull String location, @NonNull StorageUnavailableException e) {
+		LOGGER.warn("Storage location {} is unavailable: {}", this.locations.name(location), e.getMessage());
+		return HttpError.of(503, "The storage location " + this.locations.name(location) + " is unavailable, retry later");
+	}
+
+	/**
+	 * Copies the stream into the file and returns the sha256 digest of the copied content.<br>
+	 */
+	@NonNull
+	private static String copy(@NonNull InputStream input, @NonNull Path file) throws IOException {
+		MessageDigest sha256 = digest("SHA-256");
+		try (InputStream source = input; OutputStream output = Files.newOutputStream(file)) {
+			byte[] buffer = new byte[BUFFER_SIZE];
+			int read;
+			while ((read = source.read(buffer)) != -1) {
+				sha256.update(buffer, 0, read);
+				output.write(buffer, 0, read);
+			}
+		}
+		return HEX.formatHex(sha256.digest());
+	}
+
+	@NonNull
+	private static String hash(@NonNull InputStream input) throws IOException {
+		MessageDigest sha256 = digest("SHA-256");
+		try (InputStream source = input) {
+			byte[] buffer = new byte[BUFFER_SIZE];
+			int read;
+			while ((read = source.read(buffer)) != -1) {
+				sha256.update(buffer, 0, read);
+			}
+		}
+		return HEX.formatHex(sha256.digest());
+	}
+
 	public long maxSize() {
 		return this.maxSize;
 	}
-	
+
+	@NonNull
+	public Path temporaryDirectory() {
+		return this.tempRoot;
+	}
+
+	@NonNull
+	public BlobIndex index() {
+		return this.index;
+	}
+
 	@NonNull
 	public StoredBlob store(@NonNull InputStream input) throws IOException {
 		Objects.requireNonNull(input, "Input must not be null");
-		
+
 		MessageDigest sha256 = digest("SHA-256");
 		MessageDigest sha1 = digest("SHA-1");
 		MessageDigest md5 = digest("MD5");
 		MessageDigest sha512 = digest("SHA-512");
-		
-		Path temp = Files.createTempFile(this.tempRoot, "upload-", ".tmp");
+
+		Path temp = this.createTemporaryFile("upload-");
 		long size = 0;
 		try {
 			try (OutputStream output = Files.newOutputStream(temp)) {
-				byte[] buffer = new byte[64 * 1024];
+				byte[] buffer = new byte[BUFFER_SIZE];
 				int read;
 				while ((read = input.read(buffer)) != -1) {
 					size += read;
@@ -104,118 +174,456 @@ public class BlobStore {
 					output.write(buffer, 0, read);
 				}
 			}
-			
+
 			StoredBlob blob = new StoredBlob(HEX.formatHex(sha256.digest()), HEX.formatHex(sha1.digest()), HEX.formatHex(md5.digest()), HEX.formatHex(sha512.digest()), size);
-			Path target = this.path(blob.sha256());
-			Lock lock = this.locks.get(blob.sha256());
-			lock.lock();
-			try {
-				if (Files.exists(target)) {
-					// Restart the grace period, the existing blob is about to be referenced by this upload
-					Files.setLastModifiedTime(target, FileTime.from(Instant.now()));
-				} else {
-					Files.createDirectories(target.getParent());
-					Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
-				}
-			} finally {
-				lock.unlock();
-			}
+			this.storeFile(temp, blob.sha256(), size);
 			return blob;
 		} finally {
 			Files.deleteIfExists(temp);
 		}
 	}
-	
+
 	@NonNull
 	public StoredBlob store(byte @NonNull [] data) throws IOException {
 		return this.store(new ByteArrayInputStream(data));
 	}
-	
+
+	/**
+	 * Stores a hashed temporary file in the write target, unless the content is stored already.<br>
+	 */
+	private void storeFile(@NonNull Path temp, @NonNull String sha256, long size) throws IOException {
+		Lock lock = this.locks.get(sha256);
+		lock.lock();
+		try {
+			Instant now = Instant.now();
+			BlobEntity existing = this.index.find(sha256);
+			if (existing != null) {
+				try {
+					if (this.locations.backend(existing.location()).exists(sha256)) {
+						// Restart the grace period, the existing blob is about to be referenced by this upload
+						this.index.touch(sha256, now);
+						return;
+					}
+					LOGGER.warn("Blob {} is missing from storage location {}, it is stored again", sha256, this.locations.name(existing.location()));
+				} catch (StorageUnavailableException e) {
+					// The content is stored again in the write target, the copy in the unreachable location becomes a stray copy that the sweep removes
+					LOGGER.warn("Storage location {} of blob {} is unavailable, the blob is stored again: {}", this.locations.name(existing.location()), sha256, e.getMessage());
+				}
+			}
+			String target = this.locations.writeTarget();
+			try {
+				this.locations.backend(target).store(temp, sha256);
+			} catch (StorageUnavailableException e) {
+				throw this.unavailable(target, e);
+			}
+			this.index.put(new BlobEntity(sha256, target, size, now));
+		} finally {
+			lock.unlock();
+		}
+	}
+
 	/**
 	 * Creates an empty file in the temporary directory, it is deleted by {@link #cleanTemporaryFiles(Duration)} once it was not modified for a while.<br>
 	 */
 	@NonNull
 	public Path createTemporaryFile(@NonNull String prefix) throws IOException {
+		Files.createDirectories(this.tempRoot);
 		return Files.createTempFile(this.tempRoot, prefix, ".tmp");
 	}
-	
-	public boolean exists(@NonNull String sha256) {
-		return Files.exists(this.path(sha256));
+
+	/**
+	 * Marks a temporary file as in use, e.g. the file of an open OCI upload session, clearing the temporary directory skips it.<br>
+	 */
+	public void retainTemporaryFile(@NonNull Path file) {
+		this.activeTemporaryFiles.add(file.toAbsolutePath().normalize());
 	}
-	
-	@NonNull
-	public InputStream open(@NonNull String sha256) throws IOException {
-		return Files.newInputStream(this.path(sha256));
+
+	public void releaseTemporaryFile(@NonNull Path file) {
+		this.activeTemporaryFiles.remove(file.toAbsolutePath().normalize());
 	}
-	
-	public byte @NonNull [] read(@NonNull String sha256) throws IOException {
-		return Files.readAllBytes(this.path(sha256));
-	}
-	
-	@NonNull
-	public Path path(@NonNull String sha256) {
-		if (!isDigest(sha256)) {
-			throw new IllegalArgumentException("Invalid sha256: " + sha256);
+
+	public boolean exists(@NonNull String sha256) throws IOException {
+		requireDigest(sha256);
+		BlobEntity blob = this.index.find(sha256);
+		if (blob == null) {
+			return false;
 		}
-		return this.blobRoot.resolve(sha256.substring(0, 2)).resolve(sha256.substring(2, 4)).resolve(sha256);
+		try {
+			return this.locations.backend(blob.location()).exists(sha256);
+		} catch (StorageUnavailableException e) {
+			throw this.unavailable(blob.location(), e);
+		}
+	}
+
+	@NonNull
+	private BlobEntity require(@NonNull String sha256) throws IOException {
+		requireDigest(sha256);
+		BlobEntity blob = this.index.find(sha256);
+		if (blob == null) {
+			throw new NoSuchFileException(sha256, null, "The blob is not stored");
+		}
+		return blob;
 	}
 	
+	@Override
+	public @NonNull InputStream open(@NonNull String sha256) throws IOException {
+		return this.open(sha256, 0);
+	}
+
+	/**
+	 * Opens the content of a blob from an offset on, a range request does not read the bytes before it.<br>
+	 *
+	 * @throws HttpError 503 if the location of the blob can not be reached
+	 */
+	@NonNull
+	public InputStream open(@NonNull String sha256, long offset) throws IOException {
+		BlobEntity blob = this.require(sha256);
+		try {
+			return this.locations.backend(blob.location()).open(sha256, offset);
+		} catch (StorageUnavailableException e) {
+			throw this.unavailable(blob.location(), e);
+		}
+	}
+
+	public byte @NonNull [] read(@NonNull String sha256) throws IOException {
+		try (InputStream input = this.open(sha256)) {
+			return input.readAllBytes();
+		}
+	}
+
+	@Override
+	public <T, X extends Exception> T withLocalFile(@NonNull String sha256, @NonNull PathFunction<T, X> function) throws IOException, X {
+		BlobEntity blob = this.require(sha256);
+		StorageBackend backend;
+		try {
+			backend = this.locations.backend(blob.location());
+			Path local = backend.localFile(sha256);
+			if (local != null) {
+				if (!Files.exists(local) && !backend.exists(sha256)) {
+					throw new NoSuchFileException(local.toString());
+				}
+				return function.apply(local);
+			}
+		} catch (StorageUnavailableException e) {
+			throw this.unavailable(blob.location(), e);
+		}
+		Path temp = this.createTemporaryFile("blob-");
+		try {
+			try {
+				copy(backend.open(sha256), temp);
+			} catch (StorageUnavailableException e) {
+				throw this.unavailable(blob.location(), e);
+			}
+			return function.apply(temp);
+		} finally {
+			Files.deleteIfExists(temp);
+		}
+	}
+
 	/**
 	 * Deletes the blob if it is not referenced and was not stored within the orphan grace period.<br>
 	 *
 	 * @return true if the blob was deleted
 	 */
 	public <X extends Exception> boolean deleteIfUnreferenced(@NonNull String sha256, @NonNull ReferenceCheck<X> check) throws X {
-		Path path = this.path(sha256);
+		requireDigest(sha256);
 		Lock lock = this.locks.get(sha256);
 		lock.lock();
 		try {
-			if (!Files.exists(path) || this.withinGracePeriod(path) || check.isReferenced(sha256)) {
+			BlobEntity blob = this.index.find(sha256);
+			if (blob == null || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 				return false;
 			}
-			Files.deleteIfExists(path);
+			this.locations.backend(blob.location()).delete(sha256);
+			this.index.remove(sha256);
 			return true;
 		} catch (IOException e) {
-			LOGGER.warn("Failed to delete blob {}", sha256, e);
+			LOGGER.warn("Failed to delete blob {}: {}", sha256, e.getMessage());
 			return false;
 		} finally {
 			lock.unlock();
 		}
 	}
-	
+
 	/**
-	 * Deletes all blobs which are not referenced and older than the orphan grace period.<br>
-	 *
-	 * @return The number of deleted blobs
+	 * Deletes all blobs which are not referenced and older than the orphan grace period in every location and checks that every blob
+	 * recorded in a location is stored there. A location that can not be reached is skipped.<br>
 	 */
-	public <X extends Exception> int sweepOrphans(@NonNull ReferenceCheck<X> check) throws X {
+	@NonNull
+	public <X extends Exception> SweepResult sweepOrphans(@NonNull ReferenceCheck<X> check) throws X {
 		int deleted = 0;
-		try (Stream<Path> paths = Files.walk(this.blobRoot)) {
-			for (Path path : (Iterable<Path>) paths::iterator) {
-				String name = path.getFileName().toString();
-				if (Files.isRegularFile(path) && isDigest(name) && this.deleteIfUnreferenced(name, check)) {
-					deleted++;
+		Map<String, Long> missing = new LinkedHashMap<>();
+		List<String> unreachable = new ArrayList<>();
+		for (String location : this.locations.locations()) {
+			Set<String> listed = new HashSet<>();
+			boolean complete = true;
+			try {
+				this.locations.requireDeletable(location);
+			} catch (IOException e) {
+				LOGGER.warn("Skipped storage location {} while sweeping orphaned blobs: {}", this.locations.name(location), e.getMessage());
+				unreachable.add(this.locations.name(location) + " (" + e.getMessage() + ")");
+				continue;
+			}
+			try (Stream<StoredObject> objects = this.locations.backend(location).list()) {
+				for (StoredObject object : (Iterable<StoredObject>) objects::iterator) {
+					if (listed.size() < MAX_VERIFIED_BLOBS) {
+						listed.add(object.sha256());
+					} else {
+						complete = false;
+					}
+					try {
+						if (this.sweep(location, object, check)) {
+							deleted++;
+						}
+					} catch (StorageUnavailableException e) {
+						throw e;
+					} catch (IOException e) {
+						LOGGER.warn("Failed to sweep blob {} in storage location {}: {}", object.sha256(), this.locations.name(location), e.getMessage());
+					}
+				}
+			} catch (IOException | UncheckedIOException e) {
+				LOGGER.warn("Skipped storage location {} while sweeping orphaned blobs: {}", this.locations.name(location), e.getMessage());
+				unreachable.add(this.locations.name(location) + " (" + e.getMessage() + ")");
+				continue;
+			}
+			if (complete) {
+				try {
+					long count = this.countMissing(location, listed);
+					if (count > 0) {
+						LOGGER.warn("{} blobs recorded in storage location {} are missing from it", count, this.locations.name(location));
+						missing.put(this.locations.name(location), count);
+					}
+				} catch (IOException e) {
+					LOGGER.warn("Failed to check the blobs of storage location {}", this.locations.name(location), e);
 				}
 			}
-		} catch (IOException | UncheckedIOException e) {
-			LOGGER.warn("Failed to sweep orphaned blobs", e);
+		}
+		return new SweepResult(deleted, missing, unreachable);
+	}
+
+	private long countMissing(@NonNull String location, @NonNull Set<String> listed) throws IOException {
+		long missing = 0;
+		String after = null;
+		Instant threshold = Instant.now().minus(this.orphanGracePeriod);
+		while (true) {
+			List<BlobEntity> page = this.index.list(location, after, 1000);
+			if (page.isEmpty()) {
+				return missing;
+			}
+			for (BlobEntity blob : page) {
+				// A blob stored while the location was listed is not part of the listing
+				if (!listed.contains(blob.sha256()) && blob.storedAt().isBefore(threshold)) {
+					missing++;
+				}
+			}
+			after = page.getLast().sha256();
+		}
+	}
+
+	/**
+	 * Deletes a listed object of a location if it is an orphan or a stray copy of a blob recorded in another location.<br>
+	 */
+	private <X extends Exception> boolean sweep(@NonNull String location, @NonNull StoredObject object, @NonNull ReferenceCheck<X> check) throws X, IOException {
+		String sha256 = object.sha256();
+		Lock lock = this.locks.get(sha256);
+		lock.lock();
+		try {
+			BlobEntity blob = this.index.find(sha256);
+			if (blob != null && blob.location().equals(location)) {
+				if (this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+					return false;
+				}
+				this.locations.backend(location).delete(sha256);
+				this.index.remove(sha256);
+				return true;
+			}
+			// The source copy of a migrated blob is deleted once it is due, a fresh copy may be a migration in progress
+			if (this.index.deletionPending(sha256, location) || this.withinGracePeriod(object.modified())) {
+				return false;
+			}
+			if (blob == null) {
+				if (check.isReferenced(sha256)) {
+					// Referenced but not recorded, the record is restored instead of deleting the content
+					this.index.put(new BlobEntity(sha256, location, object.size(), Instant.now()));
+					return false;
+				}
+				return this.locations.backend(location).delete(sha256);
+			}
+			// A stray copy, it is only deleted if the recorded location really holds the content
+			boolean recorded;
+			try {
+				recorded = this.locations.backend(blob.location()).exists(sha256);
+			} catch (StorageUnavailableException e) {
+				return false;
+			}
+			if (!recorded) {
+				LOGGER.warn("Blob {} is missing from storage location {}, the copy in {} is used instead", sha256, this.locations.name(blob.location()), this.locations.name(location));
+				this.index.move(sha256, blob.location(), location);
+				return false;
+			}
+			return this.locations.backend(location).delete(sha256);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
+	 * Moves a blob from one location to another: the content is copied and optionally read back and compared with its digest under a temporary name
+	 * without holding the lock of the blob, so uploads and deletions of the blob do not wait for a slow copy. Under the lock the blob is checked to be
+	 * still recorded in the source, the copy is renamed to its final name and the blob is recorded in the target, otherwise the copy is discarded.
+	 * The source copy is deleted once the delay passed, a reader may have opened it just before.<br>
+	 *
+	 * @param deleteAfter The delay of the deletion of the source copy, zero to delete it right away
+	 * @param limiter Limits the bandwidth of the copy, null for no limit
+	 * @return The size of the moved blob, -1 if the blob is not (any more) in the source location
+	 * @throws IOException If the copy failed or does not match the digest, the blob then stays in the source location
+	 */
+	public long move(@NonNull String sha256, @NonNull String source, @NonNull String target, boolean verify, @NonNull Duration deleteAfter, @Nullable BandwidthLimiter limiter) throws IOException {
+		requireDigest(sha256);
+		BlobEntity before = this.index.find(sha256);
+		if (before == null || !before.location().equals(source)) {
+			return -1;
+		}
+		StorageBackend from = this.locations.backend(source);
+		StorageBackend to = this.locations.backend(target);
+		String part;
+		Path temp = this.createTemporaryFile("migrate-");
+		try {
+			InputStream input = from.open(sha256);
+			String copied = copy(limiter == null ? input : limiter.limit(input), temp);
+			if (!copied.equals(sha256)) {
+				throw new IOException("The content of blob " + sha256 + " in " + this.locations.name(source) + " has the digest " + copied);
+			}
+			part = to.upload(temp, sha256);
+		} finally {
+			Files.deleteIfExists(temp);
+		}
+		boolean committed = false;
+		try {
+			if (verify) {
+				String stored = hash(limiter == null ? to.openPart(part) : limiter.limit(to.openPart(part)));
+				if (!stored.equals(sha256)) {
+					throw new IOException("The copy of blob " + sha256 + " in " + this.locations.name(target) + " has the digest " + stored);
+				}
+			}
+			Lock lock = this.locks.get(sha256);
+			lock.lock();
+			try {
+				// Deleted or moved while it was copied, the copy is discarded
+				BlobEntity blob = this.index.find(sha256);
+				if (blob == null || !blob.location().equals(source)) {
+					return -1;
+				}
+				to.commit(part, sha256);
+				committed = true;
+				if (!this.index.move(sha256, source, target)) {
+					return -1;
+				}
+				if (deleteAfter.isZero()) {
+					from.delete(sha256);
+				} else {
+					this.index.scheduleDeletion(sha256, source, Instant.now().plus(deleteAfter));
+				}
+				return blob.size();
+			} finally {
+				lock.unlock();
+			}
+		} finally {
+			if (!committed) {
+				to.discard(part);
+			}
+		}
+	}
+	
+	/**
+	 * Deletes the copies of blobs whose deletion is due, the source copies of migrated blobs.<br>
+	 * A copy in a location that can not be reached is deleted on a later call.<br>
+	 *
+	 * @return The number of deleted copies
+	 */
+	public int processDeletions() {
+		int deleted = 0;
+		List<BlobDeletionEntity> due;
+		try {
+			due = this.index.dueDeletions(Instant.now(), DELETION_BATCH_SIZE);
+		} catch (IOException e) {
+			LOGGER.warn("Failed to list the due deletions of blob copies", e);
+			return 0;
+		}
+		Map<String, Boolean> deletable = new HashMap<>();
+		for (BlobDeletionEntity deletion : due) {
+			// The marker of a location is checked once per call, a location that does not hold its own marker keeps its copies until it does
+			boolean allowed = deletable.computeIfAbsent(deletion.location(), location -> {
+				try {
+					this.locations.requireDeletable(location);
+					return true;
+				} catch (IOException e) {
+					LOGGER.warn("Kept the copies of migrated blobs in storage location {}: {}", this.locations.name(location), e.getMessage());
+					return false;
+				}
+			});
+			if (!allowed) {
+				continue;
+			}
+			Lock lock = this.locks.get(deletion.sha256());
+			lock.lock();
+			try {
+				BlobEntity blob = this.index.find(deletion.sha256());
+				// A blob that moved back into the location keeps its copy
+				if (blob == null) {
+					this.locations.backend(deletion.location()).delete(deletion.sha256());
+					deleted++;
+				} else if (!blob.location().equals(deletion.location())) {
+					// The copy is only deleted if the recorded location really holds the content, it may be the last copy otherwise
+					if (this.locations.backend(blob.location()).exists(deletion.sha256())) {
+						this.locations.backend(deletion.location()).delete(deletion.sha256());
+						deleted++;
+					} else {
+						LOGGER.warn("Blob {} is missing from storage location {}, the copy in {} is used instead", deletion.sha256(), this.locations.name(blob.location()), this.locations.name(deletion.location()));
+						this.index.move(deletion.sha256(), blob.location(), deletion.location());
+					}
+				}
+				this.index.removeDeletion(deletion.sha256(), deletion.location());
+			} catch (IOException e) {
+				LOGGER.warn("Failed to delete the copy of blob {} in storage location {}: {}", deletion.sha256(), this.locations.name(deletion.location()), e.getMessage());
+			} finally {
+				lock.unlock();
+			}
 		}
 		return deleted;
 	}
-	
+
 	/**
 	 * Deletes temporary files (interrupted uploads, multipart caches) which were not modified for the given duration.<br>
 	 *
 	 * @return The number of deleted files
 	 */
 	public int cleanTemporaryFiles(@NonNull Duration maxAge) {
-		Instant threshold = Instant.now().minus(maxAge);
+		return this.clearTemporaryFiles(maxAge).deletedFiles();
+	}
+
+	/**
+	 * Deletes the temporary files which were not modified for the given duration, files marked as {@linkplain #retainTemporaryFile(Path) in use} are skipped.<br>
+	 */
+	public TemporaryFiles.@NonNull Cleared clearTemporaryFiles(@NonNull Duration minAge) {
+		Instant threshold = Instant.now().minus(minAge);
 		int deleted = 0;
+		long bytes = 0;
+		int skipped = 0;
 		try (Stream<Path> paths = Files.list(this.tempRoot)) {
 			for (Path path : (Iterable<Path>) paths::iterator) {
 				try {
-					if (Files.isRegularFile(path) && Files.getLastModifiedTime(path).toInstant().isBefore(threshold) && Files.deleteIfExists(path)) {
+					BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
+					if (!attributes.isRegularFile()) {
+						continue;
+					}
+					if (!attributes.lastModifiedTime().toInstant().isBefore(threshold) || this.activeTemporaryFiles.contains(path.toAbsolutePath().normalize())) {
+						skipped++;
+						continue;
+					}
+					if (Files.deleteIfExists(path)) {
 						deleted++;
+						bytes += attributes.size();
 					}
 				} catch (IOException e) {
 					LOGGER.warn("Failed to delete temporary file {}", path, e);
@@ -224,19 +632,60 @@ public class BlobStore {
 		} catch (IOException | UncheckedIOException e) {
 			LOGGER.warn("Failed to clean temporary files", e);
 		}
-		return deleted;
+		return new TemporaryFiles.Cleared(deleted, bytes, skipped);
 	}
-	
-	private boolean withinGracePeriod(@NonNull Path path) throws IOException {
-		return Files.getLastModifiedTime(path).toInstant().isAfter(Instant.now().minus(this.orphanGracePeriod));
+
+	/**
+	 * The number, size and age of the files in the temporary directory.<br>
+	 */
+	@NonNull
+	public TemporaryFiles temporaryFiles() throws IOException {
+		long files = 0;
+		long bytes = 0;
+		Instant oldest = null;
+		try (Stream<Path> paths = Files.list(this.tempRoot)) {
+			for (Path path : (Iterable<Path>) paths::iterator) {
+				try {
+					BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
+					if (attributes.isRegularFile()) {
+						files++;
+						bytes += attributes.size();
+						Instant modified = attributes.lastModifiedTime().toInstant();
+						oldest = oldest == null || modified.isBefore(oldest) ? modified : oldest;
+					}
+				} catch (IOException ignored) {
+					// Deleted while the directory was listed
+				}
+			}
+		}
+		return new TemporaryFiles(this.tempRoot, files, bytes, oldest, this.activeTemporaryFiles.size());
 	}
-	
+
+	private boolean withinGracePeriod(@NonNull Instant storedAt) {
+		return storedAt.isAfter(Instant.now().minus(this.orphanGracePeriod));
+	}
+
 	/**
 	 * Checks whether a blob is still referenced by a stored file.<br>
 	 */
 	@FunctionalInterface
 	public interface ReferenceCheck<X extends Exception> {
-		
+
 		boolean isReferenced(@NonNull String sha256) throws X;
+	}
+
+	/**
+	 * The result of a sweep of all locations.<br>
+	 *
+	 * @param deleted The number of deleted orphaned blobs and stray copies
+	 * @param missing The number of blobs missing from their location by location name
+	 * @param unreachable The names of the locations that could not be swept
+	 */
+	public record SweepResult(int deleted, @NonNull Map<String, Long> missing, @NonNull List<String> unreachable) {
+
+		public SweepResult {
+			missing = Collections.unmodifiableMap(new LinkedHashMap<>(missing));
+			unreachable = List.copyOf(unreachable);
+		}
 	}
 }

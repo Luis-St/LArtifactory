@@ -225,6 +225,47 @@ public final class Tables {
 	public static final SqlColumn<PackageDocumentEntity, Instant> DOCUMENT_EXTRACTED_AT = PACKAGE_DOCUMENTS.column("extracted_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), PackageDocumentEntity::extractedAt, SqlColumnBuilder::notNull);
 	public static final SqlCompositePrimaryKey<PackageDocumentEntity> DOCUMENT_PK = PACKAGE_DOCUMENTS.compositePrimaryKey(DOCUMENT_REPOSITORY, DOCUMENT_PACKAGE, DOCUMENT_VERSION);
 	
+	public static final SqlTable<StorageLocationEntity> STORAGE_LOCATIONS = SqlTable.create(StorageLocationEntity.class, "storage_locations");
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_ID = STORAGE_LOCATIONS.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), StorageLocationEntity::id, col -> col.primaryKey().notNull());
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_NAME = STORAGE_LOCATIONS.column("name", SqlTypes.STRING.configure(SqlParameter.length(64)), StorageLocationEntity::name, col -> col.unique().notNull());
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_TYPE = STORAGE_LOCATIONS.column("type", SqlTypes.STRING.configure(SqlParameter.length(16)), StorageLocationEntity::type, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_CONFIG = STORAGE_LOCATIONS.column("config", SqlTypes.TEXT, StorageLocationEntity::config, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_STATE = STORAGE_LOCATIONS.column("state", SqlTypes.STRING.configure(SqlParameter.length(16)), StorageLocationEntity::state, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageLocationEntity, Boolean> LOCATION_WRITE_TARGET = STORAGE_LOCATIONS.column("write_target", SqlTypes.BOOLEAN, StorageLocationEntity::writeTarget, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageLocationEntity, Instant> LOCATION_CREATED_AT = STORAGE_LOCATIONS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageLocationEntity::createdAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_CREATED_BY = STORAGE_LOCATIONS.column("created_by", SqlTypes.STRING.configure(SqlParameter.length(128)), StorageLocationEntity::createdBy);
+	public static final SqlColumn<StorageLocationEntity, String> LOCATION_MARKER = STORAGE_LOCATIONS.column("marker", SqlTypes.STRING.configure(SqlParameter.length(36)), StorageLocationEntity::marker, SqlColumnBuilder::notNull);
+	
+	public static final SqlTable<BlobEntity> BLOBS = SqlTable.create(BlobEntity.class, "blobs");
+	public static final SqlColumn<BlobEntity, String> BLOB_SHA256 = BLOBS.column("sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), BlobEntity::sha256, col -> col.primaryKey().notNull());
+	public static final SqlColumn<BlobEntity, String> BLOB_LOCATION = BLOBS.column("location", SqlTypes.STRING.configure(SqlParameter.length(36)), BlobEntity::location, SqlColumnBuilder::notNull);
+	public static final SqlColumn<BlobEntity, Long> BLOB_SIZE = BLOBS.column("size", SqlTypes.LONG, BlobEntity::size, SqlColumnBuilder::notNull);
+	public static final SqlColumn<BlobEntity, Instant> BLOB_STORED_AT = BLOBS.column("stored_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), BlobEntity::storedAt, SqlColumnBuilder::notNull);
+	
+	public static final SqlTable<BlobDeletionEntity> BLOB_DELETIONS = SqlTable.create(BlobDeletionEntity.class, "blob_deletions");
+	public static final SqlColumn<BlobDeletionEntity, String> BLOB_DELETION_SHA256 = BLOB_DELETIONS.column("sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), BlobDeletionEntity::sha256, col -> col.primaryKey().notNull());
+	public static final SqlColumn<BlobDeletionEntity, String> BLOB_DELETION_LOCATION = BLOB_DELETIONS.column("location", SqlTypes.STRING.configure(SqlParameter.length(36)), BlobDeletionEntity::location, col -> col.primaryKey().notNull());
+	public static final SqlColumn<BlobDeletionEntity, Instant> BLOB_DELETION_DUE_AT = BLOB_DELETIONS.column("due_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), BlobDeletionEntity::dueAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<BlobDeletionEntity> BLOB_DELETION_PK = BLOB_DELETIONS.compositePrimaryKey(BLOB_DELETION_SHA256, BLOB_DELETION_LOCATION);
+	
+	public static final SqlTable<StorageMigrationEntity> STORAGE_MIGRATIONS = SqlTable.create(StorageMigrationEntity.class, "storage_migrations");
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_ID = STORAGE_MIGRATIONS.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), StorageMigrationEntity::id, col -> col.primaryKey().notNull());
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_SOURCE = STORAGE_MIGRATIONS.column("source", SqlTypes.STRING.configure(SqlParameter.length(36)), StorageMigrationEntity::source, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_TARGET = STORAGE_MIGRATIONS.column("target", SqlTypes.STRING.configure(SqlParameter.length(36)), StorageMigrationEntity::target, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_STATE = STORAGE_MIGRATIONS.column("state", SqlTypes.STRING.configure(SqlParameter.length(16)), StorageMigrationEntity::state, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_SOURCE_STATE = STORAGE_MIGRATIONS.column("source_state", SqlTypes.STRING.configure(SqlParameter.length(16)), StorageMigrationEntity::sourceState, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, Long> MIGRATION_TOTAL_BLOBS = STORAGE_MIGRATIONS.column("total_blobs", SqlTypes.LONG, StorageMigrationEntity::totalBlobs, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, Long> MIGRATION_TOTAL_BYTES = STORAGE_MIGRATIONS.column("total_bytes", SqlTypes.LONG, StorageMigrationEntity::totalBytes, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, Long> MIGRATION_MOVED_BLOBS = STORAGE_MIGRATIONS.column("moved_blobs", SqlTypes.LONG, StorageMigrationEntity::movedBlobs, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, Long> MIGRATION_MOVED_BYTES = STORAGE_MIGRATIONS.column("moved_bytes", SqlTypes.LONG, StorageMigrationEntity::movedBytes, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, Long> MIGRATION_FAILED_BLOBS = STORAGE_MIGRATIONS.column("failed_blobs", SqlTypes.LONG, StorageMigrationEntity::failedBlobs, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_LAST_ERROR = STORAGE_MIGRATIONS.column("last_error", SqlTypes.TEXT, StorageMigrationEntity::lastError);
+	public static final SqlColumn<StorageMigrationEntity, Boolean> MIGRATION_VERIFY = STORAGE_MIGRATIONS.column("verify", SqlTypes.BOOLEAN, StorageMigrationEntity::verify, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, String> MIGRATION_CREATED_BY = STORAGE_MIGRATIONS.column("created_by", SqlTypes.STRING.configure(SqlParameter.length(128)), StorageMigrationEntity::createdBy);
+	public static final SqlColumn<StorageMigrationEntity, Instant> MIGRATION_CREATED_AT = STORAGE_MIGRATIONS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageMigrationEntity::createdAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageMigrationEntity, Instant> MIGRATION_STARTED_AT = STORAGE_MIGRATIONS.column("started_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageMigrationEntity::startedAt);
+	public static final SqlColumn<StorageMigrationEntity, Instant> MIGRATION_FINISHED_AT = STORAGE_MIGRATIONS.column("finished_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageMigrationEntity::finishedAt);
+	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>
 	 * Every later schema change (new tables, columns, indexes) is a migration in {@link Migrations}.<br>

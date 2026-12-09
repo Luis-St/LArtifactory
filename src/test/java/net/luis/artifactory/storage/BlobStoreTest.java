@@ -1,12 +1,16 @@
 package net.luis.artifactory.storage;
 
+import net.luis.artifactory.database.entity.BlobEntity;
 import net.luis.artifactory.http.HttpError;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
@@ -15,72 +19,340 @@ import java.time.Instant;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlobStoreTest {
-	
+
+	private static final byte[] HELLO = "hello".getBytes(StandardCharsets.UTF_8);
+	private static final String HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
 	@TempDir
 	Path root;
-	
+	private MemoryBlobIndex index;
+	private FixedLocations locations;
+	private LocalStorageBackend local;
+
+	@BeforeEach
+	void setUp() throws IOException {
+		this.index = new MemoryBlobIndex();
+		this.local = new LocalStorageBackend(Files.createDirectories(this.root.resolve("data")));
+		this.locations = new FixedLocations("default", this.local);
+	}
+
+	private BlobStore store(long maxSize, Duration grace) {
+		return new BlobStore(this.index, this.locations, this.root.resolve("tmp"), maxSize, grace);
+	}
+
+	private void age(String sha256, Duration age) {
+		BlobEntity blob = this.index.find(sha256);
+		this.index.put(new BlobEntity(sha256, blob.location(), blob.size(), Instant.now().minus(age)));
+	}
+
 	@Test
-	void storesContentAddressedWithDigests() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
-		StoredBlob blob = store.store("hello".getBytes(StandardCharsets.UTF_8));
-		assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", blob.sha256());
+	void storesContentAddressedWithDigestsInTheExistingLayout() throws IOException {
+		BlobStore store = this.store(1024, Duration.ZERO);
+		StoredBlob blob = store.store(HELLO);
+		assertEquals(HELLO_SHA256, blob.sha256());
 		assertEquals("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", blob.sha1());
 		assertEquals(5, blob.size());
-		assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8), store.read(blob.sha256()));
-		assertTrue(Files.exists(this.root.resolve("blobs/2c/f2").resolve(blob.sha256())));
+		assertArrayEquals(HELLO, store.read(blob.sha256()));
+		assertTrue(Files.exists(this.root.resolve("data/blobs/2c/f2").resolve(blob.sha256())), "the layout of existing installations must not change");
+		assertEquals("default", this.index.find(blob.sha256()).location());
+		assertEquals(5, this.index.find(blob.sha256()).size());
 	}
-	
+
+	@Test
+	void opensFromAnOffset() throws IOException {
+		BlobStore store = this.store(1024, Duration.ZERO);
+		store.store(HELLO);
+		try (InputStream input = store.open(HELLO_SHA256, 2)) {
+			assertEquals("llo", new String(input.readAllBytes(), StandardCharsets.UTF_8));
+		}
+	}
+
 	@Test
 	void rejectsContentLargerThanMaxSize() {
-		BlobStore store = new BlobStore(this.root, 4, Duration.ZERO);
-		HttpError error = assertThrows(HttpError.class, () -> store.store("hello".getBytes(StandardCharsets.UTF_8)));
+		BlobStore store = this.store(4, Duration.ZERO);
+		HttpError error = assertThrows(HttpError.class, () -> store.store(HELLO));
 		assertEquals(413, error.status());
 		assertEquals(0, store.cleanTemporaryFiles(Duration.ZERO), "the temporary upload file must be removed");
+		assertTrue(this.index.blobs.isEmpty());
 	}
-	
+
+	@Test
+	void writesNewBlobsToTheWriteTarget() throws IOException {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
+		this.locations.backends.put("second", second);
+		this.locations.writeTarget = "second";
+		BlobStore store = this.store(1024, Duration.ZERO);
+		store.store(HELLO);
+		assertEquals("second", this.index.find(HELLO_SHA256).location());
+		assertTrue(second.exists(HELLO_SHA256));
+		assertFalse(this.local.exists(HELLO_SHA256));
+	}
+
+	@Test
+	void storesMissingContentAgain() throws IOException {
+		BlobStore store = this.store(1024, Duration.ZERO);
+		store.store(HELLO);
+		Files.delete(this.local.path(HELLO_SHA256));
+		store.store(HELLO);
+		assertTrue(store.exists(HELLO_SHA256));
+	}
+
 	@Test
 	void keepsReferencedBlobs() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
-		StoredBlob blob = store.store("hello".getBytes(StandardCharsets.UTF_8));
+		BlobStore store = this.store(1024, Duration.ZERO);
+		StoredBlob blob = store.store(HELLO);
 		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> true));
 		assertTrue(store.exists(blob.sha256()));
 	}
-	
+
 	@Test
-	void keepsUnreferencedBlobsWithinGracePeriod() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ofHours(1));
-		StoredBlob blob = store.store("hello".getBytes(StandardCharsets.UTF_8));
-		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false));
-		assertEquals(0, store.sweepOrphans(_ -> false));
-		assertTrue(store.exists(blob.sha256()));
+	void deletesUnreferencedBlobsAfterTheGracePeriod() throws IOException {
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		StoredBlob blob = store.store(HELLO);
+		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false), "within the grace period");
+		this.age(blob.sha256(), Duration.ofHours(2));
+		assertTrue(store.deleteIfUnreferenced(blob.sha256(), _ -> false));
+		assertFalse(store.exists(blob.sha256()));
+		assertNull(this.index.find(blob.sha256()));
 	}
-	
+
 	@Test
 	void storingExistingContentRestartsGracePeriod() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ofHours(1));
-		StoredBlob blob = store.store("hello".getBytes(StandardCharsets.UTF_8));
-		Path path = store.path(blob.sha256());
-		Files.setLastModifiedTime(path, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
-		store.store("hello".getBytes(StandardCharsets.UTF_8));
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		StoredBlob blob = store.store(HELLO);
+		this.age(blob.sha256(), Duration.ofHours(2));
+		store.store(HELLO);
 		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false), "a concurrent upload of the same content must keep the blob");
 	}
-	
+
 	@Test
-	void sweepDeletesOldUnreferencedBlobs() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ofHours(1));
+	void sweepDeletesOldUnreferencedBlobsAndLegacyOrphans() throws IOException {
+		BlobStore store = this.store(1024, Duration.ofHours(1));
 		StoredBlob orphan = store.store("orphan".getBytes(StandardCharsets.UTF_8));
 		StoredBlob referenced = store.store("referenced".getBytes(StandardCharsets.UTF_8));
-		for (StoredBlob blob : new StoredBlob[] { orphan, referenced }) {
-			Files.setLastModifiedTime(store.path(blob.sha256()), FileTime.from(Instant.now().minus(Duration.ofHours(2))));
-		}
-		assertEquals(1, store.sweepOrphans(sha256 -> sha256.equals(referenced.sha256())));
+		this.age(orphan.sha256(), Duration.ofHours(2));
+		this.age(referenced.sha256(), Duration.ofHours(2));
+		// A file stored before the blob index existed and never referenced
+		String legacy = "a".repeat(64);
+		Path legacyFile = Files.createDirectories(this.local.path(legacy).getParent()).resolve(legacy);
+		Files.writeString(legacyFile, "legacy");
+		Files.setLastModifiedTime(legacyFile, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+
+		BlobStore.SweepResult result = store.sweepOrphans(sha256 -> sha256.equals(referenced.sha256()));
+		assertEquals(2, result.deleted());
+		assertTrue(result.unreachable().isEmpty());
 		assertFalse(store.exists(orphan.sha256()));
 		assertTrue(store.exists(referenced.sha256()));
+		assertFalse(Files.exists(legacyFile));
+	}
+
+	@Test
+	void sweepRestoresTheRecordOfReferencedContent() throws IOException {
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		this.index.remove(HELLO_SHA256);
+		Files.setLastModifiedTime(this.local.path(HELLO_SHA256), FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+		assertEquals(0, store.sweepOrphans(_ -> true).deleted());
+		assertEquals("default", this.index.find(HELLO_SHA256).location());
+	}
+
+	@Test
+	void sweepSkipsUnreachableLocationsAndReportsMissingBlobs() throws IOException {
+		this.locations.backends.put("offline", new LocalStorageBackend(this.root.resolve("not-mounted")));
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		this.age(HELLO_SHA256, Duration.ofHours(2));
+		Files.delete(this.local.path(HELLO_SHA256));
+		BlobStore.SweepResult result = store.sweepOrphans(_ -> true);
+		assertEquals(1, result.unreachable().size());
+		assertTrue(result.unreachable().getFirst().startsWith("offline (The storage directory "), result.unreachable().toString());
+		assertEquals(1L, result.missing().get("default"));
+	}
+
+	@Test
+	void sweepDeletesStrayCopiesOnlyIfTheRecordedLocationHoldsTheContent() throws IOException {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
+		this.locations.backends.put("second", second);
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		// A stray copy in the second location, e.g. left by an interrupted migration
+		Path stray = Files.createDirectories(second.path(HELLO_SHA256).getParent()).resolve(HELLO_SHA256);
+		Files.write(stray, HELLO);
+		Files.setLastModifiedTime(stray, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+		assertEquals(1, store.sweepOrphans(_ -> true).deleted());
+		assertFalse(Files.exists(stray));
+
+		// The recorded location lost the content, the stray copy is used instead
+		Files.write(stray, HELLO);
+		Files.setLastModifiedTime(stray, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+		Files.delete(this.local.path(HELLO_SHA256));
+		assertEquals(0, store.sweepOrphans(_ -> true).deleted());
+		assertEquals("second", this.index.find(HELLO_SHA256).location());
+		assertArrayEquals(HELLO, store.read(HELLO_SHA256));
+	}
+
+	@Test
+	void movesBlobsAndDeletesTheSourceCopyOnceDue() throws Exception {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
+		this.locations.backends.put("second", second);
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		assertEquals(5, store.move(HELLO_SHA256, "default", "second", true, Duration.ofHours(1), null));
+		assertEquals("second", this.index.find(HELLO_SHA256).location());
+		assertTrue(second.exists(HELLO_SHA256));
+		assertTrue(this.local.exists(HELLO_SHA256), "a reader may have opened the source copy just before");
+		assertTrue(this.index.deletionPending(HELLO_SHA256, "default"));
+		assertEquals(0, store.processDeletions(), "the deletion is not due yet");
+		assertEquals(0, store.sweepOrphans(_ -> true).deleted(), "the sweep leaves a copy with a pending deletion alone");
+
+		this.index.scheduleDeletion(HELLO_SHA256, "default", Instant.now().minusSeconds(1));
+		assertEquals(1, store.processDeletions());
+		assertFalse(this.local.exists(HELLO_SHA256));
+		assertFalse(this.index.deletionPending(HELLO_SHA256, "default"));
+		assertArrayEquals(HELLO, store.read(HELLO_SHA256));
+		assertEquals(-1, store.move(HELLO_SHA256, "default", "second", true, Duration.ZERO, null), "the blob is not in the source any more");
+	}
+
+	@Test
+	void keepsTheSourceCopyIfTheTargetLostTheContent() throws Exception {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
+		this.locations.backends.put("second", second);
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		store.move(HELLO_SHA256, "default", "second", true, Duration.ofHours(1), null);
+		Files.delete(second.path(HELLO_SHA256));
+		this.index.scheduleDeletion(HELLO_SHA256, "default", Instant.now().minusSeconds(1));
+		assertEquals(0, store.processDeletions(), "the source copy is the last copy");
+		assertTrue(this.local.exists(HELLO_SHA256));
+		assertEquals("default", this.index.find(HELLO_SHA256).location());
+		assertFalse(this.index.deletionPending(HELLO_SHA256, "default"));
+		assertArrayEquals(HELLO, store.read(HELLO_SHA256));
+	}
+
+	@Test
+	void movingABlobDoesNotHoldItsLockWhileCopying() throws Exception {
+		BlobStore[] store = new BlobStore[1];
+		boolean[] storedDuringCopy = new boolean[1];
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second"))) {
+			@Override
+			public String upload(Path file, String sha256) throws IOException {
+				String part = super.upload(file, sha256);
+				// An upload of the same content takes the lock of the blob, it would wait forever if the copy held it
+				Thread thread = Thread.ofPlatform().start(() -> {
+					try {
+						store[0].store(HELLO);
+						storedDuringCopy[0] = true;
+					} catch (IOException e) {
+						throw new java.io.UncheckedIOException(e);
+					}
+				});
+				try {
+					thread.join(Duration.ofSeconds(5));
+				} catch (InterruptedException e) {
+					throw new IOException(e);
+				}
+				return part;
+			}
+		};
+		this.locations.backends.put("second", second);
+		store[0] = this.store(1024, Duration.ofHours(1));
+		store[0].store(HELLO);
+		assertEquals(5, store[0].move(HELLO_SHA256, "default", "second", true, Duration.ofHours(1), null));
+		assertTrue(storedDuringCopy[0], "the upload of the same content finished while the blob was copied");
+		assertEquals("second", this.index.find(HELLO_SHA256).location());
 	}
 	
 	@Test
+	void moveDiscardsTheCopyIfTheBlobWasDeletedMeanwhile() throws Exception {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second"))) {
+			@Override
+			public String upload(Path file, String sha256) throws IOException {
+				String part = super.upload(file, sha256);
+				// Deleted while it is copied
+				BlobStoreTest.this.index.remove(sha256);
+				return part;
+			}
+		};
+		this.locations.backends.put("second", second);
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		assertEquals(-1, store.move(HELLO_SHA256, "default", "second", true, Duration.ofHours(1), null));
+		assertFalse(second.exists(HELLO_SHA256));
+		try (java.util.stream.Stream<Path> files = Files.walk(this.root.resolve("second"))) {
+			assertTrue(files.noneMatch(path -> path.getFileName().toString().endsWith(".part")), "the copy is discarded");
+		}
+	}
+	
+	@Test
+	void keepsContentOfLocationsThatMayNotDelete() throws IOException {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
+		this.locations.backends.put("second", second);
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		assertEquals(5, store.move(HELLO_SHA256, "default", "second", false, Duration.ofHours(1), null));
+		this.index.scheduleDeletion(HELLO_SHA256, "default", Instant.now().minusSeconds(1));
+		this.locations.undeletable.add("default");
+		assertEquals(0, store.processDeletions(), "a location without its own marker keeps its copies");
+		assertTrue(this.local.exists(HELLO_SHA256));
+		assertTrue(this.index.deletionPending(HELLO_SHA256, "default"), "the deletion is retried once the marker is back");
+		BlobStore.SweepResult result = store.sweepOrphans(_ -> false);
+		assertEquals(1, result.unreachable().size());
+		assertTrue(result.unreachable().getFirst().startsWith("default ("), result.unreachable().toString());
+		this.locations.undeletable.clear();
+		assertEquals(1, store.processDeletions());
+		assertFalse(this.local.exists(HELLO_SHA256));
+	}
+	
+	@Test
+	void moveFailsAndKeepsTheBlobIfTheSourceContentIsCorrupt() throws IOException {
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
+		this.locations.backends.put("second", second);
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		store.store(HELLO);
+		Files.writeString(this.local.path(HELLO_SHA256), "corrupt");
+		assertThrows(IOException.class, () -> store.move(HELLO_SHA256, "default", "second", true, Duration.ZERO, null));
+		assertEquals("default", this.index.find(HELLO_SHA256).location());
+		assertFalse(second.exists(HELLO_SHA256));
+	}
+
+	@Test
+	void providesLocalFilesOfLocalAndRemoteBlobs() throws IOException {
+		BlobStore store = this.store(1024, Duration.ZERO);
+		store.store(HELLO);
+		assertEquals(this.local.path(HELLO_SHA256), store.withLocalFile(HELLO_SHA256, path -> path), "a local blob is passed as its file");
+
+		// A backend without local files is downloaded into the temporary directory and the download is deleted afterwards
+		StorageBackend remote = new LocalStorageBackend(this.root.resolve("data")) {
+			@Override
+			public Path localFile(String sha256) {
+				return null;
+			}
+		};
+		this.locations.backends.put("default", remote);
+		Path[] seen = new Path[1];
+		String content = store.withLocalFile(HELLO_SHA256, path -> {
+			seen[0] = path;
+			return Files.readString(path);
+		});
+		assertEquals("hello", content);
+		assertTrue(seen[0].startsWith(this.root.resolve("tmp")));
+		assertFalse(Files.exists(seen[0]));
+		assertThrows(NoSuchFileException.class, () -> store.withLocalFile("b".repeat(64), path -> path));
+	}
+
+	@Test
+	void answersServiceUnavailableForBlobsOfUnreachableLocations() throws IOException {
+		BlobStore store = this.store(1024, Duration.ZERO);
+		this.index.put(new BlobEntity(HELLO_SHA256, "offline", 5, Instant.now()));
+		this.locations.backends.put("offline", new LocalStorageBackend(this.root.resolve("not-mounted")));
+		assertEquals(503, assertThrows(HttpError.class, () -> store.open(HELLO_SHA256)).status());
+		assertEquals(503, assertThrows(HttpError.class, () -> store.withLocalFile(HELLO_SHA256, path -> path)).status());
+		assertEquals(503, assertThrows(HttpError.class, () -> store.exists(HELLO_SHA256)).status());
+	}
+
+	@Test
 	void cleansOnlyOldTemporaryFiles() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
+		BlobStore store = this.store(1024, Duration.ZERO);
 		Path old = Files.writeString(this.root.resolve("tmp/old.tmp"), "old");
 		Path recent = Files.writeString(this.root.resolve("tmp/recent.tmp"), "recent");
 		Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(Duration.ofDays(2))));
@@ -88,11 +360,41 @@ class BlobStoreTest {
 		assertFalse(Files.exists(old));
 		assertTrue(Files.exists(recent));
 	}
-	
+
+	@Test
+	void clearingTemporaryFilesSkipsYoungAndRetainedFiles() throws IOException {
+		BlobStore store = this.store(1024, Duration.ZERO);
+		Path old = Files.writeString(this.root.resolve("tmp/old.tmp"), "old");
+		Path upload = Files.writeString(this.root.resolve("tmp/oci-upload.tmp"), "open upload");
+		Path recent = Files.writeString(this.root.resolve("tmp/recent.tmp"), "recent");
+		for (Path path : new Path[] { old, upload }) {
+			Files.setLastModifiedTime(path, FileTime.from(Instant.now().minus(Duration.ofHours(3))));
+		}
+		store.retainTemporaryFile(upload);
+
+		TemporaryFiles before = store.temporaryFiles();
+		assertEquals(3, before.files());
+		assertEquals(3 + 11 + 6, before.bytes());
+		assertEquals(1, before.retained());
+		assertTrue(before.oldest().isBefore(Instant.now().minus(Duration.ofHours(2))));
+
+		TemporaryFiles.Cleared cleared = store.clearTemporaryFiles(Duration.ofHours(1));
+		assertEquals(1, cleared.deletedFiles());
+		assertEquals(3, cleared.deletedBytes());
+		assertEquals(2, cleared.skippedFiles());
+		assertFalse(Files.exists(old));
+		assertTrue(Files.exists(upload));
+		assertTrue(Files.exists(recent));
+
+		store.releaseTemporaryFile(upload);
+		assertEquals(1, store.clearTemporaryFiles(Duration.ofHours(1)).deletedFiles());
+		assertFalse(Files.exists(upload));
+	}
+
 	@Test
 	void rejectsInvalidDigests() {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
-		assertThrows(IllegalArgumentException.class, () -> store.path("../../etc/passwd"));
-		assertThrows(IllegalArgumentException.class, () -> store.path("A".repeat(64)));
+		BlobStore store = this.store(1024, Duration.ZERO);
+		assertThrows(IllegalArgumentException.class, () -> store.open("../../etc/passwd"));
+		assertThrows(IllegalArgumentException.class, () -> store.exists("A".repeat(64)));
 	}
 }

@@ -64,6 +64,15 @@ public class AuditService {
 	public static final String SETTINGS_UPDATE = "settings.update";
 	public static final String REPOSITORY_SETTINGS_UPDATE = "repository.settings.update";
 	public static final String JOB_RUN = "job.run";
+	public static final String STORAGE_LOCATION_CREATE = "storage.location.create";
+	public static final String STORAGE_LOCATION_UPDATE = "storage.location.update";
+	public static final String STORAGE_LOCATION_DELETE = "storage.location.delete";
+	public static final String STORAGE_WRITE_TARGET = "storage.write-target";
+	public static final String STORAGE_MIGRATION_START = "storage.migration.start";
+	public static final String STORAGE_MIGRATION_PAUSE = "storage.migration.pause";
+	public static final String STORAGE_MIGRATION_RESUME = "storage.migration.resume";
+	public static final String STORAGE_MIGRATION_CANCEL = "storage.migration.cancel";
+	public static final String STORAGE_TEMP_CLEAR = "storage.temp.clear";
 	//endregion
 	
 	/**

@@ -604,7 +604,7 @@ public class BrowseHandler {
 			}
 			var listing = access.allows(AccessLevel.READ) ? this.services.artifacts().listDirectory(repository.name(), prefix)
 				: this.services.artifacts().listDirectory(repository.name(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
-			ctx.json(DocumentsResponse.of(PackageDocuments.folder(listing.files(), this.services.artifacts().blobStore()::path)));
+			ctx.json(DocumentsResponse.of(PackageDocuments.folder(listing.files(), this.services.artifacts().blobStore())));
 			return;
 		}
 		String name = text(ctx, "package");
@@ -620,10 +620,10 @@ public class BrowseHandler {
 		List<FileEntity> visible = files.stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 		DocumentService.Documents documents;
 		if (visible.size() == files.size()) {
-			documents = this.services.documents().documents(repository.name(), name, version, files, () -> PackageDocuments.extract(type, entity, files, this.services.artifacts().blobStore()::path));
+			documents = this.services.documents().documents(repository.name(), name, version, files, () -> PackageDocuments.extract(type, entity, files, this.services.artifacts().blobStore()));
 		} else {
 			// The documents of files the caller may not read are not shown, the stored documents belong to all files
-			documents = PackageDocuments.extract(type, entity, visible, this.services.artifacts().blobStore()::path);
+			documents = PackageDocuments.extract(type, entity, visible, this.services.artifacts().blobStore());
 		}
 		ctx.json(DocumentsResponse.of(documents));
 	}

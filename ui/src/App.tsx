@@ -14,6 +14,7 @@ import {Permissions} from './pages/Permissions';
 import {Repositories} from './pages/Repositories';
 import {RepositoryDetail} from './pages/RepositoryDetail';
 import {Settings} from './pages/Settings';
+import {Storage} from './pages/Storage';
 import {Tokens} from './pages/Tokens';
 import {Upload} from './pages/Upload';
 import {Users} from './pages/Users';
@@ -84,6 +85,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			break;
 		case 'webhooks':
 			page = admin ? <Webhooks/> : null;
+			break;
+		case 'storage':
+			page = admin ? <Storage/> : null;
 			break;
 		case 'audit':
 			page = admin ? <Audit/> : null;

@@ -63,6 +63,10 @@ dependencies {
 	implementation(libs.xz)
 	implementation(libs.aircompressor)
 	
+	// Storage locations reached over sftp, e.g. a Hetzner Storage Box
+	implementation(libs.sshd.core)
+	implementation(libs.sshd.sftp)
+	
 	// Testing
 	testImplementation(platform("org.junit:junit-bom:6.1.3"))
 	testImplementation("org.junit.jupiter:junit-jupiter")

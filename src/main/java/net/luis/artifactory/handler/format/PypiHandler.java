@@ -837,7 +837,7 @@ public class PypiHandler extends FormatHandler {
 		}
 		PythonMetadata metadata;
 		try {
-			metadata = PythonMetadata.of(this.services.artifacts().blobStore().path(file.blob().sha256()), fileName);
+			metadata = this.services.artifacts().blobStore().withLocalFile(file.blob().sha256(), path -> PythonMetadata.of(path, fileName));
 		} catch (IOException e) {
 			throw HttpError.badRequest(fileName + " is not a readable distribution: " + e.getMessage());
 		}

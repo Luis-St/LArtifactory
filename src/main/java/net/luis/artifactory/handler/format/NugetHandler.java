@@ -1228,7 +1228,10 @@ public class NugetHandler extends FormatHandler {
 		Principal principal = access.principal();
 		Nuspec nuspec;
 		try {
-			nuspec = readNuspec(this.services.artifacts().blobStore().path(blob.sha256()).toFile());
+			nuspec = this.services.artifacts().blobStore().withLocalFile(blob.sha256(), path -> readNuspec(path.toFile()));
+		} catch (HttpError e) {
+			// An unreachable storage location answers 503, the package itself may be valid
+			throw e;
 		} catch (Exception e) {
 			this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
 			throw HttpError.badRequest("Invalid package: " + e.getMessage());

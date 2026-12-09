@@ -517,7 +517,7 @@ public class GoHandler extends FormatHandler {
 							  byte @Nullable [] uploadedInfo, @Nullable String createdBy) throws Exception {
 		List<StoredBlob> blobs = new ArrayList<>(List.of(zipBlob));
 		try {
-			ModuleZip zip = GoModule.readZip(this.services.artifacts().blobStore().path(zipBlob.sha256()), module, version);
+			ModuleZip zip = this.services.artifacts().blobStore().withLocalFile(zipBlob.sha256(), path -> GoModule.readZip(path, module, version));
 			GoModule.checkPathMajor(module, version, zip.goMod() != null);
 			byte[] mod = goMod(module, zip, uploadedMod);
 			ObjectNode info = info(version, uploadedInfo);
@@ -602,7 +602,7 @@ public class GoHandler extends FormatHandler {
 		if (!files.containsKey(filePath(packageName, version, "mod"))) {
 			byte[] mod;
 			try {
-				ModuleZip module = GoModule.readZip(this.services.artifacts().blobStore().path(zip.blob().sha256()), packageName, version);
+				ModuleZip module = this.services.artifacts().blobStore().withLocalFile(zip.blob().sha256(), path -> GoModule.readZip(path, packageName, version));
 				mod = goMod(packageName, module, null);
 			} catch (InvalidModuleException e) {
 				throw HttpError.conflict("The zip of " + packageName + " " + version + " is not a valid module: " + e.getMessage());

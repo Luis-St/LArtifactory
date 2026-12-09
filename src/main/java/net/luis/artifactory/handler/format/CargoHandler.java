@@ -770,7 +770,7 @@ public class CargoHandler extends FormatHandler {
 		}
 		Map<String, byte[]> entries;
 		try {
-			entries = PackageArchive.tar(this.services.artifacts().blobStore().path(file.blob().sha256()), name -> PackageArchive.depth(name) == 1 && name.endsWith("/Cargo.toml"), MAX_DOCUMENT_SIZE);
+			entries = this.services.artifacts().blobStore().withLocalFile(file.blob().sha256(), path -> PackageArchive.tar(path, name -> PackageArchive.depth(name) == 1 && name.endsWith("/Cargo.toml"), MAX_DOCUMENT_SIZE));
 		} catch (java.io.IOException e) {
 			throw HttpError.badRequest(file.fileName() + " is not a readable crate: " + e.getMessage());
 		}

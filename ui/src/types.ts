@@ -450,3 +450,134 @@ export const MUTABLE_TAGS_HINT = 'Comma separated tags that can be pushed again 
 export function parseTagPatterns(text: string): string[] {
 	return [...new Set(text.split(/[\s,]+/).map(pattern => pattern.trim()).filter(pattern => pattern.length > 0))];
 }
+
+export type StorageLocationType = 'local' | 'sftp';
+
+/** Draining belongs to migrations, a location is draining while its blobs are moved away. */
+export type StorageLocationState = 'active' | 'read_only' | 'draining';
+
+/** The configuration of a storage location, secrets are write only and only reported as configured. */
+export interface StorageLocationConfig {
+	path: string | null;
+	/** The directory a local location uses, its path or ARTIFACTORY_STORAGE_PATH. */
+	effectivePath: string | null;
+	followsStoragePath: boolean | null;
+	host: string | null;
+	port: number | null;
+	username: string | null;
+	baseDirectory: string | null;
+	privateKeyPath: string | null;
+	privateKeyConfigured: boolean | null;
+	passphraseConfigured: boolean | null;
+	passwordConfigured: boolean | null;
+	hostKeyFingerprint: string | null;
+	/** Set when the stored configuration can not be read. */
+	error: string | null;
+}
+
+/**
+ * The marker file .lartifactory-location in the root of a location holds its id, it protects against two locations pointing to the same place
+ * and against unmounted shares. Missing means the location holds blobs but has no marker, foreign that it holds the marker of another location.
+ */
+export type StorageMarkerState = 'verified' | 'missing' | 'foreign' | 'unreachable';
+
+export interface StorageTest {
+	success: boolean;
+	message: string;
+	testedAt: string;
+	durationMillis: number;
+}
+
+export interface StorageLocation {
+	id: string;
+	name: string;
+	type: StorageLocationType;
+	state: StorageLocationState;
+	writeTarget: boolean;
+	config: StorageLocationConfig;
+	blobCount: number;
+	usedBytes: number;
+	/** Free and total space, null when the backend can not tell. */
+	freeBytes: number | null;
+	totalBytes: number | null;
+	lastTest: StorageTest | null;
+	/** The last check of the marker file in the root of the location, null if not checked yet. */
+	markerState: StorageMarkerState | null;
+	markerMessage: string | null;
+	/** The id of the queued, running or paused migration of the location. */
+	activeMigration: string | null;
+	createdAt: string;
+	createdBy: string | null;
+}
+
+/** A location to create or the changes of one, omitted fields are kept and an empty secret keeps the stored one. */
+export interface StorageLocationRequest {
+	name?: string;
+	type?: StorageLocationType;
+	state?: 'active' | 'read_only';
+	path?: string;
+	host?: string;
+	port?: number;
+	username?: string;
+	baseDirectory?: string;
+	privateKeyPath?: string;
+	privateKey?: string;
+	passphrase?: string;
+	password?: string;
+	clearPassword?: boolean;
+	clearPrivateKey?: boolean;
+	hostKeyFingerprint?: string;
+}
+
+export interface HostKey {
+	host: string;
+	port: number;
+	type: string;
+	fingerprint: string;
+}
+
+export type StorageMigrationState = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+
+/** The states of a migration that has not ended yet. */
+export const OPEN_MIGRATION_STATES: StorageMigrationState[] = ['queued', 'running', 'paused'];
+
+export interface StorageMigration {
+	id: string;
+	source: string;
+	sourceName: string;
+	target: string;
+	targetName: string;
+	state: StorageMigrationState;
+	totalBlobs: number;
+	totalBytes: number;
+	movedBlobs: number;
+	movedBytes: number;
+	failedBlobs: number;
+	lastError: string | null;
+	verify: boolean;
+	createdBy: string | null;
+	createdAt: string;
+	startedAt: string | null;
+	finishedAt: string | null;
+	/** Only known while the migration runs. */
+	bytesPerSecond: number | null;
+	etaSeconds: number | null;
+}
+
+export interface TemporaryFiles {
+	path: string;
+	files: number;
+	bytes: number;
+	oldest: string | null;
+	/** Files in use, e.g. by open OCI upload sessions, they are never cleared. */
+	retained: number;
+	/** The default and lowest minimum age of cleared files, the setting storage.temp.clear-min-age. */
+	clearMinAgeMinutes: number;
+}
+
+export interface TemporaryFilesCleared {
+	deletedFiles: number;
+	deletedBytes: number;
+	skippedFiles: number;
+	minAgeMinutes: number;
+}

@@ -13,6 +13,7 @@ testcontainers = "2.0.5"
 bouncycastle = "1.87"
 xz = "1.12"
 aircompressor = "2.0.3"
+sshd = "2.20.1"
 
 [libraries]
 lutils = { module = "net.luis:LUtils", version.ref = "lutils" }
@@ -33,5 +34,7 @@ google-guava = { module = "com.google.guava:guava", version.ref = "google-guava"
 bouncycastle-bcpg = { module = "org.bouncycastle:bcpg-jdk18on", version.ref = "bouncycastle" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 aircompressor = { module = "io.airlift:aircompressor", version.ref = "aircompressor" }
+sshd-core = { module = "org.apache.sshd:sshd-core", version.ref = "sshd" }
+sshd-sftp = { module = "org.apache.sshd:sshd-sftp", version.ref = "sshd" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 testcontainers-junit-jupiter = { module = "org.testcontainers:testcontainers-junit-jupiter", version.ref = "testcontainers" }

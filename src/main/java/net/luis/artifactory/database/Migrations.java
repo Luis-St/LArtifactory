@@ -1,7 +1,6 @@
 package net.luis.artifactory.database;
 
-import net.luis.artifactory.database.entity.GrantEntity;
-import net.luis.artifactory.database.entity.PermissionEntity;
+import net.luis.artifactory.database.entity.*;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.condition.SqlCondition;
 import net.luis.utils.io.database.exception.SqlException;
@@ -12,7 +11,9 @@ import net.luis.utils.io.database.type.parameter.SqlParameter;
 import net.luis.utils.util.Version;
 import org.jspecify.annotations.NonNull;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.UUID;
 import java.util.List;
 
 import static net.luis.artifactory.database.Tables.*;
@@ -23,6 +24,11 @@ import static net.luis.artifactory.database.Tables.*;
  */
 public final class Migrations {
 	
+	/**
+	 * The id and name of the storage location the schema migration creates for the blobs stored before storage locations existed.<br>
+	 */
+	public static final String DEFAULT_LOCATION = "default";
+	private static final int MIGRATION_BATCH_SIZE = 500;
 	public static final List<SqlMigration> ALL = List.of(
 		migration(Version.of(1, 1, 0), "Indexes for blob references, package lookups and tokens", (builder, _) -> {
 			builder.createIndex(FILES, "idx_files_sha256", index -> index.columns(FILE_SHA256).method(SqlIndexMethod.BTREE));
@@ -274,7 +280,89 @@ public final class Migrations {
 			if (!schema.hasColumn(REPOSITORIES.name(), REPOSITORY_MUTABLE_TAGS.name())) {
 				builder.addColumn(REPOSITORY_MUTABLE_TAGS, SqlTypes.TEXT);
 			}
-		}, (builder, _) -> builder.dropColumn(REPOSITORY_MUTABLE_TAGS))
+		}, (builder, _) -> builder.dropColumn(REPOSITORY_MUTABLE_TAGS)),
+		migration(Version.of(2, 7, 0), "Storage locations, the location of every blob, delayed deletions of blob copies and storage migrations", (builder, _) -> {
+			builder.createTable(STORAGE_LOCATIONS, table -> table
+				.column(LOCATION_ID, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(LOCATION_NAME, SqlTypes.STRING.configure(SqlParameter.length(64)), column -> column.notNull().unique())
+				.column(LOCATION_TYPE, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(LOCATION_CONFIG, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(LOCATION_STATE, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(LOCATION_WRITE_TARGET, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(LOCATION_CREATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(LOCATION_CREATED_BY, SqlTypes.STRING.configure(SqlParameter.length(128)))
+				.column(LOCATION_MARKER, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(LOCATION_ID)
+			);
+			// A table of its own instead of a column of files, the same content is shared by many files and the location of a blob changes when it is migrated
+			builder.createTable(BLOBS, table -> table
+				.column(BLOB_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_LOCATION, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_SIZE, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_STORED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(BLOB_SHA256)
+			);
+			builder.createIndex(BLOBS, "idx_blobs_location", index -> index.columns(BLOB_LOCATION, BLOB_SHA256).method(SqlIndexMethod.BTREE));
+			builder.createTable(BLOB_DELETIONS, table -> table
+				.column(BLOB_DELETION_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_DELETION_LOCATION, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_DELETION_DUE_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(BLOB_DELETION_SHA256, BLOB_DELETION_LOCATION)
+			);
+			builder.createTable(STORAGE_MIGRATIONS, table -> table
+				.column(MIGRATION_ID, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_SOURCE, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_TARGET, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_STATE, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_SOURCE_STATE, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_TOTAL_BLOBS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_TOTAL_BYTES, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_MOVED_BLOBS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_MOVED_BYTES, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_FAILED_BLOBS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_LAST_ERROR, SqlTypes.TEXT)
+				.column(MIGRATION_VERIFY, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_CREATED_BY, SqlTypes.STRING.configure(SqlParameter.length(128)))
+				.column(MIGRATION_CREATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(MIGRATION_STARTED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)))
+				.column(MIGRATION_FINISHED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)))
+				.primaryKey(MIGRATION_ID)
+			);
+		}, (builder, _) -> {
+			builder.dropTable(STORAGE_MIGRATIONS);
+			builder.dropTable(BLOB_DELETIONS);
+			builder.dropTable(BLOBS);
+			builder.dropTable(STORAGE_LOCATIONS);
+		}),
+		// A data step runs while its migration is collected, before the tables of the same migration exist, so the rows are added by a migration of their own
+		migration(Version.of(2, 7, 1), "The default storage location holds every existing blob", (builder, _) -> {
+			Instant now = Instant.now();
+			// Without a path the location follows ARTIFACTORY_STORAGE_PATH, which is where the blobs were stored before, so no file has to move
+			builder.data(STORAGE_LOCATIONS, query -> query.insert(new StorageLocationEntity(DEFAULT_LOCATION, DEFAULT_LOCATION, "local", "{}", "active", true, now, null, UUID.randomUUID().toString())).execute());
+			List<BlobEntity> blobs = new ArrayList<>();
+			builder.data(FILES, query -> {
+				for (var row : query.select(FILE_SHA256, Sql.max(FILE_SIZE)).groupBy(FILE_SHA256).fetch()) {
+					blobs.add(new BlobEntity(row.first(), DEFAULT_LOCATION, row.second(), now));
+				}
+			});
+			builder.data(BLOBS, query -> {
+				for (int start = 0; start < blobs.size(); start += MIGRATION_BATCH_SIZE) {
+					query.insertOrIgnore(blobs.subList(start, Math.min(blobs.size(), start + MIGRATION_BATCH_SIZE)), List.of(BLOB_SHA256)).execute();
+				}
+			});
+		}, (builder, _) -> {
+			builder.data(BLOBS, query -> query.delete().allowAll().execute());
+			builder.data(STORAGE_LOCATIONS, query -> query.delete().allowAll().execute());
+		}),
+		// 2.7.0 and 2.7.1 changed before their release, a database of a development build gets the final columns of the storage tables here
+		migration(Version.of(2, 7, 2), "Marker ids of storage locations, source copies of migrated blobs are always deleted", (builder, schema) -> {
+			if (schema.hasColumn(STORAGE_MIGRATIONS.name(), "delete_source")) {
+				builder.dropColumn(schema.column(STORAGE_MIGRATIONS.name(), "delete_source"));
+			}
+			if (!schema.hasColumn(STORAGE_LOCATIONS.name(), LOCATION_MARKER.name())) {
+				builder.addColumn(LOCATION_MARKER, SqlTypes.STRING.configure(SqlParameter.length(36)));
+			}
+		}, (_, _) -> {})
 	);
 	
 	private Migrations() {}

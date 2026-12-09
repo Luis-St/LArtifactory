@@ -7,6 +7,8 @@ import net.luis.artifactory.repository.*;
 import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositorySettingsService;
 import net.luis.artifactory.settings.SettingsService;
+import net.luis.artifactory.storage.StorageMigrationService;
+import net.luis.artifactory.storage.StorageService;
 import net.luis.utils.io.database.SqlDatabase;
 import org.jspecify.annotations.NonNull;
 
@@ -32,6 +34,8 @@ public record Services(
 	@NonNull JobScheduler scheduler,
 	@NonNull DownloadStatisticsService downloads,
 	@NonNull DocumentService documents,
+	@NonNull StorageService storage,
+	@NonNull StorageMigrationService storageMigrations,
 	@NonNull SqlDatabase database
 ) {
 	
@@ -55,6 +59,8 @@ public record Services(
 		Objects.requireNonNull(scheduler, "Job scheduler must not be null");
 		Objects.requireNonNull(downloads, "Download statistics service must not be null");
 		Objects.requireNonNull(documents, "Document service must not be null");
+		Objects.requireNonNull(storage, "Storage service must not be null");
+		Objects.requireNonNull(storageMigrations, "Storage migration service must not be null");
 		Objects.requireNonNull(database, "Database must not be null");
 	}
 }

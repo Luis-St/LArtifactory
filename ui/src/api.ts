@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type Summary, type Token, type Tree, type UploadResult, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type HostKey, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type UploadResult, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -267,6 +267,22 @@ export const api = {
 	updateSettings: (changes: Record<string, SettingValue>) => request<Setting[]>('PATCH', '/api/settings', changes),
 	jobs: () => request<Job[]>('GET', '/api/jobs'),
 	runJob: (name: string) => request<Job>('POST', `/api/jobs/${enc(name)}/run`),
+	storageLocations: () => request<StorageLocation[]>('GET', '/api/storage/locations'),
+	createStorageLocation: (body: StorageLocationRequest) => request<StorageLocation>('POST', '/api/storage/locations', body),
+	updateStorageLocation: (id: string, body: StorageLocationRequest) => request<StorageLocation>('PATCH', `/api/storage/locations/${enc(id)}`, body),
+	// Only an empty location that is not the write target can be deleted
+	deleteStorageLocation: (id: string) => request<void>('DELETE', `/api/storage/locations/${enc(id)}`),
+	// A failed test is answered with success false, not an error status
+	testStorageLocation: (id: string) => request<StorageTest>('POST', `/api/storage/locations/${enc(id)}/test`),
+	setWriteTarget: (id: string) => request<StorageLocation>('POST', `/api/storage/locations/${enc(id)}/write-target`),
+	// Connects to the server and reports its host key, so an administrator can confirm the fingerprint before it is pinned
+	hostKey: (host: string, port?: number) => request<HostKey>('POST', '/api/storage/locations/host-key', {host, port}),
+	storageMigrations: () => request<StorageMigration[]>('GET', '/api/storage/migrations'),
+	startStorageMigration: (body: { source: string; target: string; verify: boolean }) => request<StorageMigration>('POST', '/api/storage/migrations', body),
+	controlStorageMigration: (id: string, action: 'pause' | 'resume' | 'cancel') => request<StorageMigration>('POST', `/api/storage/migrations/${enc(id)}/${action}`),
+	temporaryFiles: () => request<TemporaryFiles>('GET', '/api/storage/temp'),
+	// At most a year (525600 minutes)
+	clearTemporaryFiles: (minAgeMinutes: number) => request<TemporaryFilesCleared>('POST', `/api/storage/temp/clear${query({minAgeMinutes: String(minAgeMinutes)})}`),
 };
 
 /**

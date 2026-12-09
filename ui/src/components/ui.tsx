@@ -319,6 +319,8 @@ export interface MenuItem {
 	danger?: boolean;
 	disabled?: boolean;
 	hidden?: boolean;
+	/** Why the item is disabled, shown below its label while it is. */
+	title?: string;
 }
 
 /**
@@ -385,12 +387,17 @@ export function Menu({items, trigger, label = 'More actions', align = 'end', hea
 				<div ref={popup} className="menu" role="menu" style={position} onClick={event => event.stopPropagation()}>
 					{header && <div className="menu-header">{header}</div>}
 					{visible.map(item => (
-						<button key={item.label} type="button" role="menuitem" className={`menu-item${item.danger ? ' menu-item-danger' : ''}`} disabled={item.disabled} onClick={() => {
+						<button key={item.label} type="button" role="menuitem" className={`menu-item${item.danger ? ' menu-item-danger' : ''}`} disabled={item.disabled} title={item.title} onClick={() => {
 							setOpen(false);
 							item.onSelect();
 						}}>
 							{item.icon && <Icon name={item.icon} size={16}/>}
-							<span>{item.label}</span>
+							{item.disabled && item.title ? (
+								<span className="menu-item-text">
+									<span>{item.label}</span>
+									<small>{item.title}</small>
+								</span>
+							) : <span>{item.label}</span>}
 						</button>
 					))}
 				</div>

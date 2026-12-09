@@ -2,9 +2,11 @@ package net.luis.artifactory.handler.format;
 
 import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.database.entity.PackageVersionEntity;
+import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.DocumentService.Document;
 import net.luis.artifactory.repository.DocumentService.Documents;
 import net.luis.artifactory.repository.RepositoryType;
+import net.luis.artifactory.storage.LocalBlobs;
 import net.luis.artifactory.util.Json;
 import net.luis.artifactory.util.Toml;
 import org.jspecify.annotations.NonNull;
@@ -171,7 +173,7 @@ public final class PackageDocuments {
 	 * @param blobs Resolves the digest of a file to the stored content
 	 */
 	@NonNull
-	public static Documents extract(@NonNull RepositoryType type, @Nullable PackageVersionEntity version, @NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) {
+	public static Documents extract(@NonNull RepositoryType type, @Nullable PackageVersionEntity version, @NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) {
 		try {
 			return switch (type) {
 				case MAVEN -> maven(files, blobs);
@@ -184,6 +186,9 @@ public final class PackageDocuments {
 				case GENERIC -> folder(files, blobs);
 				case OCI -> Documents.NONE;
 			};
+		} catch (HttpError e) {
+			// An unreachable storage location must not be stored as a version without documents
+			throw e;
 		} catch (Exception e) {
 			// A broken archive has no documents, it should not fail the page of the version
 			LOGGER.debug("Could not read the documents of {} {}: {}", version == null ? "" : version.packageName(), version == null ? "" : version.version(), e.getMessage());
@@ -195,7 +200,7 @@ public final class PackageDocuments {
 	 * Picks the README and the LICENSE of the files directly in a folder of a generic repository.<br>
 	 */
 	@NonNull
-	public static Documents folder(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	public static Documents folder(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		FileEntity readme = bestFile(files, PackageDocuments::readmeRank);
 		FileEntity license = bestFile(files, PackageDocuments::licenseRank);
 		return new Documents(readme == null ? null : read(readme, blobs), license == null ? null : read(license, blobs));
@@ -216,8 +221,8 @@ public final class PackageDocuments {
 	}
 
 	@Nullable
-	private static Document read(@NonNull FileEntity file, @NonNull Function<String, Path> blobs) throws IOException {
-		try (InputStream input = Files.newInputStream(blobs.apply(file.sha256()))) {
+	private static Document read(@NonNull FileEntity file, @NonNull LocalBlobs blobs) throws IOException {
+		try (InputStream input = blobs.open(file.sha256())) {
 			return document(file.path(), input.readNBytes(MAX_SIZE + 1), null);
 		}
 	}
@@ -240,14 +245,14 @@ public final class PackageDocuments {
 	 * The README and LICENSE of a jar at its root or in {@code META-INF}, the sources jar is searched first, it more often contains them.<br>
 	 */
 	@NonNull
-	private static Documents maven(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	private static Documents maven(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		List<FileEntity> jars = files.stream()
 			.filter(file -> file.path().endsWith(".jar") && !file.path().endsWith("-javadoc.jar"))
 			.sorted(Comparator.comparing((FileEntity file) -> !file.path().endsWith("-sources.jar")).thenComparing(FileEntity::path))
 			.toList();
 		List<Documents> found = new ArrayList<>();
 		for (FileEntity jar : jars) {
-			Map<String, byte[]> entries = PackageArchive.zip(blobs.apply(jar.sha256()), name -> (PackageArchive.depth(name) == 0 || (name.startsWith("META-INF/") && PackageArchive.depth(name) == 1)) && isCandidate(name), MAX_SIZE);
+			Map<String, byte[]> entries = blobs.withLocalFile(jar.sha256(), path -> PackageArchive.zip(path, name -> (PackageArchive.depth(name) == 0 || (name.startsWith("META-INF/") && PackageArchive.depth(name) == 1)) && isCandidate(name), MAX_SIZE));
 			// An entry at the root is preferred over one in META-INF
 			Map<String, byte[]> root = new LinkedHashMap<>();
 			Map<String, byte[]> meta = new LinkedHashMap<>();
@@ -262,7 +267,7 @@ public final class PackageDocuments {
 	 * The README of the metadata the client published (the {@code readme} field) or the README of the tarball, and the LICENSE of the tarball.<br>
 	 */
 	@NonNull
-	private static Documents npm(@Nullable PackageVersionEntity version, @NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	private static Documents npm(@Nullable PackageVersionEntity version, @NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		Document published = null;
 		if (version != null) {
 			ObjectNode metadata = Json.parseObject(version.metadata());
@@ -277,7 +282,7 @@ public final class PackageDocuments {
 		found.add(new Documents(published, null));
 		for (FileEntity file : files) {
 			if (file.path().endsWith(".tgz")) {
-				Map<String, byte[]> entries = PackageArchive.tar(blobs.apply(file.sha256()), name -> PackageArchive.depth(name) == 1 && isCandidate(name), MAX_SIZE);
+				Map<String, byte[]> entries = blobs.withLocalFile(file.sha256(), path -> PackageArchive.tar(path, name -> PackageArchive.depth(name) == 1 && isCandidate(name), MAX_SIZE));
 				found.add(new Documents(best(entries, PackageDocuments::readmeRank), best(entries, PackageDocuments::licenseRank)));
 			}
 		}
@@ -288,80 +293,88 @@ public final class PackageDocuments {
 	 * The long description of the core metadata as README and the license files of the distribution, wheels are searched before source distributions.<br>
 	 */
 	@NonNull
-	private static Documents pypi(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	private static Documents pypi(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		List<FileEntity> ordered = files.stream().sorted(Comparator.comparing((FileEntity file) -> !file.path().endsWith(".whl")).thenComparing(FileEntity::path)).toList();
 		List<Documents> found = new ArrayList<>();
 		for (FileEntity file : ordered) {
-			Path path = blobs.apply(file.sha256());
-			String fileName = fileName(file.path());
-			PythonMetadata metadata = PythonMetadata.of(path, fileName);
-			Document readme = null;
-			Document license = null;
-			if (metadata != null && metadata.description() != null) {
-				String type = Objects.requireNonNullElse(metadata.get("Description-Content-Type"), "").toLowerCase(Locale.ROOT);
-				String name = metadata.isMarkdown() ? "README.md" : type.startsWith("text/x-rst") ? "README.rst" : "README";
-				readme = document(name, metadata.description().getBytes(StandardCharsets.UTF_8), metadata.isMarkdown() ? MARKDOWN : TEXT);
-			}
-			if (fileName.endsWith(".whl")) {
-				// PEP 639 puts the license files below .dist-info/licenses, older backends into .dist-info
-				Map<String, byte[]> entries = PackageArchive.zip(path, name -> name.contains(".dist-info/") && (PackageArchive.depth(name) == 1 || name.contains(".dist-info/licenses/")) && licenseRank(fileName(name)) >= 0, MAX_SIZE);
-				license = best(entries, PackageDocuments::licenseRank);
-			} else {
-				Map<String, byte[]> entries = PackageArchive.isZip(path)
-					? PackageArchive.zip(path, name -> PackageArchive.depth(name) == 1 && isCandidate(name), MAX_SIZE)
-					: PackageArchive.tar(path, name -> PackageArchive.depth(name) == 1 && isCandidate(name), MAX_SIZE);
-				readme = readme != null ? readme : best(entries, PackageDocuments::readmeRank);
-				license = best(entries, PackageDocuments::licenseRank);
-			}
-			if (license == null && metadata != null) {
-				// Without a license file the declared license, an expression such as MIT or for old packages the whole text
-				String declared = Objects.requireNonNullElse(metadata.get("License-Expression"), Objects.requireNonNullElse(metadata.get("License"), ""));
-				license = declared.isBlank() ? null : document("License", declared.getBytes(StandardCharsets.UTF_8), TEXT);
-			}
-			found.add(new Documents(readme, license));
+			found.add(blobs.withLocalFile(file.sha256(), path -> pypi(file, path)));
 		}
 		return first(found);
+	}
+	
+	@NonNull
+	private static Documents pypi(@NonNull FileEntity file, @NonNull Path path) throws IOException {
+		String fileName = fileName(file.path());
+		PythonMetadata metadata = PythonMetadata.of(path, fileName);
+		Document readme = null;
+		Document license = null;
+		if (metadata != null && metadata.description() != null) {
+			String type = Objects.requireNonNullElse(metadata.get("Description-Content-Type"), "").toLowerCase(Locale.ROOT);
+			String name = metadata.isMarkdown() ? "README.md" : type.startsWith("text/x-rst") ? "README.rst" : "README";
+			readme = document(name, metadata.description().getBytes(StandardCharsets.UTF_8), metadata.isMarkdown() ? MARKDOWN : TEXT);
+		}
+		if (fileName.endsWith(".whl")) {
+			// PEP 639 puts the license files below .dist-info/licenses, older backends into .dist-info
+			Map<String, byte[]> entries = PackageArchive.zip(path, name -> name.contains(".dist-info/") && (PackageArchive.depth(name) == 1 || name.contains(".dist-info/licenses/")) && licenseRank(fileName(name)) >= 0, MAX_SIZE);
+			license = best(entries, PackageDocuments::licenseRank);
+		} else {
+			Map<String, byte[]> entries = PackageArchive.isZip(path)
+				? PackageArchive.zip(path, name -> PackageArchive.depth(name) == 1 && isCandidate(name), MAX_SIZE)
+				: PackageArchive.tar(path, name -> PackageArchive.depth(name) == 1 && isCandidate(name), MAX_SIZE);
+			readme = readme != null ? readme : best(entries, PackageDocuments::readmeRank);
+			license = best(entries, PackageDocuments::licenseRank);
+		}
+		if (license == null && metadata != null) {
+			// Without a license file the declared license, an expression such as MIT or for old packages the whole text
+			String declared = Objects.requireNonNullElse(metadata.get("License-Expression"), Objects.requireNonNullElse(metadata.get("License"), ""));
+			license = declared.isBlank() ? null : document("License", declared.getBytes(StandardCharsets.UTF_8), TEXT);
+		}
+		return new Documents(readme, license);
 	}
 
 	/**
 	 * The README and the license file the nuspec names, otherwise a README and LICENSE at the root of the package or the license expression.<br>
 	 */
 	@NonNull
-	private static Documents nuget(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws Exception {
+	private static Documents nuget(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws Exception {
 		for (FileEntity file : files) {
 			if (!file.path().endsWith(".nupkg")) {
 				continue;
 			}
-			Path path = blobs.apply(file.sha256());
-			Map<String, byte[]> nuspecs = PackageArchive.zip(path, name -> PackageArchive.depth(name) == 0 && name.toLowerCase(Locale.ROOT).endsWith(".nuspec"), 1024 * 1024);
-			String readmePath = null;
-			String licensePath = null;
-			String expression = null;
-			if (!nuspecs.isEmpty()) {
-				Element metadata = nuspecMetadata(nuspecs.values().iterator().next());
-				if (metadata != null) {
-					readmePath = childText(metadata, "readme");
-					Element license = child(metadata, "license");
-					if (license != null && "file".equals(license.getAttribute("type"))) {
-						licensePath = license.getTextContent().strip();
-					} else if (license != null && "expression".equals(license.getAttribute("type"))) {
-						expression = license.getTextContent().strip();
-					}
-				}
-			}
-			String wantedReadme = readmePath == null ? null : readmePath.replace('\\', '/');
-			String wantedLicense = licensePath == null ? null : licensePath.replace('\\', '/');
-			Map<String, byte[]> entries = PackageArchive.zip(path, name -> name.equals(wantedReadme) || name.equals(wantedLicense) || (PackageArchive.depth(name) == 0 && isCandidate(name)), MAX_SIZE);
-			Document readme = wantedReadme != null && entries.containsKey(wantedReadme) ? document(wantedReadme, entries.get(wantedReadme), null)
-				: best(rootEntries(entries), PackageDocuments::readmeRank);
-			Document license = wantedLicense != null && entries.containsKey(wantedLicense) ? document(wantedLicense, entries.get(wantedLicense), null)
-				: best(rootEntries(entries), PackageDocuments::licenseRank);
-			if (license == null && expression != null && !expression.isEmpty()) {
-				license = document("License", expression.getBytes(StandardCharsets.UTF_8), TEXT);
-			}
-			return new Documents(readme, license);
+			return blobs.withLocalFile(file.sha256(), PackageDocuments::nuget);
 		}
 		return Documents.NONE;
+	}
+	
+	@NonNull
+	private static Documents nuget(@NonNull Path path) throws Exception {
+		Map<String, byte[]> nuspecs = PackageArchive.zip(path, name -> PackageArchive.depth(name) == 0 && name.toLowerCase(Locale.ROOT).endsWith(".nuspec"), 1024 * 1024);
+		String readmePath = null;
+		String licensePath = null;
+		String expression = null;
+		if (!nuspecs.isEmpty()) {
+			Element metadata = nuspecMetadata(nuspecs.values().iterator().next());
+			if (metadata != null) {
+				readmePath = childText(metadata, "readme");
+				Element license = child(metadata, "license");
+				if (license != null && "file".equals(license.getAttribute("type"))) {
+					licensePath = license.getTextContent().strip();
+				} else if (license != null && "expression".equals(license.getAttribute("type"))) {
+					expression = license.getTextContent().strip();
+				}
+			}
+		}
+		String wantedReadme = readmePath == null ? null : readmePath.replace('\\', '/');
+		String wantedLicense = licensePath == null ? null : licensePath.replace('\\', '/');
+		Map<String, byte[]> entries = PackageArchive.zip(path, name -> name.equals(wantedReadme) || name.equals(wantedLicense) || (PackageArchive.depth(name) == 0 && isCandidate(name)), MAX_SIZE);
+		Document readme = wantedReadme != null && entries.containsKey(wantedReadme) ? document(wantedReadme, entries.get(wantedReadme), null)
+			: best(rootEntries(entries), PackageDocuments::readmeRank);
+		Document license = wantedLicense != null && entries.containsKey(wantedLicense) ? document(wantedLicense, entries.get(wantedLicense), null)
+			: best(rootEntries(entries), PackageDocuments::licenseRank);
+		if (license == null && expression != null && !expression.isEmpty()) {
+			license = document("License", expression.getBytes(StandardCharsets.UTF_8), TEXT);
+		}
+		return new Documents(readme, license);
 	}
 
 	@NonNull
@@ -412,12 +425,12 @@ public final class PackageDocuments {
 	 * The README and the license file the {@code Cargo.toml} of the crate names, otherwise a README and LICENSE at the root of the crate.<br>
 	 */
 	@NonNull
-	private static Documents cargo(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	private static Documents cargo(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		for (FileEntity file : files) {
 			if (!file.path().endsWith(".crate")) {
 				continue;
 			}
-			Map<String, byte[]> entries = PackageArchive.tar(blobs.apply(file.sha256()), name -> PackageArchive.depth(name) == 1 || isCandidate(name), MAX_SIZE);
+			Map<String, byte[]> entries = blobs.withLocalFile(file.sha256(), path -> PackageArchive.tar(path, name -> PackageArchive.depth(name) == 1 || isCandidate(name), MAX_SIZE));
 			String root = entries.keySet().stream().findFirst().map(name -> name.substring(0, name.indexOf('/') + 1)).orElse("");
 			String readmePath = null;
 			String licensePath = null;
@@ -458,13 +471,13 @@ public final class PackageDocuments {
 	 * The README and LICENSE at the root of the module, the directory {@code {module}@{version}/} of the zip.<br>
 	 */
 	@NonNull
-	private static Documents go(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	private static Documents go(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		for (FileEntity file : files) {
 			if (!file.path().endsWith(".zip") || file.packageName() == null || file.version() == null) {
 				continue;
 			}
 			String prefix = file.packageName() + "@" + file.version() + "/";
-			Map<String, byte[]> entries = PackageArchive.zip(blobs.apply(file.sha256()), name -> name.startsWith(prefix) && name.indexOf('/', prefix.length()) < 0 && isCandidate(name), MAX_SIZE);
+			Map<String, byte[]> entries = blobs.withLocalFile(file.sha256(), path -> PackageArchive.zip(path, name -> name.startsWith(prefix) && name.indexOf('/', prefix.length()) < 0 && isCandidate(name), MAX_SIZE));
 			return new Documents(best(entries, PackageDocuments::readmeRank), best(entries, PackageDocuments::licenseRank));
 		}
 		return Documents.NONE;
@@ -474,14 +487,14 @@ public final class PackageDocuments {
 	 * The {@code copyright} of the package below {@code usr/share/doc} as LICENSE and a README there, compressed or not.<br>
 	 */
 	@NonNull
-	private static Documents debian(@NonNull List<FileEntity> files, @NonNull Function<String, Path> blobs) throws IOException {
+	private static Documents debian(@NonNull List<FileEntity> files, @NonNull LocalBlobs blobs) throws IOException {
 		for (FileEntity file : files) {
 			if (!file.path().endsWith(".deb") || file.packageName() == null) {
 				continue;
 			}
 			String prefix = "usr/share/doc/" + file.packageName() + "/";
 			Map<String, byte[]> entries;
-			try (InputStream input = Files.newInputStream(blobs.apply(file.sha256()))) {
+			try (InputStream input = blobs.open(file.sha256())) {
 				entries = DebianPackage.readDataFiles(input, name -> name.startsWith(prefix) && name.indexOf('/', prefix.length()) < 0
 					&& ("copyright".equals(fileName(name)) || readmeRank(fileName(name).replaceFirst("\\.gz$", "")) >= 0), MAX_COMPRESSED_SIZE, PackageArchive.MAX_TAR_SCAN);
 			}
