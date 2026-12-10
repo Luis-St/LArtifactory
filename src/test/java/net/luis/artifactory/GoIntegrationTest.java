@@ -20,6 +20,7 @@ import java.net.URI;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -69,7 +70,10 @@ class GoIntegrationTest {
 		ByteArrayOutputStream output = new ByteArrayOutputStream();
 		try (ZipOutputStream zip = new ZipOutputStream(output)) {
 			for (Map.Entry<String, String> file : files.entrySet()) {
-				zip.putNextEntry(new ZipEntry(module + "@" + version + "/" + file.getKey()));
+				ZipEntry entry = new ZipEntry(module + "@" + version + "/" + file.getKey());
+				// A fixed time, a zip built twice must have the same bytes even if a second passed in between
+				entry.setTimeLocal(LocalDateTime.of(2026, 1, 1, 0, 0));
+				zip.putNextEntry(entry);
 				zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
 				zip.closeEntry();
 			}
