@@ -992,6 +992,24 @@ class ApplicationIntegrationTest {
 		assertEquals(409, this.send("POST", "/api/storage/migrations", admin, "{\"source\":\"default\",\"target\":\"" + id + "\"}").statusCode(), "the target must be active");
 		assertEquals(400, this.send("POST", "/api/storage/migrations", admin, "{\"source\":\"default\",\"target\":\"default\"}").statusCode());
 		assertEquals(409, this.send("DELETE", "/api/storage/locations/default", admin, null).statusCode(), "the write target can not be deleted");
+		
+		// A full sweep started by hand runs in the job storage-sweep right away, its progress is shown with the location
+		assertEquals(403, this.send("POST", "/api/storage/locations/" + id + "/sweep", basic("dev", "developer-pass-1"), null).statusCode());
+		assertEquals(404, this.send("POST", "/api/storage/locations/unknown/sweep", admin, null).statusCode());
+		HttpResponse<String> sweep = this.send("POST", "/api/storage/locations/" + id + "/sweep", admin, null);
+		assertEquals(202, sweep.statusCode(), sweep.body());
+		assertFalse(Json.parse(sweep.body()).get("fullSweep").isNull(), sweep.body());
+		JsonNode fullSweep = null;
+		for (int attempt = 0; attempt < 100; attempt++) {
+			fullSweep = Json.parse(this.send("GET", "/api/storage/locations/" + id, admin, null).body()).get("fullSweep");
+			if (!fullSweep.get("finishedAt").isNull() && !fullSweep.get("running").asBoolean()) {
+				break;
+			}
+			Thread.sleep(100);
+		}
+		assertFalse(fullSweep.get("finishedAt").isNull(), fullSweep.toString());
+		assertEquals(256, fullSweep.get("totalPrefixes").asInt());
+		assertEquals(0, fullSweep.get("missingBlobs").asLong());
 		assertEquals(204, this.send("DELETE", "/api/storage/locations/" + id, admin, null).statusCode());
 		assertEquals(404, this.send("GET", "/api/storage/locations/" + id, admin, null).statusCode());
 		assertEquals(200, this.send("GET", "/api/storage/migrations", admin, null).statusCode());

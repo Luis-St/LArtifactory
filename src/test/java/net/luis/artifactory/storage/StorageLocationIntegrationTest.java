@@ -4,9 +4,12 @@ import net.luis.artifactory.config.DatabaseConfig;
 import net.luis.artifactory.database.DatabaseProvider;
 import net.luis.artifactory.database.entity.BlobEntity;
 import net.luis.artifactory.database.entity.StorageLocationEntity;
+import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.database.entity.StorageMigrationEntity;
+import net.luis.artifactory.database.entity.StorageSweepEntity;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.settings.SettingsService;
+import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.audit.SqlAuditUserProvider;
 import org.junit.jupiter.api.*;
@@ -18,13 +21,17 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
 import java.util.stream.Stream;
 
+import static net.luis.artifactory.database.Tables.FILES;
+import static net.luis.artifactory.database.Tables.FILE_SHA256;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -201,5 +208,107 @@ class StorageLocationIntegrationTest {
 		} finally {
 			settings.set(StorageMigrationService.MAX_BYTES_PER_SECOND, null, "admin");
 		}
+	}
+	@Test
+	void aWriteRightAfterTheShareWasUnmountedIsRefusedDespiteTheCachedMarker() throws Exception {
+		StorageLocationEntity share = this.location("quick-share");
+		this.storage.setWriteTarget(share.id());
+		this.store.store(this.content());
+		assertEquals(StorageService.MarkerState.VERIFIED, Objects.requireNonNull(this.storage.lastMarkerCheck(share.id())).state(), "the check is reused by the next writes");
+
+		// Unmounted right after the check, the cached check still says verified
+		Path root = directory.resolve("quick-share");
+		try (Stream<Path> paths = Files.walk(root)) {
+			paths.sorted(java.util.Comparator.reverseOrder()).filter(path -> !path.equals(root)).forEach(path -> path.toFile().delete());
+		}
+		assertEquals(503, assertThrows(HttpError.class, () -> this.store.store(this.content())).status());
+		try (Stream<Path> paths = Files.list(root)) {
+			assertEquals(0, paths.count(), "nothing is written to the mount point");
+		}
+	}
+
+	@Test
+	void theOrphanSweepFindsUnreferencedBlobsInTheDatabase() throws Exception {
+		StorageLocationEntity location = this.location("orphans");
+		this.storage.setWriteTarget(location.id());
+		String referenced = this.store.store(this.content()).sha256();
+		String orphan = this.store.store(this.content()).sha256();
+		String young = this.store.store(this.content()).sha256();
+		Instant old = Instant.now().minus(Duration.ofHours(2));
+		for (String digest : List.of(referenced, orphan)) {
+			this.store.index().put(new BlobEntity(digest, location.id(), 10, old));
+		}
+		this.database.from(FILES).insert(new FileEntity("orphans-repository", "file.txt", null, null, 10, referenced, "sha1", "md5", "sha512", "text/plain", null, Instant.now(), null)).execute();
+		Instant threshold = Instant.now().minus(Duration.ofHours(1));
+		assertEquals(List.of(orphan), this.store.index().unreferenced(location.id(), threshold, null, 10));
+		assertEquals(List.of(), this.store.index().unreferenced(location.id(), threshold, orphan, 10), "the next page starts after the given digest");
+
+		BlobStore.SweepResult sweep = this.store.sweepOrphans(digest -> this.database.from(FILES).select().where(Sql.equalTo(FILE_SHA256, digest)).exists());
+		assertEquals(1, sweep.deleted());
+		LocalStorageBackend backend = new LocalStorageBackend(directory.resolve("orphans"));
+		assertFalse(backend.exists(orphan));
+		assertNull(this.store.index().find(orphan));
+		assertTrue(backend.exists(referenced));
+		assertTrue(backend.exists(young), "a blob within the grace period is kept");
+	}
+
+	@Test
+	void theFullSweepContinuesWhereTheLastRunStopped() throws Exception {
+		StorageLocationEntity location = this.location("swept");
+		Path root = directory.resolve("swept");
+		String stray = "00" + "1".repeat(62);
+		Path strayFile = Files.createDirectories(root.resolve("blobs/00/11")).resolve(stray);
+		Files.writeString(strayFile, "content without a record");
+		Files.setLastModifiedTime(strayFile, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+		Path part = Files.createDirectories(root.resolve("blobs/ff/ee")).resolve(StorageBackend.temporaryName("ffee" + "0".repeat(60)));
+		Files.writeString(part, "left by a crash");
+		Files.setLastModifiedTime(part, FileTime.from(Instant.now().minus(Duration.ofDays(2))));
+		SettingsService settings = new SettingsService(this.database);
+		settings.load();
+		// Every other blob counts as referenced, the blobs of the other tests are not touched
+		BlobStore.ReferenceCheck<RuntimeException> check = digest -> !digest.equals(stray);
+
+		// Without a time budget a run sweeps one prefix per location and stores the progress after it
+		StorageSweepService sweeps = new StorageSweepService(this.database, this.storage, this.store, settings, Duration.ZERO);
+		String summary = sweeps.run(check, () -> false);
+		assertTrue(summary.contains("Swept 1 of 256 prefixes of storage location swept so far"), summary);
+		StorageSweepEntity progress = Objects.requireNonNull(sweeps.get(location.id()));
+		assertEquals("01", progress.nextPrefix());
+		assertEquals(1, progress.deletedBlobs());
+		assertFalse(Files.exists(strayFile));
+		assertTrue(Files.exists(part));
+
+		// After a restart the pass continues with the stored progress
+		SettingsService restartedSettings = new SettingsService(this.database);
+		restartedSettings.load();
+		StorageSweepService restarted = new StorageSweepService(this.database, this.storage, this.store, restartedSettings, Duration.ofMinutes(5));
+		summary = restarted.run(check, () -> false);
+		assertTrue(summary.contains("Finished the full sweep of storage location swept: 1 orphans and stray copies deleted, 0 blobs missing, 1 leftover temporary files deleted"), summary);
+		progress = Objects.requireNonNull(restarted.get(location.id()));
+		assertNull(progress.nextPrefix());
+		assertNotNull(progress.finishedAt());
+		assertFalse(Files.exists(part));
+		Instant started = Objects.requireNonNull(progress.startedAt());
+
+		// The next pass waits for the interval, a pass started by hand runs with the next run
+		restarted.run(check, () -> false);
+		assertEquals(started, Objects.requireNonNull(restarted.get(location.id())).startedAt());
+		assertTrue(restarted.request(location.id()).requested());
+		restarted.run(check, () -> false);
+		progress = Objects.requireNonNull(restarted.get(location.id()));
+		assertTrue(Objects.requireNonNull(progress.startedAt()).isAfter(started));
+		assertFalse(progress.requested());
+
+		// An unmounted location keeps its progress and is named in the summary instead of failing the run
+		restarted.request(location.id());
+		Path unmounted = directory.resolve("swept-unmounted");
+		Files.move(root, unmounted);
+		summary = restarted.run(check, () -> false);
+		assertTrue(summary.contains("Skipped the unreachable storage locations") && summary.contains("swept ("), summary);
+		assertEquals("00", Objects.requireNonNull(restarted.get(location.id())).nextPrefix());
+		Files.move(unmounted, root);
+
+		this.storage.delete(location.id());
+		assertNull(restarted.get(location.id()), "the progress is deleted with the location");
 	}
 }

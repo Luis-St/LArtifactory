@@ -33,6 +33,8 @@ final class FixedLocations implements BlobLocations {
 		if (this.undeletable.contains(location)) {
 			throw new StorageUnavailableException("The root of " + location + " holds the marker of another location");
 		}
+		// Reading the marker fails for a location that can not be reached, like the check of the storage service
+		this.backend(location).readMarker();
 	}
 	
 	@Override

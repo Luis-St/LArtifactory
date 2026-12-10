@@ -80,6 +80,16 @@ export function Storage() {
 		}
 	};
 
+	const sweep = async (location: StorageLocation) => {
+		try {
+			await api.sweepStorageLocation(location.id);
+			notify(`Full sweep of ${location.name} started, its result is shown in the location and in the summary of the job storage-sweep`);
+			reloadLocations();
+		} catch (e) {
+			notify(errorText(e), 'error');
+		}
+	};
+
 	const changeState = async (location: StorageLocation, state: 'active' | 'read_only') => {
 		try {
 			await api.updateStorageLocation(location.id, {state});
@@ -113,6 +123,7 @@ export function Storage() {
 									<th className="num">Used</th>
 									<th>Space</th>
 									<th>Last test</th>
+									<th>Full sweep</th>
 									<th/>
 								</tr>
 								</thead>
@@ -120,7 +131,7 @@ export function Storage() {
 								{list.map(location => (
 									<LocationRow key={location.id} location={location} locations={list} testing={testing === location.id} onTest={() => test(location)} onEdit={() => setEditing(location)}
 												 onWriteTarget={() => makeWriteTarget(location)} onState={state => changeState(location, state)} onMigrate={() => setMigrating(location)}
-												 onDelete={() => setDeleting(location)}/>
+												 onSweep={() => sweep(location)} onDelete={() => setDeleting(location)}/>
 								))}
 								</tbody>
 							</table>
@@ -130,7 +141,7 @@ export function Storage() {
 				<Migrations migrations={migrations.data} error={migrations.error} onRetry={reloadMigrations} onChanged={reloadAll}/>
 				<TemporaryDirectory/>
 				<p className="muted small">
-					The parallelism and bandwidth limit of migrations and the minimum age of cleared temporary files are
+					The parallelism and bandwidth limit of migrations, the minimum age of cleared temporary files and the interval of full sweeps are
 					changed in the <a className="link" href={href('settings')}>settings</a> (group Storage).
 				</p>
 			</div>
@@ -204,7 +215,7 @@ function MarkerBadge({location}: { location: StorageLocation }) {
 	return <Badge tone={info.tone} title={location.markerMessage ?? undefined}>{info.label}</Badge>;
 }
 
-function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarget, onState, onMigrate, onDelete}: {
+function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarget, onState, onMigrate, onSweep, onDelete}: {
 	location: StorageLocation;
 	locations: StorageLocation[];
 	testing: boolean;
@@ -213,6 +224,7 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 	onWriteTarget: () => void;
 	onState: (state: 'active' | 'read_only') => void;
 	onMigrate: () => void;
+	onSweep: () => void;
 	onDelete: () => void;
 }) {
 	const state = STATE_INFO[location.state];
@@ -258,6 +270,7 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 					</div>
 				)}
 			</td>
+			<td className="small"><SweepCell location={location}/></td>
 			<td className="actions">
 				<span className="row-actions">
 					<Button small variant="ghost" disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
@@ -276,11 +289,39 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 							title: location.writeTarget ? 'The write target must stay active, make another location the write target first' : 'A migration uses it, the target of a migration must stay active',
 						},
 						{label: 'Mark active', icon: 'play', onSelect: () => onState('active'), hidden: location.state !== 'read_only'},
+						{
+							label: 'Run full sweep now', icon: 'search', onSelect: onSweep, disabled: location.fullSweep?.running === true,
+							title: location.fullSweep?.running ? 'A full sweep of this location is in progress, it continues with every run of the job storage-sweep'
+								: 'Lists the location to delete stray copies and leftover temporary files and to count missing blobs',
+						},
 						{label: 'Delete location', icon: 'trash', onSelect: onDelete, danger: true, disabled: deleteReason !== undefined, title: deleteReason},
 					]}/>
 				</span>
 			</td>
 		</tr>
+	);
+}
+
+/**
+ * The full sweep of a location: in progress with its prefixes, waiting for the job, or the end and result of the last one.
+ * Missing blobs are shown in red, a blob the database records but the location does not hold can not be served.
+ */
+function SweepCell({location}: { location: StorageLocation }) {
+	const sweep = location.fullSweep;
+	if (!sweep || (!sweep.running && !sweep.requested && !sweep.finishedAt)) {
+		return <span className="faint">Never swept</span>;
+	}
+	const counts = `${formatNumber(sweep.deletedBlobs)} stray or orphaned deleted, ${formatNumber(sweep.deletedParts)} leftover temporary files deleted`;
+	return (
+		<div className="storage-test" title={counts}>
+			<span className="cell-inline">
+				{sweep.running ? <Badge tone="accent">running</Badge> : sweep.requested ? <Badge tone="neutral">queued</Badge> : <Badge tone="success">done</Badge>}
+				<span className="muted nowrap">
+					{sweep.running ? `${sweep.sweptPrefixes} of ${sweep.totalPrefixes} prefixes` : sweep.finishedAt ? formatRelative(sweep.finishedAt) : 'waits for the job'}
+				</span>
+			</span>
+			{sweep.missingBlobs > 0 && <span className="danger-text">{formatNumber(sweep.missingBlobs)} blobs missing</span>}
+		</div>
 	);
 }
 

@@ -54,7 +54,8 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	private static final Duration USAGE_TTL = Duration.ofMinutes(1);
 	/**
 	 * How long a check of the marker of a location is reused for reads and writes, a deletion always checks it again.<br>
-	 * Reading a local file is cheap, a remote location takes a round trip.<br>
+	 * Reading a local file is cheap, a remote location takes a round trip.
+	 * The backend of a local location reads its marker once more right before every write, so the cache never lets a write land on an unmounted share.<br>
 	 */
 	private static final Duration LOCAL_MARKER_TTL = Duration.ofSeconds(5);
 	private static final Duration REMOTE_MARKER_TTL = Duration.ofMinutes(1);
@@ -153,10 +154,15 @@ public class StorageService implements BlobLocations, AutoCloseable {
 		return config instanceof LocalLocationConfig local ? local.effectivePath(this.storagePath) : null;
 	}
 
+	/**
+	 * Creates the backend of a location.<br>
+	 *
+	 * @param marker The marker id of the location, a local backend reads its marker file again before every write, null for a backend that only checks a place
+	 */
 	@NonNull
-	private StorageBackend create(@NonNull LocationConfig config) {
+	private StorageBackend create(@NonNull LocationConfig config, @Nullable String marker) {
 		return switch (config) {
-			case LocalLocationConfig local -> new LocalStorageBackend(local.effectivePath(this.storagePath));
+			case LocalLocationConfig local -> new LocalStorageBackend(local.effectivePath(this.storagePath), marker);
 			case SftpLocationConfig sftp -> this.sftpBackends.apply(sftp);
 		};
 	}
@@ -293,7 +299,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 				throw new StorageUnavailableException("Unknown storage location " + location);
 			}
 			try {
-				backend = this.create(this.config(entity));
+				backend = this.create(this.config(entity), entity.marker());
 			} catch (IllegalArgumentException e) {
 				throw new StorageUnavailableException("The configuration of storage location " + entity.name() + " is not valid: " + e.getMessage(), e);
 			}
@@ -357,7 +363,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	
 	/**
 	 * Fails if two stored locations store to the same place, e.g. because {@code ARTIFACTORY_STORAGE_PATH} was changed to the path of another location.<br>
-	 * Running with such locations would let the orphan sweep of one delete the blobs of the other, so the server does not start.<br>
+	 * Running with such locations would let the full sweep of one delete the blobs of the other, so the server does not start.<br>
 	 */
 	private void requireDistinct() {
 		Map<String, StorageLocationEntity> identities = new HashMap<>();
@@ -371,7 +377,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 			StorageLocationEntity other = identities.putIfAbsent(identity, location);
 			if (other != null) {
 				throw new IllegalStateException("The storage locations " + other.name() + " and " + location.name() + " store to the same place (" + identity
-					+ "), the orphan sweep of one would delete the blobs of the other. Change ARTIFACTORY_STORAGE_PATH back or the path of one of them in the table storage_locations");
+					+ "), the full sweep of one would delete the blobs of the other. Change ARTIFACTORY_STORAGE_PATH back or the path of one of them in the table storage_locations");
 			}
 		}
 	}
@@ -414,7 +420,8 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	public synchronized StorageLocationEntity create(@Nullable String name, @NonNull LocationConfig config, @Nullable String actor) throws SqlException {
 		String validName = validateName(name);
 		this.requireUnique(null, validName, config);
-		StorageBackend backend = this.create(config);
+		String marker = UUID.randomUUID().toString();
+		StorageBackend backend = this.create(config, marker);
 		try {
 			this.requireFreePlace(backend, null);
 		} catch (IllegalArgumentException e) {
@@ -422,7 +429,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 			throw e;
 		}
 		StorageLocationEntity location = new StorageLocationEntity(UUID.randomUUID().toString(), validName, config.type(), Json.write(config.toJson()), ACTIVE, false, Instant.now(), actor,
-			UUID.randomUUID().toString());
+			marker);
 		this.database.from(STORAGE_LOCATIONS).insert(location).execute();
 		this.locations.put(location.id(), location);
 		this.backends.put(location.id(), backend);
@@ -495,7 +502,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 			if (!this.isEmpty(id)) {
 				throw new IllegalStateException("The location holds blobs, its path, host, user or base directory can not change, create a new location and migrate the blobs to it instead");
 			}
-			moved = this.create(config);
+			moved = this.create(config, null);
 			try {
 				this.requireFreePlace(moved, current.marker());
 			} finally {
@@ -591,6 +598,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 				LOGGER.warn("Failed to delete the marker of storage location {}: {}", location.name(), e.getMessage());
 			}
 		}
+		this.database.from(STORAGE_SWEEPS).delete().where(Sql.equalTo(SWEEP_LOCATION, id)).execute();
 		this.database.from(STORAGE_LOCATIONS).delete().where(Sql.equalTo(LOCATION_ID, id)).execute();
 		this.locations.remove(id);
 		this.tests.remove(id);

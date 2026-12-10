@@ -446,6 +446,10 @@ public class ArtifactService {
 	@NonNull
 	private FileEntity put(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata, @Nullable String createdBy, boolean notify, boolean replace) throws SqlException {
 		FileEntity file = new FileEntity(repository, path, packageName, version, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, metadata, Instant.now(), createdBy);
+		// Every format records its files here, so a deletion of the version that runs at the same time either sees this file or is committed before it
+		if (packageName != null && version != null) {
+			PackageService.lockForFile(work.sql(), repository, packageName, version);
+		}
 		FileEntity previous = replace ? get(work.sql(), repository, path) : null;
 		// Checked in the transaction of the insert with the real size, the size a client declares may be missing or wrong
 		this.requireQuota(work.sql(), repository, blob.size(), previous == null ? 0 : previous.size());
@@ -538,14 +542,18 @@ public class ArtifactService {
 	
 	/**
 	 * Deletes the blobs that no file references, e.g. rejected uploads or blobs skipped by {@link #releaseBlobs(Collection)}, in every storage location.<br>
+	 * They are found in the database without listing a location, see {@link BlobStore#sweepOrphans}.<br>
 	 *
-	 * @return The number of deleted blobs, the blobs missing from their location and the locations that could not be reached
+	 * @return The number of deleted blobs and the locations that could not be reached
 	 */
 	public BlobStore.@NonNull SweepResult sweepOrphanedBlobs() throws SqlException {
 		return this.blobStore.sweepOrphans(this::isReferenced);
 	}
 	
-	private boolean isReferenced(@NonNull String sha256) throws SqlException {
+	/**
+	 * Whether a file of any repository references the blob.<br>
+	 */
+	public boolean isReferenced(@NonNull String sha256) throws SqlException {
 		return this.database.from(FILES).select().where(Sql.equalTo(FILE_SHA256, sha256)).exists();
 	}
 	

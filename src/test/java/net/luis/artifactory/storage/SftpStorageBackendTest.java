@@ -116,12 +116,19 @@ class SftpStorageBackendTest {
 			try (Stream<Path> files = Files.list(this.serverRoot.resolve("artifacts/blobs/2c/f2"))) {
 				assertEquals(List.of(SHA256), files.map(path -> path.getFileName().toString()).toList());
 			}
-			try (Stream<StoredObject> objects = backend.list()) {
-				List<StoredObject> listed = objects.toList();
-				assertEquals(1, listed.size());
-				assertEquals(SHA256, listed.getFirst().sha256());
-				assertEquals(5, listed.getFirst().size());
-			}
+			List<StoredObject> listed = backend.list("2c").blobs();
+			assertEquals(1, listed.size());
+			assertEquals(SHA256, listed.getFirst().sha256());
+			assertEquals(5, listed.getFirst().size());
+			assertTrue(backend.list("2d").blobs().isEmpty(), "only the given prefix is listed");
+			// A temporary file left by an interrupted upload is listed apart and can be deleted
+			String name = StorageBackend.temporaryName(SHA256);
+			Files.writeString(this.serverRoot.resolve("artifacts/blobs/2c/f2").resolve(name), "partial");
+			PrefixListing listing = backend.list("2c");
+			assertEquals(1, listing.blobs().size());
+			assertEquals(List.of("blobs/2c/f2/" + name), listing.parts().stream().map(PrefixListing.Part::part).toList());
+			assertTrue(backend.deletePart("blobs/2c/f2/" + name));
+			assertFalse(backend.deletePart("blobs/2c/f2/" + name));
 			assertTrue(backend.delete(SHA256));
 			assertFalse(backend.delete(SHA256));
 			assertThrows(NoSuchFileException.class, () -> backend.open(SHA256));

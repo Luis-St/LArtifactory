@@ -275,6 +275,7 @@ export const api = {
 	// A failed test is answered with success false, not an error status
 	testStorageLocation: (id: string) => request<StorageTest>('POST', `/api/storage/locations/${enc(id)}/test`),
 	setWriteTarget: (id: string) => request<StorageLocation>('POST', `/api/storage/locations/${enc(id)}/write-target`),
+	sweepStorageLocation: (id: string) => request<StorageLocation>('POST', `/api/storage/locations/${enc(id)}/sweep`),
 	// Connects to the server and reports its host key, so an administrator can confirm the fingerprint before it is pinned
 	hostKey: (host: string, port?: number) => request<HostKey>('POST', '/api/storage/locations/host-key', {host, port}),
 	storageMigrations: () => request<StorageMigration[]>('GET', '/api/storage/migrations'),

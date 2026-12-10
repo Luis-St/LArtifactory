@@ -11,6 +11,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -89,6 +90,25 @@ public class DatabaseBlobIndex implements BlobIndex {
 			return this.database.from(BLOBS).select().where(condition).orderBy(BLOB_SHA256.ascending()).limit(limit).fetch();
 		} catch (SqlException e) {
 			throw failed("list blobs", e);
+		}
+	}
+	
+	@Override
+	public @NonNull List<String> unreferenced(@NonNull String location, @NonNull Instant storedBefore, @Nullable String after, int limit) throws IOException {
+		try {
+			List<SqlCondition> conditions = new ArrayList<>(List.of(Sql.equalTo(BLOB_LOCATION, location), Sql.lessThan(BLOB_STORED_AT, storedBefore), Sql.isNull(FILE_SHA256)));
+			if (after != null) {
+				conditions.add(Sql.greaterThan(BLOB_SHA256, after));
+			}
+			// An anti join, it walks the index of the blobs of the location and looks every digest up in the index of the files
+			return this.database.from(BLOBS).select(BLOB_SHA256)
+				.leftJoin(FILES, Sql.equalTo(FILE_SHA256, BLOB_SHA256))
+				.where(SqlCondition.allOf(conditions))
+				.orderBy(BLOB_SHA256.ascending())
+				.limit(limit)
+				.fetch();
+		} catch (SqlException e) {
+			throw failed("list unreferenced blobs", e);
 		}
 	}
 	

@@ -125,52 +125,90 @@ class BlobStoreTest {
 		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false), "a concurrent upload of the same content must keep the blob");
 	}
 
+	private static BlobStore.ReferenceCheck<RuntimeException> referencedBy(MemoryBlobIndex index) {
+		return index.referenced::contains;
+	}
+
 	@Test
-	void sweepDeletesOldUnreferencedBlobsAndLegacyOrphans() throws IOException {
+	void orphanSweepFindsUnreferencedBlobsInTheIndexWithoutListing() throws IOException {
+		LocalStorageBackend unlisted = new LocalStorageBackend(this.root.resolve("data")) {
+			@Override
+			public PrefixListing list(String prefix) {
+				throw new AssertionError("the orphan sweep must not list the location");
+			}
+		};
+		this.locations.backends.put("default", unlisted);
 		BlobStore store = this.store(1024, Duration.ofHours(1));
 		StoredBlob orphan = store.store("orphan".getBytes(StandardCharsets.UTF_8));
 		StoredBlob referenced = store.store("referenced".getBytes(StandardCharsets.UTF_8));
+		StoredBlob young = store.store("young".getBytes(StandardCharsets.UTF_8));
 		this.age(orphan.sha256(), Duration.ofHours(2));
 		this.age(referenced.sha256(), Duration.ofHours(2));
+		this.index.referenced.add(referenced.sha256());
+		BlobStore.SweepResult result = store.sweepOrphans(referencedBy(this.index));
+		assertEquals(1, result.deleted());
+		assertTrue(result.unreachable().isEmpty());
+		assertFalse(Files.exists(this.local.path(orphan.sha256())));
+		assertNull(this.index.find(orphan.sha256()));
+		assertTrue(store.exists(referenced.sha256()));
+		assertTrue(store.exists(young.sha256()), "a blob within the grace period may belong to an upload that is not committed yet");
+	}
+
+	@Test
+	void orphanSweepChecksTheReferenceAgainUnderTheLock() throws IOException {
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		StoredBlob blob = store.store(HELLO);
+		this.age(blob.sha256(), Duration.ofHours(2));
+		// The index query found it unreferenced, a file committed since then references it
+		assertEquals(0, store.sweepOrphans(_ -> true).deleted());
+		assertTrue(store.exists(blob.sha256()));
+	}
+
+	@Test
+	void fullSweepDeletesContentWithoutARecord() throws IOException {
+		BlobStore store = this.store(1024, Duration.ofHours(1));
 		// A file stored before the blob index existed and never referenced
 		String legacy = "a".repeat(64);
 		Path legacyFile = Files.createDirectories(this.local.path(legacy).getParent()).resolve(legacy);
 		Files.writeString(legacyFile, "legacy");
 		Files.setLastModifiedTime(legacyFile, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
-
-		BlobStore.SweepResult result = store.sweepOrphans(sha256 -> sha256.equals(referenced.sha256()));
-		assertEquals(2, result.deleted());
-		assertTrue(result.unreachable().isEmpty());
-		assertFalse(store.exists(orphan.sha256()));
-		assertTrue(store.exists(referenced.sha256()));
+		assertEquals(0, store.sweepOrphans(_ -> false).deleted(), "the orphan sweep only knows the recorded blobs");
+		assertTrue(Files.exists(legacyFile));
+		assertEquals(new BlobStore.PrefixResult(0, 0, 0), store.sweepPrefix("default", "ab", _ -> false, BlobStore.PART_MIN_AGE), "only the listed prefix is swept");
+		assertEquals(new BlobStore.PrefixResult(1, 0, 0), store.sweepPrefix("default", "aa", _ -> false, BlobStore.PART_MIN_AGE));
 		assertFalse(Files.exists(legacyFile));
 	}
 
 	@Test
-	void sweepRestoresTheRecordOfReferencedContent() throws IOException {
+	void fullSweepRestoresTheRecordOfReferencedContent() throws IOException {
 		BlobStore store = this.store(1024, Duration.ofHours(1));
 		store.store(HELLO);
 		this.index.remove(HELLO_SHA256);
 		Files.setLastModifiedTime(this.local.path(HELLO_SHA256), FileTime.from(Instant.now().minus(Duration.ofHours(2))));
-		assertEquals(0, store.sweepOrphans(_ -> true).deleted());
+		assertEquals(0, store.sweepPrefix("default", "2c", _ -> true, BlobStore.PART_MIN_AGE).deleted());
 		assertEquals("default", this.index.find(HELLO_SHA256).location());
 	}
 
 	@Test
-	void sweepSkipsUnreachableLocationsAndReportsMissingBlobs() throws IOException {
+	void fullSweepReportsMissingBlobsAndFailsForUnreachableLocations() throws IOException {
 		this.locations.backends.put("offline", new LocalStorageBackend(this.root.resolve("not-mounted")));
 		BlobStore store = this.store(1024, Duration.ofHours(1));
 		store.store(HELLO);
+		StoredBlob young = store.store("young".getBytes(StandardCharsets.UTF_8));
 		this.age(HELLO_SHA256, Duration.ofHours(2));
 		Files.delete(this.local.path(HELLO_SHA256));
+		assertEquals(1, store.sweepPrefix("default", "2c", _ -> true, BlobStore.PART_MIN_AGE).missing());
+		Files.delete(this.local.path(young.sha256()));
+		assertEquals(0, store.sweepPrefix("default", young.sha256().substring(0, 2), _ -> true, BlobStore.PART_MIN_AGE).missing(), "a blob stored within the grace period is not reported");
+		assertThrows(StorageUnavailableException.class, () -> store.sweepPrefix("offline", "2c", _ -> true, BlobStore.PART_MIN_AGE));
+
 		BlobStore.SweepResult result = store.sweepOrphans(_ -> true);
 		assertEquals(1, result.unreachable().size());
 		assertTrue(result.unreachable().getFirst().startsWith("offline (The storage directory "), result.unreachable().toString());
-		assertEquals(1L, result.missing().get("default"));
 	}
 
 	@Test
-	void sweepDeletesStrayCopiesOnlyIfTheRecordedLocationHoldsTheContent() throws IOException {
+	void fullSweepDeletesStrayCopiesOnlyIfTheRecordedLocationHoldsTheContent() throws IOException {
 		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second")));
 		this.locations.backends.put("second", second);
 		BlobStore store = this.store(1024, Duration.ofHours(1));
@@ -179,16 +217,52 @@ class BlobStoreTest {
 		Path stray = Files.createDirectories(second.path(HELLO_SHA256).getParent()).resolve(HELLO_SHA256);
 		Files.write(stray, HELLO);
 		Files.setLastModifiedTime(stray, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
-		assertEquals(1, store.sweepOrphans(_ -> true).deleted());
+		assertEquals(1, store.sweepPrefix("second", "2c", _ -> true, BlobStore.PART_MIN_AGE).deleted());
 		assertFalse(Files.exists(stray));
 
 		// The recorded location lost the content, the stray copy is used instead
 		Files.write(stray, HELLO);
 		Files.setLastModifiedTime(stray, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
 		Files.delete(this.local.path(HELLO_SHA256));
-		assertEquals(0, store.sweepOrphans(_ -> true).deleted());
+		assertEquals(0, store.sweepPrefix("second", "2c", _ -> true, BlobStore.PART_MIN_AGE).deleted());
 		assertEquals("second", this.index.find(HELLO_SHA256).location());
 		assertArrayEquals(HELLO, store.read(HELLO_SHA256));
+	}
+
+	@Test
+	void fullSweepDeletesOnlyOldLeftoverTemporaryFiles() throws IOException {
+		BlobStore store = this.store(1024, Duration.ofHours(1));
+		Path directory = Files.createDirectories(this.local.path(HELLO_SHA256).getParent());
+		Path old = Files.writeString(directory.resolve(StorageBackend.temporaryName(HELLO_SHA256)), "crashed upload");
+		Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(Duration.ofDays(2))));
+		Path recent = Files.writeString(directory.resolve(StorageBackend.temporaryName(HELLO_SHA256)), "upload in progress");
+		Path unrelated = Files.writeString(directory.resolve(".probe-1"), "not a temporary file of an upload");
+		Files.setLastModifiedTime(unrelated, FileTime.from(Instant.now().minus(Duration.ofDays(2))));
+		assertEquals(new BlobStore.PrefixResult(0, 0, 1), store.sweepPrefix("default", "2c", _ -> false, BlobStore.PART_MIN_AGE));
+		assertFalse(Files.exists(old));
+		assertTrue(Files.exists(recent), "a temporary file younger than the minimum age may belong to an upload in progress");
+		assertTrue(Files.exists(unrelated), "only the temporary files of uploads are deleted");
+	}
+
+	@Test
+	void fullSweepKeepsTheTemporaryFileOfARunningMigration() throws Exception {
+		BlobStore[] store = new BlobStore[1];
+		BlobStore.PrefixResult[] during = new BlobStore.PrefixResult[1];
+		LocalStorageBackend second = new LocalStorageBackend(Files.createDirectories(this.root.resolve("second"))) {
+			@Override
+			public String upload(Path file, String sha256) throws IOException {
+				String part = super.upload(file, sha256);
+				// Even without a minimum age the copy of the running migration is kept
+				during[0] = store[0].sweepPrefix("second", "2c", _ -> true, Duration.ZERO);
+				return part;
+			}
+		};
+		this.locations.backends.put("second", second);
+		store[0] = this.store(1024, Duration.ofHours(1));
+		store[0].store(HELLO);
+		assertEquals(5, store[0].move(HELLO_SHA256, "default", "second", true, Duration.ofHours(1), null));
+		assertEquals(0, during[0].parts());
+		assertArrayEquals(HELLO, Files.readAllBytes(second.path(HELLO_SHA256)), "the migration committed its copy");
 	}
 
 	@Test
@@ -203,7 +277,7 @@ class BlobStoreTest {
 		assertTrue(this.local.exists(HELLO_SHA256), "a reader may have opened the source copy just before");
 		assertTrue(this.index.deletionPending(HELLO_SHA256, "default"));
 		assertEquals(0, store.processDeletions(), "the deletion is not due yet");
-		assertEquals(0, store.sweepOrphans(_ -> true).deleted(), "the sweep leaves a copy with a pending deletion alone");
+		assertEquals(0, store.sweepPrefix("default", "2c", _ -> true, Duration.ZERO).deleted(), "the full sweep leaves a copy with a pending deletion alone");
 
 		this.index.scheduleDeletion(HELLO_SHA256, "default", Instant.now().minusSeconds(1));
 		assertEquals(1, store.processDeletions());

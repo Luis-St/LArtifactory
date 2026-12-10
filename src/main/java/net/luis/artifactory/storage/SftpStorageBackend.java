@@ -31,7 +31,6 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
-import java.util.stream.Stream;
 
 /**
  * Stores blobs on a server reached over sftp, {@code <base directory>/blobs/ab/cd/<sha256>}, e.g. a sub account of a Hetzner Storage Box.<br>
@@ -40,6 +39,12 @@ import java.util.stream.Stream;
  *     A broken channel is closed alone and the operation is retried once on another channel, the session is only replaced once it is closed itself.
  *     The host key of the server is pinned, a server with another host key is rejected.
  *     A blob is uploaded under a temporary name in its target directory and renamed afterwards, so a half written blob is never visible.
+ * </p>
+ * <p>
+ *     Unlike a local location the marker is not read again before every write, the cached check of the storage service is used.
+ *     A remote directory does not disappear the way an unmounted share does, where the empty mount point silently takes the writes on the local disk,
+ *     and a base directory that was removed or renamed on the server makes a write fail, because its directories are known and never created again.
+ *     Reading the marker would cost a round trip per blob over the internet, which is not worth it for a case that ends in a failed write anyway.
  * </p>
  */
 public class SftpStorageBackend implements StorageBackend {
@@ -652,27 +657,48 @@ public class SftpStorageBackend implements StorageBackend {
 	}
 
 	@Override
-	public @NonNull Stream<StoredObject> list() throws IOException {
-		String root = this.remote("blobs");
-		// The directories are read one at a time while the stream is consumed, a location with many blobs is never listed into memory at once
-		return this.readDirectory(root).stream().filter(entry -> isPrefix(entry.getFilename())).flatMap(first -> {
-			try {
-				String firstPath = root + "/" + first.getFilename();
-				return this.readDirectory(firstPath).stream().filter(entry -> isPrefix(entry.getFilename())).flatMap(second -> {
-					try {
-						return this.readDirectory(firstPath + "/" + second.getFilename()).stream()
-							.filter(entry -> StorageBackend.isDigest(entry.getFilename()) && entry.getAttributes().isRegularFile())
-							.map(entry -> {
-								SftpClient.Attributes attributes = entry.getAttributes();
-								Instant modified = attributes.getModifyTime() == null ? Instant.EPOCH : attributes.getModifyTime().toInstant();
-								return new StoredObject(entry.getFilename(), attributes.getSize(), modified);
-							});
-					} catch (IOException e) {
-						throw new UncheckedIOException(e);
+	public @NonNull PrefixListing list(@NonNull String prefix) throws IOException {
+		String relative = "blobs/" + StorageBackend.requirePrefix(prefix);
+		String directory = this.remote(relative);
+		List<StoredObject> blobs = new ArrayList<>();
+		List<PrefixListing.Part> parts = new ArrayList<>();
+		// One directory listing per second level directory, the attributes of the entries come with it, so no file is stat'ed on its own
+		for (SftpClient.DirEntry second : this.readDirectory(directory)) {
+			if (!isPrefix(second.getFilename())) {
+				continue;
+			}
+			String secondRelative = relative + "/" + second.getFilename();
+			for (SftpClient.DirEntry entry : this.readDirectory(directory + "/" + second.getFilename())) {
+				SftpClient.Attributes attributes = entry.getAttributes();
+				if (!attributes.isRegularFile()) {
+					continue;
+				}
+				Instant modified = attributes.getModifyTime() == null ? Instant.EPOCH : attributes.getModifyTime().toInstant();
+				if (StorageBackend.isDigest(entry.getFilename())) {
+					blobs.add(new StoredObject(entry.getFilename(), attributes.getSize(), modified));
+				} else {
+					PrefixListing.Part part = StorageBackend.part(secondRelative, entry.getFilename(), modified);
+					if (part != null) {
+						parts.add(part);
 					}
-				});
-			} catch (IOException e) {
-				throw new UncheckedIOException(e);
+				}
+			}
+		}
+		return new PrefixListing(blobs, parts);
+	}
+	
+	@Override
+	public boolean deletePart(@NonNull String part) throws IOException {
+		String path = this.remote(StorageBackend.requirePart(part));
+		return this.withClient(path, client -> {
+			try {
+				client.remove(path);
+				return true;
+			} catch (SftpException e) {
+				if (mapped(e, path) instanceof NoSuchFileException) {
+					return false;
+				}
+				throw e;
 			}
 		});
 	}

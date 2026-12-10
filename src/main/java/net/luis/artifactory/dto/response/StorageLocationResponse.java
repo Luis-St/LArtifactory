@@ -20,6 +20,7 @@ import java.time.Instant;
  *                    null if it was not checked since the start, only a verified location is read, written and swept
  * @param markerMessage What the check found
  * @param activeMigration The id of the queued, running or paused migration that uses the location, null if there is none
+ * @param fullSweep The full sweep of the location, null if it was never swept or requested
  */
 public record StorageLocationResponse(
 	@NonNull String id,
@@ -36,6 +37,7 @@ public record StorageLocationResponse(
 	@Nullable String markerState,
 	@Nullable String markerMessage,
 	@Nullable String activeMigration,
+	@Nullable StorageSweepResponse fullSweep,
 	@NonNull Instant createdAt,
 	@Nullable String createdBy
 ) {}

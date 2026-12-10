@@ -100,6 +100,22 @@ public class PackageService {
 		return SqlCondition.allOf(Sql.equalTo(TAG_REPOSITORY, repository), Sql.equalTo(TAG_PACKAGE, packageName), Sql.equalTo(TAG_NAME, tag));
 	}
 	
+	/**
+	 * Locks the version a file is recorded for, in the transaction that records the file, before the file is inserted.<br>
+	 * A deletion of the version (the retention jobs, a delete by hand) locks it for update and deletes it only once none of its files is left.
+	 * Without this lock an upload that was not committed yet when the deletion read the files would leave its file without a version.
+	 * With it either the upload commits first and the deletion sees its file, or the upload waits until the deletion is committed,
+	 * finds no version and records the file together with a new version.
+	 * The lock is exclusive and not for share, because the upload may update the version afterwards (e.g. its metadata),
+	 * and two uploads holding a shared lock that both want to update the version would deadlock.<br>
+	 *
+	 * @return The version, null if it does not exist (any more)
+	 */
+	@Nullable
+	static PackageVersionEntity lockForFile(@NonNull SqlProvider sql, @NonNull String repository, @NonNull String packageName, @NonNull String version) throws SqlException {
+		return sql.from(PACKAGE_VERSIONS).select().where(versionCondition(repository, packageName, version)).forUpdate().fetchOneOrNull();
+	}
+	
 	@Nullable
 	public PackageVersionEntity get(@NonNull String repository, @NonNull String packageName, @NonNull String version) throws SqlException {
 		return get(this.database, repository, packageName, version);

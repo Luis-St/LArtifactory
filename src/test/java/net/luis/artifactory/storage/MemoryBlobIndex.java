@@ -17,6 +17,10 @@ final class MemoryBlobIndex implements BlobIndex {
 	
 	final Map<String, BlobEntity> blobs = new ConcurrentSkipListMap<>();
 	final Map<String, BlobDeletionEntity> deletions = new ConcurrentHashMap<>();
+	/**
+	 * The digests the files of the tests reference, the database index finds the unreferenced blobs with a join on the files.<br>
+	 */
+	final Set<String> referenced = ConcurrentHashMap.newKeySet();
 	
 	private static String key(String sha256, String location) {
 		return sha256 + "/" + location;
@@ -55,6 +59,16 @@ final class MemoryBlobIndex implements BlobIndex {
 	@Override
 	public @NonNull List<BlobEntity> list(@NonNull String location, @Nullable String after, int limit) {
 		return this.blobs.values().stream().filter(blob -> blob.location().equals(location) && (after == null || blob.sha256().compareTo(after) > 0)).limit(limit).toList();
+	}
+	
+	@Override
+	public @NonNull List<String> unreferenced(@NonNull String location, @NonNull Instant storedBefore, @Nullable String after, int limit) {
+		return this.blobs.values().stream()
+			.filter(blob -> blob.location().equals(location) && blob.storedAt().isBefore(storedBefore) && !this.referenced.contains(blob.sha256()))
+			.map(BlobEntity::sha256)
+			.filter(sha256 -> after == null || sha256.compareTo(after) > 0)
+			.limit(limit)
+			.toList();
 	}
 	
 	@Override

@@ -9,6 +9,7 @@ import net.luis.artifactory.settings.RepositorySettingsService;
 import net.luis.artifactory.settings.SettingsService;
 import net.luis.artifactory.storage.StorageMigrationService;
 import net.luis.artifactory.storage.StorageService;
+import net.luis.artifactory.storage.StorageSweepService;
 import net.luis.utils.io.database.SqlDatabase;
 import org.jspecify.annotations.NonNull;
 
@@ -36,6 +37,7 @@ public record Services(
 	@NonNull DocumentService documents,
 	@NonNull StorageService storage,
 	@NonNull StorageMigrationService storageMigrations,
+	@NonNull StorageSweepService storageSweeps,
 	@NonNull SqlDatabase database
 ) {
 	
@@ -61,6 +63,7 @@ public record Services(
 		Objects.requireNonNull(documents, "Document service must not be null");
 		Objects.requireNonNull(storage, "Storage service must not be null");
 		Objects.requireNonNull(storageMigrations, "Storage migration service must not be null");
+		Objects.requireNonNull(storageSweeps, "Storage sweep service must not be null");
 		Objects.requireNonNull(database, "Database must not be null");
 	}
 }

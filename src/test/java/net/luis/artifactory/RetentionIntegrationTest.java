@@ -1,8 +1,11 @@
 package net.luis.artifactory;
 
 import net.luis.artifactory.config.*;
+import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.mail.MailSender;
+import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
+import net.luis.utils.io.database.exception.SqlException;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.junit.jupiter.Container;
@@ -19,6 +22,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.*;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -397,6 +402,120 @@ class RetentionIntegrationTest {
 		return digest;
 	}
 
+	@Test
+	void anUploadWaitsForTheDeletionOfItsVersionAndRecreatesIt() throws Exception {
+		assertEquals(201, this.send("POST", "/api/repositories", "{\"name\":\"maven-race\",\"type\":\"maven\"}").statusCode());
+		String folder = "/maven/maven-race/org/example/race/1.0/";
+		String packageName = "org.example:race";
+		assertEquals(201, this.send("PUT", folder + "race-1.0.jar", "jar").statusCode());
+		Services services = this.server.services();
+		CountDownLatch locked = new CountDownLatch(1);
+		AtomicBoolean waited = new AtomicBoolean();
+		// The steps of the retention job: the versions are locked, the files read and deleted and the version deleted once none of its files is left
+		CompletableFuture<Void> deletion = CompletableFuture.runAsync(() -> {
+			try {
+				services.artifacts().transaction(work -> {
+					services.packages().lockVersions(work, "maven-race", packageName);
+					locked.countDown();
+					waited.set(this.awaitLockWait());
+					for (FileEntity file : services.artifacts().listByVersion(work, "maven-race", packageName, "1.0")) {
+						services.artifacts().delete(work, "maven-race", file.path());
+					}
+					if (services.artifacts().listByVersion(work, "maven-race", packageName, "1.0").isEmpty()) {
+						services.packages().delete(work, "maven-race", packageName, "1.0");
+					}
+					return null;
+				});
+			} catch (SqlException e) {
+				throw new CompletionException(e);
+			}
+		});
+		assertTrue(locked.await(10, TimeUnit.SECONDS));
+		CompletableFuture<HttpResponse<String>> upload = CompletableFuture.supplyAsync(() -> {
+			try {
+				return this.send("PUT", folder + "race-1.0.pom", "pom");
+			} catch (IOException | InterruptedException e) {
+				throw new CompletionException(e);
+			}
+		});
+		deletion.get(30, TimeUnit.SECONDS);
+		assertEquals(201, upload.get(30, TimeUnit.SECONDS).statusCode());
+		assertTrue(waited.get(), "the upload waits for the lock of the version until the deletion is committed");
+		assertNotNull(services.packages().get("maven-race", packageName, "1.0"), "the upload recreates the version it waited for");
+		assertEquals(List.of("org/example/race/1.0/race-1.0.pom"), services.artifacts().listByVersion("maven-race", packageName, "1.0").stream().map(FileEntity::path).toList());
+	}
+	
+	@Test
+	void theRetentionJobWaitsForAnUploadToTheVersionAndSeesItsFile() throws Exception {
+		assertEquals(201, this.send("POST", "/api/repositories", "{\"name\":\"maven-race-job\",\"type\":\"maven\"}").statusCode());
+		String folder = "/maven/maven-race-job/org/example/job/";
+		String packageName = "org.example:job";
+		assertEquals(201, this.send("PUT", folder + "1.0/job-1.0.jar", "old").statusCode());
+		assertEquals(201, this.send("PUT", folder + "2.0/job-2.0.jar", "new").statusCode());
+		this.age("maven-race-job", 40);
+		this.sql("UPDATE package_versions SET created_at = now() WHERE repository = 'maven-race-job' AND version = '2.0'");
+		assertEquals(200, this.send("PATCH", "/api/repositories/maven-race-job/settings",
+			"{\"jobs.version-retention.enabled\":true,\"jobs.version-retention.dry-run\":false,\"jobs.version-retention.keep-last\":1}").statusCode());
+		Services services = this.server.services();
+		StoredBlob blob = services.artifacts().upload("sources".getBytes(StandardCharsets.UTF_8));
+		CountDownLatch recorded = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		// An upload of another file of the old version that is not committed yet while the job starts
+		CompletableFuture<Void> upload = CompletableFuture.runAsync(() -> {
+			try {
+				services.artifacts().transaction(work -> {
+					services.artifacts().put(work, "maven-race-job", "org/example/job/1.0/job-1.0-sources.jar", blob, "application/java-archive", packageName, "1.0", null, "admin");
+					services.packages().ensure(work, "maven-race-job", packageName, "1.0", "{}", "admin");
+					recorded.countDown();
+					try {
+						release.await(30, TimeUnit.SECONDS);
+					} catch (InterruptedException e) {
+						throw new IllegalStateException(e);
+					}
+					return null;
+				});
+			} catch (SqlException e) {
+				throw new CompletionException(e);
+			}
+		});
+		assertTrue(recorded.await(10, TimeUnit.SECONDS));
+		String previous = this.lastRunStart("version-retention");
+		assertEquals(202, this.send("POST", "/api/jobs/version-retention/run", null).statusCode());
+		boolean waited = this.awaitLockWait();
+		release.countDown();
+		upload.get(30, TimeUnit.SECONDS);
+		JsonNode run = this.awaitRun("version-retention", previous);
+		assertTrue(run.get("success").asBoolean(), run.toString());
+		assertTrue(waited, "the job waits for the lock the upload holds on the version");
+		List<FileEntity> files = services.artifacts().listByVersion("maven-race-job", packageName, "1.0");
+		boolean kept = services.packages().get("maven-race-job", packageName, "1.0") != null;
+		assertEquals(kept, !files.isEmpty(), "a file is never left without its version: " + files);
+		assertFalse(kept, "the job read the files after the upload was committed and deleted the version with all of them");
+		assertNotNull(services.packages().get("maven-race-job", packageName, "2.0"));
+	}
+	
+	/**
+	 * Waits until a connection of the database waits for a lock, e.g. an upload for the lock of its version.<br>
+	 *
+	 * @return Whether one did within ten seconds
+	 */
+	private boolean awaitLockWait() {
+		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+			 PreparedStatement statement = connection.prepareStatement("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")) {
+			for (int attempt = 0; attempt < 100; attempt++) {
+				try (ResultSet result = statement.executeQuery()) {
+					if (result.next() && result.getLong(1) > 0) {
+						return true;
+					}
+				}
+				Thread.sleep(100);
+			}
+			return false;
+		} catch (SQLException | InterruptedException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+	
 	/**
 	 * Sets the creation time of all files and versions of a repository back.<br>
 	 */
@@ -417,10 +536,24 @@ class RetentionIntegrationTest {
 	 * @return The run
 	 */
 	private JsonNode runJob(String name) throws Exception {
-		JsonNode before = this.job(name).get("lastRun");
-		String previous = before == null || before.isNull() ? null : before.get("startedAt").asString();
+		String previous = this.lastRunStart(name);
 		HttpResponse<String> started = this.send("POST", "/api/jobs/" + name + "/run", null);
 		assertEquals(202, started.statusCode(), started.body());
+		return this.awaitRun(name, previous);
+	}
+	
+	/**
+	 * The start of the last run of a job, null if it never ran.<br>
+	 */
+	private String lastRunStart(String name) throws Exception {
+		JsonNode before = this.job(name).get("lastRun");
+		return before == null || before.isNull() ? null : before.get("startedAt").asString();
+	}
+	
+	/**
+	 * Waits for a run of a job that started after the given one to finish.<br>
+	 */
+	private JsonNode awaitRun(String name, String previous) throws Exception {
 		for (int attempt = 0; attempt < 300; attempt++) {
 			JsonNode job = this.job(name);
 			JsonNode run = job.get("lastRun");

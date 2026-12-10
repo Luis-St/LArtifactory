@@ -42,11 +42,17 @@ public class BlobStore implements LocalBlobs {
 	private static final Logger LOGGER = LoggerFactory.getLogger(BlobStore.class);
 	private static final HexFormat HEX = HexFormat.of();
 	private static final int BUFFER_SIZE = 64 * 1024;
-	/**
-	 * Digests whose listing exceeds this are not checked for missing blobs, so the check never needs too much memory.<br>
-	 */
-	private static final int MAX_VERIFIED_BLOBS = 2_000_000;
 	private static final int DELETION_BATCH_SIZE = 500;
+	/**
+	 * The unreferenced blobs the orphan sweep reads with one query.<br>
+	 */
+	private static final int ORPHAN_BATCH_SIZE = 500;
+	/**
+	 * The minimum age of a temporary file of an upload before the full sweep deletes it as a leftover of a crash.<br>
+	 * A day is far beyond any upload or copy of a blob, an upload of the maximum size over a slow link takes hours at most,
+	 * and a migration that takes longer is protected anyway, because its uploads are tracked while they run.<br>
+	 */
+	public static final Duration PART_MIN_AGE = Duration.ofHours(24);
 	private final BlobIndex index;
 	private final BlobLocations locations;
 	private final Path tempRoot;
@@ -54,6 +60,10 @@ public class BlobStore implements LocalBlobs {
 	private final Duration orphanGracePeriod;
 	private final Striped<Lock> locks = Striped.lock(1024);
 	private final Set<Path> activeTemporaryFiles = ConcurrentHashMap.newKeySet();
+	/**
+	 * The uploads of migrations that are copied or verified right now, by location and digest, with their count.<br>
+	 */
+	private final Map<String, Integer> activeParts = new ConcurrentHashMap<>();
 
 	/**
 	 * @param tempRoot The local directory of temporary files
@@ -346,78 +356,171 @@ public class BlobStore implements LocalBlobs {
 	}
 
 	/**
-	 * Deletes all blobs which are not referenced and older than the orphan grace period in every location and checks that every blob
-	 * recorded in a location is stored there. A location that can not be reached is skipped.<br>
+	 * Deletes the blobs that no file references and that were not stored within the orphan grace period, in every location.<br>
+	 * The orphans are found in the database alone and nothing is listed, so the sweep stays cheap for a remote location with many blobs.
+	 * Content without a record, stray copies, missing blobs and leftover temporary files are only found by listing a location, see {@link #sweepPrefix}.
+	 * A location that can not be reached or does not hold its own marker is skipped and named in the result.<br>
 	 */
 	@NonNull
 	public <X extends Exception> SweepResult sweepOrphans(@NonNull ReferenceCheck<X> check) throws X {
 		int deleted = 0;
-		Map<String, Long> missing = new LinkedHashMap<>();
 		List<String> unreachable = new ArrayList<>();
 		for (String location : this.locations.locations()) {
-			Set<String> listed = new HashSet<>();
-			boolean complete = true;
 			try {
 				this.locations.requireDeletable(location);
+				deleted += this.sweepOrphans(location, check);
 			} catch (IOException e) {
 				LOGGER.warn("Skipped storage location {} while sweeping orphaned blobs: {}", this.locations.name(location), e.getMessage());
 				unreachable.add(this.locations.name(location) + " (" + e.getMessage() + ")");
-				continue;
-			}
-			try (Stream<StoredObject> objects = this.locations.backend(location).list()) {
-				for (StoredObject object : (Iterable<StoredObject>) objects::iterator) {
-					if (listed.size() < MAX_VERIFIED_BLOBS) {
-						listed.add(object.sha256());
-					} else {
-						complete = false;
-					}
-					try {
-						if (this.sweep(location, object, check)) {
-							deleted++;
-						}
-					} catch (StorageUnavailableException e) {
-						throw e;
-					} catch (IOException e) {
-						LOGGER.warn("Failed to sweep blob {} in storage location {}: {}", object.sha256(), this.locations.name(location), e.getMessage());
-					}
-				}
-			} catch (IOException | UncheckedIOException e) {
-				LOGGER.warn("Skipped storage location {} while sweeping orphaned blobs: {}", this.locations.name(location), e.getMessage());
-				unreachable.add(this.locations.name(location) + " (" + e.getMessage() + ")");
-				continue;
-			}
-			if (complete) {
-				try {
-					long count = this.countMissing(location, listed);
-					if (count > 0) {
-						LOGGER.warn("{} blobs recorded in storage location {} are missing from it", count, this.locations.name(location));
-						missing.put(this.locations.name(location), count);
-					}
-				} catch (IOException e) {
-					LOGGER.warn("Failed to check the blobs of storage location {}", this.locations.name(location), e);
-				}
 			}
 		}
-		return new SweepResult(deleted, missing, unreachable);
+		return new SweepResult(deleted, unreachable);
 	}
-
-	private long countMissing(@NonNull String location, @NonNull Set<String> listed) throws IOException {
-		long missing = 0;
+	
+	/**
+	 * Deletes the unreferenced blobs of one location page by page.<br>
+	 *
+	 * @throws IOException If the location became unreachable or the index failed, the blobs deleted so far stay deleted
+	 */
+	private <X extends Exception> int sweepOrphans(@NonNull String location, @NonNull ReferenceCheck<X> check) throws X, IOException {
+		int deleted = 0;
 		String after = null;
+		while (true) {
+			List<String> page = this.index.unreferenced(location, Instant.now().minus(this.orphanGracePeriod), after, ORPHAN_BATCH_SIZE);
+			if (page.isEmpty()) {
+				return deleted;
+			}
+			for (String sha256 : page) {
+				try {
+					if (this.deleteOrphan(location, sha256, check)) {
+						deleted++;
+					}
+				} catch (StorageUnavailableException e) {
+					throw e;
+				} catch (IOException e) {
+					LOGGER.warn("Failed to delete the orphaned blob {} in storage location {}: {}", sha256, this.locations.name(location), e.getMessage());
+				}
+			}
+			after = page.getLast();
+		}
+	}
+	
+	/**
+	 * Deletes a blob the query found unreferenced, after checking again under its lock that it is still recorded in the location, old enough and unreferenced.<br>
+	 */
+	private <X extends Exception> boolean deleteOrphan(@NonNull String location, @NonNull String sha256, @NonNull ReferenceCheck<X> check) throws X, IOException {
+		Lock lock = this.locks.get(sha256);
+		lock.lock();
+		try {
+			BlobEntity blob = this.index.find(sha256);
+			// Stored again, moved or referenced since the query, each of them keeps the blob
+			if (blob == null || !blob.location().equals(location) || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+				return false;
+			}
+			this.locations.backend(location).delete(sha256);
+			this.index.remove(sha256);
+			return true;
+		} finally {
+			lock.unlock();
+		}
+	}
+	
+	/**
+	 * Lists one prefix directory {@code blobs/ab} of a location and compares it with the index, the unit of the full sweep.<br>
+	 * Content without a record is deleted if no file references it and its record is restored otherwise, a stray copy of a blob recorded in another
+	 * location is deleted if that location holds the content, the blobs recorded in the location but missing from it are counted
+	 * and temporary files of uploads older than the minimum age are deleted unless a migration in this process still writes or verifies them.
+	 * The marker of the location is read again before, like before every deletion.<br>
+	 *
+	 * @param partMinAge The minimum age of a deleted temporary file of an upload, see {@link #PART_MIN_AGE}
+	 * @throws IOException If the location can not be reached or does not hold its own marker, the prefix is swept again by the next run then
+	 */
+	@NonNull
+	public <X extends Exception> PrefixResult sweepPrefix(@NonNull String location, @NonNull String prefix, @NonNull ReferenceCheck<X> check, @NonNull Duration partMinAge) throws X, IOException {
+		StorageBackend.requirePrefix(prefix);
+		this.locations.requireDeletable(location);
+		StorageBackend backend = this.locations.backend(location);
+		PrefixListing listing = backend.list(prefix);
+		int deleted = 0;
+		Set<String> listed = new HashSet<>();
+		for (StoredObject object : listing.blobs()) {
+			listed.add(object.sha256());
+			try {
+				if (this.sweep(location, object, check)) {
+					deleted++;
+				}
+			} catch (StorageUnavailableException e) {
+				throw e;
+			} catch (IOException e) {
+				LOGGER.warn("Failed to sweep blob {} in storage location {}: {}", object.sha256(), this.locations.name(location), e.getMessage());
+			}
+		}
+		long missing = this.countMissing(location, prefix, listed, backend);
+		if (missing > 0) {
+			LOGGER.warn("{} blobs with the prefix {} recorded in storage location {} are missing from it", missing, prefix, this.locations.name(location));
+		}
+		int parts = 0;
+		Instant threshold = Instant.now().minus(partMinAge);
+		for (PrefixListing.Part part : listing.parts()) {
+			if (part.modified().isBefore(threshold) && this.deletePart(location, part)) {
+				parts++;
+			}
+		}
+		return new PrefixResult(deleted, missing, parts);
+	}
+	
+	/**
+	 * Counts the blobs of a prefix recorded in the location that the listing did not find.<br>
+	 * A blob that was stored or moved into the location while it was listed is not part of the listing, so every candidate is looked up once more
+	 * before it counts, which costs one request per missing blob and none for the others.<br>
+	 */
+	private long countMissing(@NonNull String location, @NonNull String prefix, @NonNull Set<String> listed, @NonNull StorageBackend backend) throws IOException {
+		long missing = 0;
+		// The prefix itself sorts before every digest that starts with it
+		String after = prefix;
 		Instant threshold = Instant.now().minus(this.orphanGracePeriod);
 		while (true) {
 			List<BlobEntity> page = this.index.list(location, after, 1000);
-			if (page.isEmpty()) {
-				return missing;
-			}
 			for (BlobEntity blob : page) {
-				// A blob stored while the location was listed is not part of the listing
-				if (!listed.contains(blob.sha256()) && blob.storedAt().isBefore(threshold)) {
+				if (!blob.sha256().startsWith(prefix)) {
+					return missing;
+				}
+				if (!listed.contains(blob.sha256()) && blob.storedAt().isBefore(threshold) && !backend.exists(blob.sha256())) {
 					missing++;
 				}
 			}
+			if (page.isEmpty()) {
+				return missing;
+			}
 			after = page.getLast().sha256();
 		}
+	}
+	
+	/**
+	 * Deletes a leftover temporary file of an upload under the lock of its blob, so a store of the same content that is writing it right now keeps it.<br>
+	 * A migration copies without the lock, its uploads are tracked while they run and skipped.<br>
+	 */
+	private boolean deletePart(@NonNull String location, PrefixListing.@NonNull Part part) throws IOException {
+		Lock lock = this.locks.get(part.sha256());
+		lock.lock();
+		try {
+			if (this.activeParts.containsKey(partKey(location, part.sha256()))) {
+				return false;
+			}
+			return this.locations.backend(location).deletePart(part.part());
+		} catch (StorageUnavailableException e) {
+			throw e;
+		} catch (IOException e) {
+			LOGGER.warn("Failed to delete the temporary file {} in storage location {}: {}", part.part(), this.locations.name(location), e.getMessage());
+			return false;
+		} finally {
+			lock.unlock();
+		}
+	}
+	
+	@NonNull
+	private static String partKey(@NonNull String location, @NonNull String sha256) {
+		return location + "/" + sha256;
 	}
 
 	/**
@@ -486,6 +589,21 @@ public class BlobStore implements LocalBlobs {
 		}
 		StorageBackend from = this.locations.backend(source);
 		StorageBackend to = this.locations.backend(target);
+		// The full sweep must not delete the temporary file of this copy, it may take longer than the minimum age of a leftover temporary file
+		String key = partKey(target, sha256);
+		this.activeParts.merge(key, 1, Integer::sum);
+		try {
+			return this.copyAndCommit(sha256, source, target, from, to, verify, deleteAfter, limiter);
+		} finally {
+			this.activeParts.computeIfPresent(key, (_, count) -> count <= 1 ? null : count - 1);
+		}
+	}
+	
+	/**
+	 * Copies, verifies and commits a blob for {@link #move}, while its upload is tracked as active.<br>
+	 */
+	private long copyAndCommit(@NonNull String sha256, @NonNull String source, @NonNull String target, @NonNull StorageBackend from, @NonNull StorageBackend to, boolean verify,
+					  @NonNull Duration deleteAfter, @Nullable BandwidthLimiter limiter) throws IOException {
 		String part;
 		Path temp = this.createTemporaryFile("migrate-");
 		try {
@@ -675,17 +793,24 @@ public class BlobStore implements LocalBlobs {
 	}
 
 	/**
-	 * The result of a sweep of all locations.<br>
+	 * The result of the orphan sweep of all locations.<br>
 	 *
-	 * @param deleted The number of deleted orphaned blobs and stray copies
-	 * @param missing The number of blobs missing from their location by location name
-	 * @param unreachable The names of the locations that could not be swept
+	 * @param deleted The number of deleted orphaned blobs
+	 * @param unreachable The names of the locations that could not be swept with the reason
 	 */
-	public record SweepResult(int deleted, @NonNull Map<String, Long> missing, @NonNull List<String> unreachable) {
+	public record SweepResult(int deleted, @NonNull List<String> unreachable) {
 
 		public SweepResult {
-			missing = Collections.unmodifiableMap(new LinkedHashMap<>(missing));
 			unreachable = List.copyOf(unreachable);
 		}
 	}
+	
+	/**
+	 * The result of the full sweep of one prefix directory of a location.<br>
+	 *
+	 * @param deleted The number of deleted orphans and stray copies
+	 * @param missing The number of blobs recorded in the location that it does not hold
+	 * @param parts The number of deleted leftover temporary files of uploads
+	 */
+	public record PrefixResult(int deleted, long missing, int parts) {}
 }

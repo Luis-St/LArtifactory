@@ -8,7 +8,7 @@ import java.util.Objects;
 /**
  * A request to move all blobs of one storage location to another one, created with {@link #builder()}.<br>
  * The copies in the source location are always deleted once the blobs moved and the orphan grace period passed,
- * keeping them would make them stray copies the orphan sweep deletes anyway, backups are made with external tools.<br>
+ * keeping them would make them stray copies the full sweep deletes anyway, backups are made with external tools.<br>
  *
  * @param source The id of the location the blobs are moved from
  * @param target The id of the location the blobs are moved to

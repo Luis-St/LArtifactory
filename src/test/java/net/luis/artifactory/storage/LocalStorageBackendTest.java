@@ -39,12 +39,11 @@ class LocalStorageBackendTest {
 		}
 		// Content that is stored already is kept
 		backend.store(this.temporary("hello"), SHA256);
-		try (Stream<StoredObject> objects = backend.list()) {
-			List<StoredObject> listed = objects.toList();
-			assertEquals(1, listed.size());
-			assertEquals(SHA256, listed.getFirst().sha256());
-			assertEquals(5, listed.getFirst().size());
-		}
+		List<StoredObject> listed = backend.list("2c").blobs();
+		assertEquals(1, listed.size());
+		assertEquals(SHA256, listed.getFirst().sha256());
+		assertEquals(5, listed.getFirst().size());
+		assertTrue(backend.list("2d").blobs().isEmpty(), "only the given prefix is listed");
 		assertTrue(backend.delete(SHA256));
 		assertFalse(backend.delete(SHA256));
 		assertFalse(backend.exists(SHA256));
@@ -84,9 +83,7 @@ class LocalStorageBackendTest {
 		assertEquals("marker-id", Files.readString(this.root.resolve("data/.lartifactory-location")).strip());
 		backend.store(this.temporary("hello"), SHA256);
 		assertTrue(backend.hasLayout());
-		try (Stream<StoredObject> objects = backend.list()) {
-			assertEquals(1, objects.count(), "the marker is no blob");
-		}
+		assertEquals(1, backend.list("2c").blobs().size(), "the marker is no blob");
 		backend.deleteMarker();
 		assertNull(backend.readMarker());
 		LocalStorageBackend missing = new LocalStorageBackend(this.root.resolve("not-mounted"));
@@ -95,13 +92,47 @@ class LocalStorageBackendTest {
 	}
 	
 	@Test
-	void listingSkipsPartialFiles() throws IOException {
+	void listsPartialFilesApartFromBlobsAndDeletesThem() throws IOException {
 		LocalStorageBackend backend = new LocalStorageBackend(Files.createDirectories(this.root.resolve("data")));
 		Path directory = Files.createDirectories(backend.path(SHA256).getParent());
-		Files.writeString(directory.resolve(StorageBackend.temporaryName(SHA256)), "partial");
-		try (Stream<StoredObject> objects = backend.list()) {
-			assertEquals(0, objects.count());
-		}
+		String name = StorageBackend.temporaryName(SHA256);
+		Files.writeString(directory.resolve(name), "partial");
+		Files.writeString(directory.resolve(".probe-1"), "no upload");
+		PrefixListing listing = backend.list("2c");
+		assertTrue(listing.blobs().isEmpty());
+		assertEquals(1, listing.parts().size());
+		assertEquals("blobs/2c/f2/" + name, listing.parts().getFirst().part());
+		assertEquals(SHA256, listing.parts().getFirst().sha256());
+		assertTrue(backend.deletePart(listing.parts().getFirst().part()));
+		assertFalse(backend.deletePart(listing.parts().getFirst().part()));
+		assertFalse(Files.exists(directory.resolve(name)));
+		assertTrue(Files.exists(directory.resolve(".probe-1")));
+		assertThrows(IllegalArgumentException.class, () -> backend.deletePart("blobs/2c/f2/" + SHA256), "a blob is no temporary file");
+		assertThrows(IllegalArgumentException.class, () -> backend.list("../"));
+	}
+	
+	@Test
+	void writesNeverLandOnARootThatLostTheMarker() throws IOException {
+		Path data = Files.createDirectories(this.root.resolve("share"));
+		LocalStorageBackend backend = new LocalStorageBackend(data, "marker-id");
+		backend.writeMarker("marker-id");
+		backend.store(this.temporary("hello"), SHA256);
+		String part = backend.upload(this.temporary("hello"), SHA256);
+		
+		// The share is unmounted, the mount point is an empty directory
+		Files.delete(data.resolve(StorageBackend.MARKER_FILE));
+		String other = "b".repeat(64);
+		assertThrows(StorageUnavailableException.class, () -> backend.store(this.temporary("other"), other));
+		assertFalse(Files.exists(data.resolve("blobs/bb")), "not even the directories of the blob are created");
+		assertThrows(StorageUnavailableException.class, () -> backend.upload(this.temporary("other"), other));
+		assertThrows(StorageUnavailableException.class, () -> backend.commit(part, SHA256));
+		
+		// The root of another location is just as wrong
+		backend.writeMarker("other-marker");
+		assertThrows(StorageUnavailableException.class, () -> backend.store(this.temporary("other"), other));
+		backend.writeMarker("marker-id");
+		backend.store(this.temporary("other"), other);
+		assertTrue(backend.exists(other));
 	}
 	
 	@Test
@@ -124,7 +155,7 @@ class LocalStorageBackendTest {
 		assertThrows(StorageUnavailableException.class, () -> backend.open(SHA256));
 		assertThrows(StorageUnavailableException.class, () -> backend.store(this.temporary("hello"), SHA256));
 		assertThrows(StorageUnavailableException.class, backend::test);
-		assertThrows(StorageUnavailableException.class, backend::list);
+		assertThrows(StorageUnavailableException.class, () -> backend.list("2c"));
 		assertFalse(Files.exists(this.root.resolve("not-mounted")));
 	}
 	

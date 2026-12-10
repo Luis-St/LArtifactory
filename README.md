@@ -64,6 +64,7 @@ A blob that no file references any more is deleted once it was not stored for on
 because an upload stores its blob before the file is committed to the database and a younger blob may still be in use.
 The maintenance job removes such blobs in every storage location, temporary files older than a day, expired sessions,
 audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` and the download statistics of deleted files.
+It finds the orphaned blobs in the database without listing a location, the listing is left to the less frequent full sweep, see [Storage sweeps](#storage-sweeps).
 The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
 because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
 A database dump is therefore as sensitive as these credentials and has to be protected accordingly.
@@ -89,6 +90,7 @@ All values of a request are validated before any is written, a request with one 
 | `storage.migration.max-bytes-per-second` | `0`                                        | Bandwidth limit of all running storage migrations together, `0` for no limit       |
 | `storage.temp.clear-min-age` | `60`                                       | Default and lowest minimum age in minutes of temporary files cleared by hand       |
 | `storage.sftp.max-channels` | `8`                                        | Concurrent sftp channels of an sftp location, downloads use at most one less       |
+| `storage.sweep.full-interval` | `168`                                    | Hours between the starts of two full sweeps of a location, `0` to only sweep by hand, see [Storage sweeps](#storage-sweeps) |
 
 Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
 
@@ -203,7 +205,14 @@ Its versions are locked for update first and its tags are read afterwards, and s
 so a tag set before the lock is seen and a tag set after it waits until the deletion is committed and is then not set on the deleted version.
 Before a version is deleted its files are read again, a version whose files changed since it was selected (an upload added a file) is skipped in this run and checked again in the next one.
 Files are deleted by path and the version only once none of its files is left, so a file uploaded at the same time is never deleted with it.
-The uploads and deletes of a Debian repository wait for the cleanup of a package, because they are serialized by the same repository lock.
+Every upload locks the version of a file for update in the transaction that records the file, before the file is inserted, whatever the format.
+Without this lock an upload that was not committed yet when the job read the files would leave its file without a version once the job deleted the last file it saw.
+With it either the upload commits first and the job, which locks the versions before it reads the files, sees the new file,
+or the upload waits until the deletion is committed, finds no version and records its file together with a new version.
+The lock is exclusive and not for share, because an upload may update the version afterwards (its metadata), and two uploads holding a shared lock that both update the version would deadlock.
+Concurrent uploads of files of the same version are therefore serialized at the version row, which costs little because the content is stored before the transaction starts.
+The same lock protects `remote-cache-expiry`, which locks a cached version before it checks whether files of it are left.
+The uploads and deletes of a Debian repository additionally wait for the cleanup of a package, because they are serialized by the same repository lock.
 A deleted version is recorded as `package.delete` and its files as `artifact.delete` in the audit log and fires the matching webhooks.
 Maven metadata, npm packuments, the PyPI simple index, NuGet registrations, Cargo index lines, Debian indexes and Go version lists are generated from the stored versions,
 so they no longer list a deleted version right after the commit.
@@ -217,7 +226,7 @@ because then a changed variable keeps working as before, and once an administrat
 It can be renamed, changed and deleted like any other location once it holds no blobs and is not the write target.
 Exactly one active location is the write target, new blobs are written to it while existing blobs are read from the location that holds them.
 A location is `active`, `read_only` (blobs are read, it can not be the write target or the target of a migration) or `draining` (the source of a running migration).
-Two locations must never store to the same place, because the orphan sweep of one would delete the blobs of the other, so such a location is rejected.
+Two locations must never store to the same place, because the full sweep of one would delete the blobs of the other as stray copies, so such a location is rejected.
 The path, host, user and base directory of a location that holds blobs can not change (`409`), because its blobs would stay behind,
 a new location is created and the blobs are migrated to it instead.
 A location that is the target of a migration stays `active` until the migration ended, because the migration writes to it.
@@ -228,8 +237,16 @@ The list of locations shows the number and size of their blobs and, where the lo
 Every location has a random marker id, stored with the location and written to the file `.lartifactory-location` in its root when it is created or first used.
 Comparing paths alone can not detect two locations that reach the same place, such as a bind mount, a Storage Box reached through its main and a sub account,
 two spellings of a base directory or a host alias next to its address, but the marker of the other location in the root can.
-The marker is checked before a location is read or written and again before every deletion, that is the orphan sweep, the deletion of stray copies,
+The marker is checked before a location is read or written and again before every deletion, that is the orphan sweep, every prefix of the full sweep,
 the delayed deletion of migrated source copies and the deletion of the location.
+A check is reused for reads and writes for 5 seconds on a local location and for a minute on a remote one, because reading the marker before every read would double the requests.
+A local location reads its marker file once more right before every write and every rename of a written blob, also when the cached check is younger,
+because a share unmounted right after a check would otherwise receive the writes of up to 5 seconds on its mount point, and reading a small local file costs far less than the write it guards.
+The check before a write only reads the marker and never writes it, so a missing marker always makes the write fail with `503`.
+An sftp location does not read its marker before every write and relies on the cached check,
+because a remote directory does not disappear the way a share is unmounted, where the empty mount point silently takes the writes on the local disk.
+A base directory that was removed or renamed on the server makes a write fail instead, since directories that are known to exist are not created again,
+and a check per write would cost a round trip per blob over the internet for a case that ends in a failed write anyway.
 A location whose root holds the marker of another location is never activated, made the write target or the target of a migration,
 nothing is read, written or deleted there and the location shows `markerState: foreign`.
 A location that holds blobs while its root has no marker answers `503` for its blobs and is not swept (`markerState: missing`),
@@ -289,7 +306,7 @@ Under the lock the blob is checked to be still recorded in the source, then the 
 otherwise the copy is discarded.
 The source copy is always deleted after the orphan grace period of one hour instead of right away (table `blob_deletions`),
 because a reader may have opened it just before the blob moved.
-Keeping source copies is no option, because a copy outside the location that records the blob is a stray copy the orphan sweep removes,
+Keeping source copies is no option, because a copy outside the location that records the blob is a stray copy the full sweep removes,
 so a kept copy would silently disappear later, backups of a location are made with external tools such as restic or borg instead.
 A due source copy is only deleted if the target still holds the content, otherwise the blob is recorded in the source again, because the source copy may be the last one.
 The progress is stored after every batch of 100 blobs, so a migration that was running when the server stopped continues after the start.
@@ -299,9 +316,35 @@ A blob recorded in the source after the migration passed its digest is moved by 
 and a blob that fails is retried once at the end.
 The migration then ends as `completed` once the source holds no blob any more, or as `failed` with the digests left in the source,
 and the source gets its state from before the migration back.
-The maintenance job sweeps orphaned blobs and stray copies in every location and reports blobs missing from their location,
-a location that can not be reached is skipped and named in the summary of the run instead of failing it.
-The sweep lists every blob of every location, so for a remote location with many blobs the interval of the maintenance job may be raised.
+
+### Storage sweeps
+Two sweeps keep the locations and the database consistent, a cheap one in every maintenance run and a full one that lists the locations.
+The split exists because listing every blob of a large sftp location on every maintenance run costs a directory listing per prefix directory over the internet,
+while most of what a sweep finds, the blobs no file references any more, is known to the database.
+
+The orphan sweep of the maintenance job deletes the blobs whose row in `blobs` no file references and that were not stored within the orphan grace period of one hour.
+It finds them with one query per location and page of 500 blobs and does not list anything, so it stays cheap however many blobs a location holds.
+Every blob is checked again under its lock before it is deleted, because a file referencing it may have been committed since the query.
+
+The full sweep is the job `storage-sweep` and finds what only a listing shows:
+content without a row in `blobs` (deleted if no file references it, its row is restored otherwise), stray copies of blobs recorded in another location
+(deleted once the recorded location holds the content, otherwise the copy becomes the recorded one), blobs recorded in a location that it does not hold, and leftover temporary files of uploads.
+It lists a location one prefix directory `blobs/ab` at a time and stores its progress in the table `storage_sweeps` after every prefix,
+because a pass over a large remote location may take longer than one run, and a restart then continues with the next prefix instead of starting over.
+A new pass of a location starts once `storage.sweep.full-interval` hours (default a week) passed since the start of its last pass, `0` never starts one automatically,
+because stray copies and leftovers are rare and a weekly listing is enough to catch them while keeping the traffic to a remote location low.
+The job runs every hour and continues the passes in progress for at most 10 minutes per run, at least one prefix per location, so a run never blocks one of the two job slots for long.
+`POST /api/storage/locations/{id}/sweep` (or "Run full sweep now" on the storage page) requests a pass of a location and starts the job right away, a pass in progress simply continues.
+A blob missing from its location is only counted after it was looked up once more, because a blob stored or moved into the location while it was listed is not part of the listing.
+The storage page shows the progress and the counts of the pass in progress or of the last pass for every location, the summary of the job names them as well.
+A location that can not be reached or does not hold its own marker keeps its progress and is named in the summary of the run instead of failing it, in both sweeps.
+
+A temporary file of an upload (`.<sha256>.<random>.part` next to the final name of its blob) is left behind when the server crashes during a store or a migration.
+The full sweep deletes such a file once it was not modified for 24 hours, the same age as a temporary file of the local temporary directory,
+because no upload or copy of a single blob takes that long, while a younger file may belong to an upload in progress.
+A file of a store in progress is never deleted, because the deletion takes the lock of its blob like the store,
+and the files of the migrations running in this process are tracked and skipped whatever their age, because a copy at a low bandwidth limit may take longer than a day.
+The count of deleted temporary files is part of the counts of the sweep.
 
 ### Temporary files
 Temporary files are always local, in `ARTIFACTORY_TEMP_PATH`, which defaults to `tmp` below `ARTIFACTORY_STORAGE_PATH`, because uploads are hashed into them before they are stored.
@@ -1073,6 +1116,7 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET` `PATCH` `DELETE` | `/api/storage/locations/{id}`                 | Get / change / delete a storage location (admin)                                          |
 | `POST`                 | `/api/storage/locations/{id}/test`            | Write, read back and delete a probe file (admin)                                          |
 | `POST`                 | `/api/storage/locations/{id}/write-target`    | Write new blobs to the location (admin)                                                   |
+| `POST`                 | `/api/storage/locations/{id}/sweep`           | Start a full sweep of the location now (admin), see [Storage sweeps](#storage-sweeps)    |
 | `POST`                 | `/api/storage/locations/host-key`             | Fetch the SSH host key fingerprint of a server (admin)                                    |
 | `GET` `POST`           | `/api/storage/migrations`                     | List / start storage migrations (admin), see [Storage migrations](#storage-migrations)    |
 | `GET`                  | `/api/storage/migrations/{id}`                | Get a storage migration with its progress (admin)                                         |

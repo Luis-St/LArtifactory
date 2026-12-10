@@ -2446,6 +2446,44 @@
         }
       }
     },
+    "/api/storage/locations/{id}/sweep" : {
+      "post" : {
+        "tags" : [ "Storage" ],
+        "summary" : "Start a full sweep of a storage location now (admin)",
+        "description" : "The full sweep lists the location one prefix directory at a time to delete stray copies, content without a record and leftover temporary files of uploads and to count missing blobs. It runs in the job storage-sweep, which is started right away, a sweep that does not finish in one run continues in the next one. A sweep in progress simply continues, an unreachable location is named in the summary of the job",
+        "operationId" : "sweepStorageLocation",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "202" : {
+            "description" : "Accepted",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StorageLocationResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/storage/locations/{id}/test" : {
       "post" : {
         "tags" : [ "Storage" ],
@@ -4633,6 +4671,9 @@
           "activeMigration" : {
             "type" : "string"
           },
+          "fullSweep" : {
+            "$ref" : "#/components/schemas/StorageSweepResponse"
+          },
           "createdAt" : {
             "type" : "string",
             "format" : "date-time"
@@ -4715,6 +4756,46 @@
           }
         },
         "required" : [ "totalBlobs", "totalBytes", "movedBlobs", "movedBytes", "failedBlobs", "verify" ]
+      },
+      "StorageSweepResponse" : {
+        "type" : "object",
+        "properties" : {
+          "requested" : {
+            "type" : "boolean"
+          },
+          "running" : {
+            "type" : "boolean"
+          },
+          "sweptPrefixes" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "totalPrefixes" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "startedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "deletedBlobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "missingBlobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "deletedParts" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "requested", "running", "sweptPrefixes", "totalPrefixes", "deletedBlobs", "missingBlobs", "deletedParts" ]
       },
       "StorageTestResponse" : {
         "type" : "object",

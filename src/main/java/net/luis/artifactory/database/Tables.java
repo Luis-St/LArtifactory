@@ -272,6 +272,16 @@ public final class Tables {
 	public static final SqlColumn<StorageMigrationEntity, Instant> MIGRATION_STARTED_AT = STORAGE_MIGRATIONS.column("started_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageMigrationEntity::startedAt);
 	public static final SqlColumn<StorageMigrationEntity, Instant> MIGRATION_FINISHED_AT = STORAGE_MIGRATIONS.column("finished_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageMigrationEntity::finishedAt);
 	
+	public static final SqlTable<StorageSweepEntity> STORAGE_SWEEPS = SqlTable.create(StorageSweepEntity.class, "storage_sweeps");
+	public static final SqlColumn<StorageSweepEntity, String> SWEEP_LOCATION = STORAGE_SWEEPS.column("location", SqlTypes.STRING.configure(SqlParameter.length(36)), StorageSweepEntity::location, col -> col.primaryKey().notNull());
+	public static final SqlColumn<StorageSweepEntity, String> SWEEP_NEXT_PREFIX = STORAGE_SWEEPS.column("next_prefix", SqlTypes.STRING.configure(SqlParameter.length(2)), StorageSweepEntity::nextPrefix);
+	public static final SqlColumn<StorageSweepEntity, Boolean> SWEEP_REQUESTED = STORAGE_SWEEPS.column("requested", SqlTypes.BOOLEAN, StorageSweepEntity::requested, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageSweepEntity, Instant> SWEEP_STARTED_AT = STORAGE_SWEEPS.column("started_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageSweepEntity::startedAt);
+	public static final SqlColumn<StorageSweepEntity, Instant> SWEEP_FINISHED_AT = STORAGE_SWEEPS.column("finished_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), StorageSweepEntity::finishedAt);
+	public static final SqlColumn<StorageSweepEntity, Long> SWEEP_DELETED_BLOBS = STORAGE_SWEEPS.column("deleted_blobs", SqlTypes.LONG, StorageSweepEntity::deletedBlobs, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageSweepEntity, Long> SWEEP_MISSING_BLOBS = STORAGE_SWEEPS.column("missing_blobs", SqlTypes.LONG, StorageSweepEntity::missingBlobs, SqlColumnBuilder::notNull);
+	public static final SqlColumn<StorageSweepEntity, Long> SWEEP_DELETED_PARTS = STORAGE_SWEEPS.column("deleted_parts", SqlTypes.LONG, StorageSweepEntity::deletedParts, SqlColumnBuilder::notNull);
+	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>
 	 * Every later schema change (new tables, columns, indexes) is a migration in {@link Migrations}.<br>

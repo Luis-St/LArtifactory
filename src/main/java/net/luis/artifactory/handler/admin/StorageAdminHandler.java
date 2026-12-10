@@ -6,6 +6,7 @@ import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.database.entity.StorageLocationEntity;
 import net.luis.artifactory.database.entity.StorageMigrationEntity;
+import net.luis.artifactory.database.entity.StorageSweepEntity;
 import net.luis.artifactory.dto.request.HostKeyRequest;
 import net.luis.artifactory.dto.request.StorageLocationRequest;
 import net.luis.artifactory.dto.request.StorageMigrationRequest;
@@ -183,8 +184,12 @@ public class StorageAdminHandler {
 		return migration;
 	}
 
+	/**
+	 * @param usage The blobs of the location, null to read them
+	 * @param sweeps The full sweeps of all locations by location id, null to read the one of the location
+	 */
 	@NonNull
-	private StorageLocationResponse response(@NonNull StorageLocationEntity location, StorageService.@Nullable BlobUsage usage) throws SqlException {
+	private StorageLocationResponse response(@NonNull StorageLocationEntity location, StorageService.@Nullable BlobUsage usage, @Nullable Map<String, StorageSweepEntity> sweeps) throws SqlException {
 		StorageService storage = this.services.storage();
 		StorageLocationConfigResponse config;
 		try {
@@ -198,14 +203,16 @@ public class StorageAdminHandler {
 		StorageService.TestResult test = storage.lastTest(location.id());
 		StorageMigrationEntity migration = this.services.storageMigrations().active(location.id());
 		StorageService.MarkerCheck marker = storage.lastMarkerCheck(location.id());
+		StorageSweepEntity fullSweep = sweeps == null ? this.services.storageSweeps().get(location.id()) : sweeps.get(location.id());
 		return new StorageLocationResponse(location.id(), location.name(), location.type(), location.state(), location.writeTarget(), config, blobs.blobs(), blobs.bytes(),
 			space == null ? null : space.freeBytes(), space == null ? null : space.totalBytes(), test == null ? null : StorageTestResponse.of(test),
-			marker == null ? null : marker.state().id(), marker == null ? null : marker.message(), migration == null ? null : migration.id(), location.createdAt(), location.createdBy());
+			marker == null ? null : marker.state().id(), marker == null ? null : marker.message(), migration == null ? null : migration.id(),
+			fullSweep == null ? null : StorageSweepResponse.of(fullSweep), location.createdAt(), location.createdBy());
 	}
 
 	@NonNull
 	private StorageLocationResponse response(@NonNull String id) throws SqlException {
-		return this.response(Objects.requireNonNull(this.services.storage().get(id)), null);
+		return this.response(Objects.requireNonNull(this.services.storage().get(id)), null, null);
 	}
 
 	@NonNull
@@ -226,9 +233,10 @@ public class StorageAdminHandler {
 	public void list(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
 		Map<String, StorageService.BlobUsage> usage = this.services.storage().blobUsage();
+		Map<String, StorageSweepEntity> sweeps = this.services.storageSweeps().list();
 		List<StorageLocationResponse> result = new ArrayList<>();
 		for (StorageLocationEntity location : this.services.storage().list()) {
-			result.add(this.response(location, usage.getOrDefault(location.id(), new StorageService.BlobUsage(0, 0))));
+			result.add(this.response(location, usage.getOrDefault(location.id(), new StorageService.BlobUsage(0, 0)), sweeps));
 		}
 		ctx.json(result);
 	}
@@ -247,7 +255,7 @@ public class StorageAdminHandler {
 	)
 	public void get(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		ctx.json(this.response(this.requireLocation(ctx), null));
+		ctx.json(this.response(this.requireLocation(ctx), null, null));
 	}
 
 	@OpenApi(
@@ -390,6 +398,31 @@ public class StorageAdminHandler {
 		}
 		this.services.audit().record(principal.username(), AuditService.STORAGE_WRITE_TARGET, null, location.name(), this.ip(ctx), null);
 		ctx.json(this.response(location.id()));
+	}
+
+	@OpenApi(
+		summary = "Start a full sweep of a storage location now (admin)",
+		description = "The full sweep lists the location one prefix directory at a time to delete stray copies, content without a record and leftover temporary files of uploads "
+			+ "and to count missing blobs. It runs in the job storage-sweep, which is started right away, a sweep that does not finish in one run continues in the next one. "
+			+ "A sweep in progress simply continues, an unreachable location is named in the summary of the job",
+		operationId = "sweepStorageLocation",
+		path = "/api/storage/locations/{id}/sweep",
+		methods = HttpMethod.POST,
+		tags = "Storage",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		responses = {
+			@OpenApiResponse(status = "202", content = @OpenApiContent(from = StorageLocationResponse.class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void sweep(@NonNull Context ctx) throws Exception {
+		Principal principal = this.services.auth().requireAdmin(ctx);
+		StorageLocationEntity location = this.requireLocation(ctx);
+		this.services.storageSweeps().request(location.id());
+		// A run of the job that is going on already, or the next scheduled one, picks the request up if this one can not start
+		boolean started = this.services.scheduler().runNow(StorageSweepService.JOB, principal.username());
+		this.services.audit().record(principal.username(), AuditService.STORAGE_SWEEP, null, location.name(), this.ip(ctx), started ? "started" : "queued for the next run");
+		ctx.status(202).json(this.response(location.id()));
 	}
 
 	@OpenApi(

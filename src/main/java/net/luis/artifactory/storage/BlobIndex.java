@@ -46,6 +46,16 @@ public interface BlobIndex {
 	List<BlobEntity> list(@NonNull String location, @Nullable String after, int limit) throws IOException;
 	
 	/**
+	 * Lists the digests of the blobs of a location that no file references and that were stored before the given time, ordered by digest.<br>
+	 * The orphan sweep finds the blobs it deletes with this query alone, without listing the location.<br>
+	 *
+	 * @param storedBefore The end of the orphan grace period, younger blobs may belong to an upload that is not committed yet
+	 * @param after The digest after which the page starts, null for the first page
+	 */
+	@NonNull
+	List<String> unreferenced(@NonNull String location, @NonNull Instant storedBefore, @Nullable String after, int limit) throws IOException;
+	
+	/**
 	 * Records that the copy of a blob in a location is deleted once it is due.<br>
 	 */
 	void scheduleDeletion(@NonNull String sha256, @NonNull String location, @NonNull Instant dueAt) throws IOException;

@@ -488,6 +488,22 @@ export interface StorageTest {
 	durationMillis: number;
 }
 
+/** The full sweep of a location, which lists it one prefix directory at a time to find stray copies, missing blobs and leftover temporary files. */
+export interface StorageSweep {
+	/** Started by hand, waits for the next run of the job storage-sweep. */
+	requested: boolean;
+	/** A sweep is in progress, it continues with every run of the job. */
+	running: boolean;
+	sweptPrefixes: number;
+	totalPrefixes: number;
+	startedAt: string | null;
+	finishedAt: string | null;
+	/** The counts of the sweep in progress or of the last sweep. */
+	deletedBlobs: number;
+	missingBlobs: number;
+	deletedParts: number;
+}
+
 export interface StorageLocation {
 	id: string;
 	name: string;
@@ -506,6 +522,8 @@ export interface StorageLocation {
 	markerMessage: string | null;
 	/** The id of the queued, running or paused migration of the location. */
 	activeMigration: string | null;
+	/** The full sweep of the location, null if it was never swept or requested. */
+	fullSweep: StorageSweep | null;
 	createdAt: string;
 	createdBy: string | null;
 }

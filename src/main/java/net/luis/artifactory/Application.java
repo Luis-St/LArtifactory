@@ -111,6 +111,7 @@ public class Application {
 		WebhookService webhookService = new WebhookService(database);
 		AuditService auditService = new AuditService(database);
 		StorageMigrationService storageMigrations = new StorageMigrationService(database, storage, blobStore, settings, ORPHAN_GRACE_PERIOD);
+		StorageSweepService storageSweeps = new StorageSweepService(database, storage, blobStore, settings);
 		RepositorySettingsService repositorySettings = new RepositorySettingsService(database);
 		DownloadStatisticsService downloads = new DownloadStatisticsService(database, settings);
 		ArtifactService artifactService = new ArtifactService(database, blobStore, webhookService, auditService, repositorySettings, downloads);
@@ -145,9 +146,11 @@ public class Application {
 			documents,
 			storage,
 			storageMigrations,
+			storageSweeps,
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
+		services.scheduler().register(storageSweepJob(services));
 		RetentionJobs.register(services);
 		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
 		services.scheduler().every("blob-deletions", BLOB_DELETION_INTERVAL, blobStore::processDeletions);
@@ -183,10 +186,22 @@ public class Application {
 			if (!sweep.unreachable().isEmpty()) {
 				summary.append(". Skipped the unreachable storage locations ").append(String.join(", ", sweep.unreachable()));
 			}
-			sweep.missing().forEach((location, count) -> summary.append(". ").append(count).append(" blobs are missing from storage location ").append(location));
 			return summary.toString();
 		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files and the documents of deleted versions")
 			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
+			.build();
+	}
+	
+	/**
+	 * Lists the storage locations one prefix directory at a time to delete stray copies, content without a record and leftover temporary files and to report missing blobs.<br>
+	 * A run continues the passes in progress for a limited time, a new pass of a location starts once {@link StorageSweepService#FULL_INTERVAL} passed or an administrator requested one.<br>
+	 */
+	@NonNull
+	static JobDefinition storageSweepJob(@NonNull Services services) {
+		return JobDefinition.builder(StorageSweepService.JOB, "Full storage sweep", context -> services.storageSweeps().run(services.artifacts()::isReferenced, context::cancelled))
+			.description("Lists the storage locations to delete stray copies, content without a record and leftover temporary files of uploads and reports missing blobs. "
+				+ "A run continues the sweeps in progress for at most " + StorageSweepService.RUN_BUDGET.toMinutes() + " minutes, a new sweep of a location starts after the setting storage.sweep.full-interval")
+			.interval(Duration.ofHours(1))
 			.build();
 	}
 	
@@ -427,6 +442,7 @@ public class Application {
 			config.routes.delete("/api/storage/locations/{id}", storageAdminHandler::delete);
 			config.routes.post("/api/storage/locations/{id}/test", storageAdminHandler::test);
 			config.routes.post("/api/storage/locations/{id}/write-target", storageAdminHandler::writeTarget);
+			config.routes.post("/api/storage/locations/{id}/sweep", storageAdminHandler::sweep);
 			config.routes.get("/api/storage/migrations", storageAdminHandler::migrations);
 			config.routes.post("/api/storage/migrations", storageAdminHandler::startMigration);
 			config.routes.get("/api/storage/migrations/{id}", storageAdminHandler::migration);

@@ -371,7 +371,21 @@ public final class Migrations {
 				.column(ACCESS_LAST_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
 				.primaryKey(ACCESS_REPOSITORY, ACCESS_PATH)
 			);
-		}, (builder, _) -> builder.dropTable(CACHE_ACCESSES))
+		}, (builder, _) -> builder.dropTable(CACHE_ACCESSES)),
+		migration(Version.of(2, 9, 0), "Progress of the full sweeps of storage locations", (builder, _) -> {
+			// A table of its own instead of columns of the locations, the progress changes after every prefix while the locations are kept in memory
+			builder.createTable(STORAGE_SWEEPS, table -> table
+				.column(SWEEP_LOCATION, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(SWEEP_NEXT_PREFIX, SqlTypes.STRING.configure(SqlParameter.length(2)))
+				.column(SWEEP_REQUESTED, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(SWEEP_STARTED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)))
+				.column(SWEEP_FINISHED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)))
+				.column(SWEEP_DELETED_BLOBS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(SWEEP_MISSING_BLOBS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(SWEEP_DELETED_PARTS, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.primaryKey(SWEEP_LOCATION)
+			);
+		}, (builder, _) -> builder.dropTable(STORAGE_SWEEPS))
 	);
 	
 	private Migrations() {}
