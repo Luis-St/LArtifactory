@@ -1,7 +1,10 @@
 package net.luis.artifactory.scheduler;
 
 import net.luis.artifactory.database.entity.RepositoryEntity;
+import net.luis.artifactory.database.entity.RepositorySettingEntity;
+import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryService;
+import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.settings.*;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
@@ -54,10 +57,36 @@ public final class JobContext {
 	}
 	
 	/**
+	 * The stored text of a setting of a repository as it was written, null if the setting has its default value.<br>
+	 * Unlike {@link #repositorySetting(String, Setting)} a stored value that no longer fits the setting is returned as it is instead of the default value,
+	 * so a job can refuse to run on it rather than silently use the default.<br>
+	 */
+	@Nullable
+	public String storedRepositorySetting(@NonNull String repository, @NonNull Setting<?> setting) throws SqlException {
+		RepositorySettingEntity entity = this.repositorySettings.stored(repository).get(setting.key());
+		return entity == null ? null : entity.value();
+	}
+	
+	/**
 	 * Whether the job is enabled for a repository, always true for a job that is not per repository.<br>
+	 * A job per repository is never enabled for a repository outside its {@linkplain JobDefinition#repositoryScope() scope}, whatever is stored for it.<br>
 	 */
 	public boolean isEnabledFor(@NonNull String repository) throws SqlException {
-		return this.repositoryEnabled == null || Boolean.TRUE.equals(this.repositorySettings.get(repository, this.repositoryEnabled));
+		if (this.repositoryEnabled == null) {
+			return true;
+		}
+		RepositoryEntity entity = this.repositories.get(repository);
+		return entity != null && this.isEnabledFor(entity);
+	}
+	
+	private boolean isEnabledFor(@NonNull RepositoryEntity repository) throws SqlException {
+		if (this.repositoryEnabled == null) {
+			return true;
+		}
+		if (!this.job.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.name()))) {
+			return false;
+		}
+		return Boolean.TRUE.equals(this.repositorySettings.get(repository.name(), this.repositoryEnabled));
 	}
 	
 	/**
@@ -67,11 +96,19 @@ public final class JobContext {
 	public List<RepositoryEntity> repositories() throws SqlException {
 		List<RepositoryEntity> result = new ArrayList<>();
 		for (RepositoryEntity repository : this.repositories.list()) {
-			if (this.isEnabledFor(repository.name())) {
+			if (this.isEnabledFor(repository)) {
 				result.add(repository);
 			}
 		}
 		return result;
+	}
+	
+	/**
+	 * Whether a repository stores its own artifacts, proxies an upstream or aggregates other repositories.<br>
+	 */
+	@NonNull
+	public RepositoryClass classOf(@NonNull RepositoryEntity repository) throws SqlException {
+		return this.repositories.classOf(repository.name());
 	}
 	
 	/**

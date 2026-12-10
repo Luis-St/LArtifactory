@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -67,6 +68,17 @@ public record Setting<T>(
 	@NonNull
 	public static Setting<String> text(@NonNull String key, @NonNull String group, @NonNull String label, @NonNull String description, @Nullable String defaultValue, int maxLength) {
 		return new Setting<>(key, new SettingType.Text(maxLength), defaultValue, group, label, description);
+	}
+	
+	/**
+	 * A text that is validated further, e.g. a list of patterns.<br>
+	 *
+	 * @param check Returns the valid text or throws an {@link IllegalArgumentException} whose message completes the sentence {@code "Invalid value of key, it ..."}
+	 */
+	@NonNull
+	public static Setting<String> text(@NonNull String key, @NonNull String group, @NonNull String label, @NonNull String description, @Nullable String defaultValue, int maxLength,
+									   @NonNull UnaryOperator<String> check) {
+		return new Setting<>(key, new SettingType.Text(maxLength, check), defaultValue, group, label, description);
 	}
 	
 	/**

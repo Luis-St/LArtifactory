@@ -2,6 +2,8 @@ package net.luis.artifactory.settings;
 
 import net.luis.artifactory.database.entity.RepositorySettingEntity;
 import net.luis.artifactory.http.HttpError;
+import net.luis.artifactory.repository.RepositoryClass;
+import net.luis.artifactory.repository.RepositoryType;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.SqlProvider;
@@ -13,6 +15,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 import static net.luis.artifactory.database.Tables.*;
@@ -21,6 +24,8 @@ import static net.luis.artifactory.database.Tables.*;
  * The settings of each repository, changed by administrators through {@code PATCH /api/repositories/{name}/settings}.<br>
  * A setting can depend on an instance setting, e.g. the per repository settings of a job are only {@linkplain #available() available}
  * while the job is enabled for the instance. A setting that is not available keeps its stored value, it applies again once it is available.<br>
+ * A setting can also be limited to a {@linkplain RepositoryScope scope} of repositories, e.g. to local OCI repositories,
+ * it is then neither listed nor accepted for the other repositories.<br>
  * The changed values of recently used repositories are kept in memory, so reading a setting of a repository (e.g. its storage quota on an upload)
  * queries the database once.<br>
  */
@@ -29,6 +34,7 @@ public class RepositorySettingsService {
 	private static final int MAX_CACHE_ENTRIES = 10_000;
 	private final SqlDatabase database;
 	private final SettingRegistry registry = new SettingRegistry();
+	private final Map<String, RepositoryScope> scopes = new ConcurrentHashMap<>();
 	private final Map<String, Map<String, RepositorySettingEntity>> cache = Collections.synchronizedMap(new LinkedHashMap<String, Map<String, RepositorySettingEntity>>(256, 0.75f, true) {
 		@Override
 		protected boolean removeEldestEntry(Map.Entry<String, Map<String, RepositorySettingEntity>> eldest) {
@@ -58,7 +64,18 @@ public class RepositorySettingsService {
 	 */
 	@NonNull
 	public <T> Setting<T> register(@NonNull Setting<T> setting, @NonNull BooleanSupplier available) {
-		return this.registry.register(setting, available);
+		return this.register(setting, available, RepositoryScope.ALL);
+	}
+	
+	/**
+	 * Registers a setting that can only be changed while the condition holds and that only applies to the repositories of the scope.<br>
+	 */
+	@NonNull
+	public <T> Setting<T> register(@NonNull Setting<T> setting, @NonNull BooleanSupplier available, @NonNull RepositoryScope scope) {
+		Objects.requireNonNull(scope, "Scope must not be null");
+		Setting<T> registered = this.registry.register(setting, available);
+		this.scopes.put(setting.key(), scope);
+		return registered;
 	}
 	
 	@NonNull
@@ -74,8 +91,24 @@ public class RepositorySettingsService {
 		return this.registry.available();
 	}
 	
+	/**
+	 * The settings that can currently be changed for a repository of the given type and class, the api and the ui only show these.<br>
+	 */
+	@NonNull
+	public List<Setting<?>> available(@Nullable RepositoryType type, @NonNull RepositoryClass kind) {
+		return this.registry.available().stream().filter(setting -> this.scope(setting).includes(type, kind)).toList();
+	}
+	
 	public boolean isAvailable(@NonNull Setting<?> setting) {
 		return this.registry.isAvailable(setting);
+	}
+	
+	/**
+	 * The repositories a setting applies to, every repository for a setting registered without a scope.<br>
+	 */
+	@NonNull
+	public RepositoryScope scope(@NonNull Setting<?> setting) {
+		return this.scopes.getOrDefault(setting.key(), RepositoryScope.ALL);
 	}
 	
 	/**
@@ -108,14 +141,22 @@ public class RepositorySettingsService {
 	/**
 	 * Changes several settings of a repository at once, all values are validated before anything is written.<br>
 	 *
+	 * @param type The type of the repository, null for an unknown type
+	 * @param kind The class of the repository
 	 * @param changes The new values by key, a json null resets a setting to its default value
 	 * @param actor The administrator that changed the settings
 	 * @return The settings whose value changed
-	 * @throws HttpError 400 if a key is unknown, the setting is not available or a value does not fit its setting
+	 * @throws HttpError 400 if a key is unknown, the setting is not available, does not apply to the repository or a value does not fit its setting
 	 */
 	@NonNull
-	public List<SettingChange> update(@NonNull String repository, @NonNull Map<String, JsonNode> changes, @Nullable String actor) throws SqlException {
+	public List<SettingChange> update(@NonNull String repository, @Nullable RepositoryType type, @NonNull RepositoryClass kind, @NonNull Map<String, JsonNode> changes, @Nullable String actor) throws SqlException {
 		Map<Setting<?>, Optional<String>> resolved = this.registry.resolve(changes);
+		for (Setting<?> setting : resolved.keySet()) {
+			RepositoryScope scope = this.scope(setting);
+			if (!scope.includes(type, kind)) {
+				throw HttpError.badRequest("Setting " + setting.key() + " does not apply to repository " + repository + ", only to " + scope.describe());
+			}
+		}
 		Map<String, RepositorySettingEntity> stored = this.stored(repository);
 		List<SettingChange> applied = new ArrayList<>();
 		for (Map.Entry<Setting<?>, Optional<String>> entry : resolved.entrySet()) {

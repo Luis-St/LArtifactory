@@ -6,6 +6,7 @@ import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
+import net.luis.artifactory.repository.ArtifactService;
 import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.utils.io.database.exception.SqlException;
@@ -43,7 +44,7 @@ final class RemoteContent {
 	/**
 	 * The creator of cached files and versions, they were not published by a user.<br>
 	 */
-	static final String CREATOR = "remote-cache";
+	static final String CREATOR = ArtifactService.REMOTE_CACHE_CREATOR;
 	private final Services services;
 
 	RemoteContent(@NonNull Services services) {

@@ -5,6 +5,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * The type of a {@link Setting}: how its value is read from a json request, stored as text and constrained.<br>
@@ -162,13 +163,21 @@ public sealed interface SettingType<T> permits SettingType.Flag, SettingType.Num
 	
 	/**
 	 * A free text of limited length, surrounding whitespace is removed.<br>
+	 *
+	 * @param check Validates the text further and returns it, e.g. a list of patterns, throws an {@link IllegalArgumentException} whose message
+	 * completes the sentence {@code "Invalid value of key, it ..."}
 	 */
-	record Text(int maxLength) implements SettingType<String> {
+	record Text(int maxLength, @NonNull UnaryOperator<String> check) implements SettingType<String> {
 		
 		public Text {
+			Objects.requireNonNull(check, "Check must not be null");
 			if (maxLength < 1) {
 				throw new IllegalArgumentException("Maximum length must be at least 1");
 			}
+		}
+		
+		public Text(int maxLength) {
+			this(maxLength, UnaryOperator.identity());
 		}
 		
 		@Override
@@ -194,7 +203,7 @@ public sealed interface SettingType<T> permits SettingType.Flag, SettingType.Num
 			if (value.length() > this.maxLength) {
 				throw new IllegalArgumentException("must have at most " + this.maxLength + " characters");
 			}
-			return value;
+			return this.check.apply(value);
 		}
 	}
 }

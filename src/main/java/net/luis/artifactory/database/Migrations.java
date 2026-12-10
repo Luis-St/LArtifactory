@@ -362,7 +362,16 @@ public final class Migrations {
 			if (!schema.hasColumn(STORAGE_LOCATIONS.name(), LOCATION_MARKER.name())) {
 				builder.addColumn(LOCATION_MARKER, SqlTypes.STRING.configure(SqlParameter.length(36)));
 			}
-		}, (_, _) -> {})
+		}, (_, _) -> {}),
+		migration(Version.of(2, 8, 0), "Last accesses of the cached files of remote repositories for the expiry of the cache", (builder, _) -> {
+			// A separate table instead of a column of the download statistics, an access is no download and must not change the counts
+			builder.createTable(CACHE_ACCESSES, table -> table
+				.column(ACCESS_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(ACCESS_PATH, SqlTypes.STRING.configure(SqlParameter.length(1024)), SqlMigrationColumnBuilder::notNull)
+				.column(ACCESS_LAST_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(ACCESS_REPOSITORY, ACCESS_PATH)
+			);
+		}, (builder, _) -> builder.dropTable(CACHE_ACCESSES))
 	);
 	
 	private Migrations() {}

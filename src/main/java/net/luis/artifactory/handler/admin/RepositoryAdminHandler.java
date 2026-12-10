@@ -513,7 +513,8 @@ public class RepositoryAdminHandler {
 	private List<SettingResponse> settingResponses(@NonNull RepositoryEntity repository) throws Exception {
 		Map<String, RepositorySettingEntity> stored = this.services.repositorySettings().stored(repository.name());
 		List<SettingResponse> result = new ArrayList<>();
-		for (Setting<?> setting : this.services.repositorySettings().available()) {
+		RepositoryClass kind = this.services.repositories().classOf(repository.name());
+		for (Setting<?> setting : this.services.repositorySettings().available(RepositoryType.byId(repository.type()), kind)) {
 			RepositorySettingEntity entity = stored.get(setting.key());
 			result.add(entity == null ? SettingResponse.of(setting, null, null, null) : SettingResponse.of(setting, entity.value(), entity.updatedAt(), entity.updatedBy()));
 		}
@@ -522,7 +523,7 @@ public class RepositoryAdminHandler {
 	
 	@OpenApi(
 		summary = "List the settings of a repository with their values (admin)",
-		description = "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance",
+		description = "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance and apply to the class and type of the repository",
 		operationId = "listRepositorySettings",
 		path = "/api/repositories/{name}/settings",
 		methods = HttpMethod.GET,
@@ -556,7 +557,8 @@ public class RepositoryAdminHandler {
 	public void updateSettings(@NonNull Context ctx) throws Exception {
 		Principal principal = this.services.auth().requireAdmin(ctx);
 		RepositoryEntity repository = this.require(ctx);
-		List<SettingChange> changes = this.services.repositorySettings().update(repository.name(), SettingsAdminHandler.changes(ctx), principal.username());
+		RepositoryClass kind = this.services.repositories().classOf(repository.name());
+		List<SettingChange> changes = this.services.repositorySettings().update(repository.name(), RepositoryType.byId(repository.type()), kind, SettingsAdminHandler.changes(ctx), principal.username());
 		if (!changes.isEmpty()) {
 			this.services.audit().record(principal.username(), AuditService.REPOSITORY_SETTINGS_UPDATE, repository.name(), SettingChange.keys(changes), Requests.clientIp(ctx, this.services.config()), SettingChange.describe(changes));
 		}

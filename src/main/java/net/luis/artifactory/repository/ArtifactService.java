@@ -41,6 +41,10 @@ public class ArtifactService {
 	 */
 	private static final long[] UNSATISFIABLE = new long[0];
 	/**
+	 * The creator of the cached files of remote repositories, they were not published by a user.<br>
+	 */
+	public static final String REMOTE_CACHE_CREATOR = "remote-cache";
+	/**
 	 * The maximum size of the files of a repository in bytes, unset for no limit.<br>
 	 */
 	public static final Setting<Long> MAX_SIZE = Setting.number("storage.max-size", "Storage", "Storage quota",
@@ -334,7 +338,17 @@ public class ArtifactService {
 	
 	@NonNull
 	public List<FileEntity> listByPackage(@NonNull String repository, @NonNull String packageName) throws SqlException {
-		return this.database.from(FILES).select()
+		return listByPackage(this.database, repository, packageName);
+	}
+	
+	@NonNull
+	public List<FileEntity> listByPackage(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName) throws SqlException {
+		return listByPackage(work.sql(), repository, packageName);
+	}
+	
+	@NonNull
+	private static List<FileEntity> listByPackage(@NonNull SqlProvider sql, @NonNull String repository, @NonNull String packageName) throws SqlException {
+		return sql.from(FILES).select()
 			.where(SqlCondition.allOf(Sql.equalTo(FILE_REPOSITORY, repository), Sql.equalTo(FILE_PACKAGE, packageName)))
 			.orderBy(FILE_CREATED_AT.ascending())
 			.fetch();
@@ -407,7 +421,7 @@ public class ArtifactService {
 	 */
 	@NonNull
 	public FileEntity putCached(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata) throws SqlException {
-		return this.put(work, repository, path, blob, contentType, packageName, version, metadata, "remote-cache", false, true);
+		return this.put(work, repository, path, blob, contentType, packageName, version, metadata, REMOTE_CACHE_CREATOR, false, true);
 	}
 	
 	/**
@@ -469,15 +483,20 @@ public class ArtifactService {
 	 * Deletes a cached copy of a remote repository that its upstream replaced, without firing a delete webhook, it was never published.<br>
 	 */
 	public boolean deleteCached(@NonNull String repository, @NonNull String path) throws SqlException {
-		return this.transaction(work -> {
-			FileEntity file = get(work.sql(), repository, path);
-			if (file == null) {
-				return false;
-			}
-			work.sql().from(FILES).delete().where(fileCondition(repository, path)).execute();
-			work.removed(List.of(file));
-			return true;
-		});
+		return this.transaction(work -> this.deleteCached(work, repository, path));
+	}
+	
+	/**
+	 * Deletes a cached copy of a remote repository inside a transaction, without firing a delete webhook, it was never published.<br>
+	 */
+	public boolean deleteCached(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String path) throws SqlException {
+		FileEntity file = get(work.sql(), repository, path);
+		if (file == null) {
+			return false;
+		}
+		work.sql().from(FILES).delete().where(fileCondition(repository, path)).execute();
+		work.removed(List.of(file));
+		return true;
 	}
 
 	@NonNull
@@ -558,6 +577,10 @@ public class ArtifactService {
 	public void serve(@NonNull Context ctx, @NonNull FileEntity file, @NonNull String contentType, boolean count) throws IOException {
 		if (!this.blobStore.exists(file.sha256())) {
 			throw HttpError.notFound("Content of " + file.path() + " is missing from storage");
+		}
+		// Every request answered from the cache of a remote repository keeps the cached copy from expiring, also a HEAD, a 304 and an uncounted file
+		if (REMOTE_CACHE_CREATOR.equals(file.createdBy())) {
+			this.downloads.recordAccess(file);
 		}
 		
 		String etag = "\"" + file.sha256() + "\"";

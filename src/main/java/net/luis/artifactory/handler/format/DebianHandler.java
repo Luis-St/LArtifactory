@@ -80,7 +80,10 @@ public class DebianHandler extends FormatHandler {
 	private static final DateTimeFormatter RELEASE_DATE = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'UTC'", Locale.ROOT).withZone(ZoneOffset.UTC);
 	private final Map<String, Snapshot> snapshots = new ConcurrentHashMap<>();
 	private final Map<String, Object> locks = new ConcurrentHashMap<>();
-	private final Map<String, Object> repositoryLocks = new ConcurrentHashMap<>();
+	/**
+	 * Serializes the uploads, deletes and promotions of a repository, shared by every handler instance and the version retention job.<br>
+	 */
+	private static final Map<String, Object> REPOSITORY_LOCKS = new ConcurrentHashMap<>();
 	private volatile DebianSigningKey signingKey;
 	private final DebianRemote remote;
 	
@@ -89,6 +92,15 @@ public class DebianHandler extends FormatHandler {
 		// An existing key is loaded at startup, so a wrong passphrase or a broken key stops the start instead of failing every index request
 		this.signingKey = DebianSigningKey.loadExisting(services.config().debianSigningKey(), services.config().debianSigningPassphrase(), services.config().storagePath());
 		this.remote = new DebianRemote(services, this.remoteContent, this::signingKey);
+	}
+	
+	/**
+	 * The monitor that serializes the uploads, deletes and promotions of a Debian repository, a deletion of the version retention job holds it as well,
+	 * so an upload can not add a file to a version while the version is deleted.<br>
+	 */
+	@NonNull
+	public static Object repositoryLock(@NonNull String repository) {
+		return REPOSITORY_LOCKS.computeIfAbsent(repository, _ -> new Object());
 	}
 	
 	/**
@@ -454,7 +466,7 @@ public class DebianHandler extends FormatHandler {
 			if (this.services.repositories().get(name) == null) {
 				this.snapshots.keySet().removeIf(key -> key.startsWith(name + "\0"));
 				this.locks.keySet().removeIf(key -> key.startsWith(name + "\0"));
-				this.repositoryLocks.remove(name);
+				REPOSITORY_LOCKS.remove(name);
 			}
 		}
 	}
@@ -830,8 +842,8 @@ public class DebianHandler extends FormatHandler {
 		String target = promotion.target().repository().name();
 		String source = promotion.source().repository().name();
 		// Locked in the order of the names, so two promotions in opposite directions can not wait for each other
-		Object first = this.repositoryLocks.computeIfAbsent(target.compareTo(source) <= 0 ? target : source, _ -> new Object());
-		Object second = this.repositoryLocks.computeIfAbsent(target.compareTo(source) <= 0 ? source : target, _ -> new Object());
+		Object first = REPOSITORY_LOCKS.computeIfAbsent(target.compareTo(source) <= 0 ? target : source, _ -> new Object());
+		Object second = REPOSITORY_LOCKS.computeIfAbsent(target.compareTo(source) <= 0 ? source : target, _ -> new Object());
 		synchronized (first) {
 			synchronized (second) {
 				return super.promote(promotion);
@@ -854,7 +866,7 @@ public class DebianHandler extends FormatHandler {
 	 * @return false if the identical file is already stored
 	 */
 	private boolean store(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String packageName, @NonNull String version, @NonNull String fileMetadata, @NonNull String versionMetadata, @Nullable String createdBy) throws SqlException {
-		synchronized (this.repositoryLocks.computeIfAbsent(repository.name(), _ -> new Object())) {
+		synchronized (REPOSITORY_LOCKS.computeIfAbsent(repository.name(), _ -> new Object())) {
 			return this.services.artifacts().transaction(work -> {
 				FileEntity existing = this.services.artifacts().get(work, repository.name(), path);
 				if (existing != null && existing.sha256().equals(blob.sha256())) {
@@ -888,7 +900,7 @@ public class DebianHandler extends FormatHandler {
 	private void delete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.DELETE);
 		boolean deleted;
-		synchronized (this.repositoryLocks.computeIfAbsent(repository.name(), _ -> new Object())) {
+		synchronized (REPOSITORY_LOCKS.computeIfAbsent(repository.name(), _ -> new Object())) {
 			deleted = this.services.artifacts().transaction(work -> {
 				FileEntity file = this.services.artifacts().get(work, repository.name(), path);
 				if (file == null) {

@@ -23,6 +23,8 @@ import net.luis.artifactory.http.*;
 import net.luis.artifactory.mail.MailSender;
 import net.luis.artifactory.mail.SmtpMailSender;
 import net.luis.artifactory.repository.*;
+import net.luis.artifactory.retention.OciUntaggedCleanupJob;
+import net.luis.artifactory.retention.RetentionJobs;
 import net.luis.artifactory.scheduler.JobDefinition;
 import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositorySettingsService;
@@ -60,7 +62,7 @@ public class Application {
 	/**
 	 * OCI blobs no manifest references are kept this long, a push uploads all blobs before its manifest.<br>
 	 */
-	private static final Duration OCI_BLOB_MIN_AGE = Duration.ofHours(24);
+	private static final Duration OCI_BLOB_MIN_AGE = OciUntaggedCleanupJob.BLOB_MIN_AGE;
 	private static final String UI_CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
 		"connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 	/**
@@ -146,6 +148,7 @@ public class Application {
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
+		RetentionJobs.register(services);
 		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
 		services.scheduler().every("blob-deletions", BLOB_DELETION_INTERVAL, blobStore::processDeletions);
 		

@@ -191,6 +191,12 @@ public final class Tables {
 	public static final SqlColumn<DownloadStatsEntity, Instant> DOWNLOAD_LAST_AT = DOWNLOAD_STATS.column("last_downloaded_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), DownloadStatsEntity::lastDownloadedAt, SqlColumnBuilder::notNull);
 	public static final SqlCompositePrimaryKey<DownloadStatsEntity> DOWNLOAD_PK = DOWNLOAD_STATS.compositePrimaryKey(DOWNLOAD_REPOSITORY, DOWNLOAD_PATH);
 	
+	public static final SqlTable<CacheAccessEntity> CACHE_ACCESSES = SqlTable.create(CacheAccessEntity.class, "cache_accesses");
+	public static final SqlColumn<CacheAccessEntity, String> ACCESS_REPOSITORY = CACHE_ACCESSES.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), CacheAccessEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<CacheAccessEntity, String> ACCESS_PATH = CACHE_ACCESSES.column("path", SqlTypes.STRING.configure(SqlParameter.length(1024)), CacheAccessEntity::path, col -> col.primaryKey().notNull());
+	public static final SqlColumn<CacheAccessEntity, Instant> ACCESS_LAST_AT = CACHE_ACCESSES.column("last_accessed_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), CacheAccessEntity::lastAccessedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<CacheAccessEntity> ACCESS_PK = CACHE_ACCESSES.compositePrimaryKey(ACCESS_REPOSITORY, ACCESS_PATH);
+	
 	public static final SqlTable<GroupEntity> GROUPS = SqlTable.create(GroupEntity.class, "user_groups");
 	public static final SqlColumn<GroupEntity, String> GROUP_NAME = GROUPS.column("name", SqlTypes.STRING.configure(SqlParameter.length(128)), GroupEntity::name, col -> col.primaryKey().notNull());
 	public static final SqlColumn<GroupEntity, String> GROUP_DESCRIPTION = GROUPS.column("description", SqlTypes.TEXT, GroupEntity::description);

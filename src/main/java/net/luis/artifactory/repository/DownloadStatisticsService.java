@@ -1,5 +1,6 @@
 package net.luis.artifactory.repository;
 
+import net.luis.artifactory.database.entity.CacheAccessEntity;
 import net.luis.artifactory.database.entity.DownloadStatsEntity;
 import net.luis.artifactory.database.entity.FileEntity;
 import net.luis.artifactory.settings.Setting;
@@ -19,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static net.luis.artifactory.database.Tables.*;
 
@@ -27,6 +29,9 @@ import static net.luis.artifactory.database.Tables.*;
  * A download is only counted in memory, the counts are written in one batch every {@link #FLUSH_INTERVAL} and when the server stops,
  * because a write per download would make every download wait for the database and contend on the row of a popular file.<br>
  * The counts of a version and a package are the sums of their files and are computed when they are read.<br>
+ * Apart from the downloads the last access of every cached file of a remote repository is kept the same way, for the expiry of the cache:
+ * every request answered from the cache counts, also a {@code HEAD}, a revalidation answered with {@code 304 Not Modified} and files that are no downloads
+ * (e.g. the {@code .mod} and {@code .info} of a Go module), because each of them shows that the cached copy is still in use.<br>
  */
 public class DownloadStatisticsService {
 	
@@ -41,6 +46,7 @@ public class DownloadStatisticsService {
 	private final SqlDatabase database;
 	private final SettingsService settings;
 	private final DownloadCounter counter = new DownloadCounter();
+	private final Map<Key, Instant> accesses = new ConcurrentHashMap<>();
 	
 	public DownloadStatisticsService(@NonNull SqlDatabase database, @NonNull SettingsService settings) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
@@ -76,11 +82,19 @@ public class DownloadStatisticsService {
 	}
 	
 	/**
+	 * Records an access of a cached file of a remote repository, whether download statistics are enabled or not, the expiry of the cache depends on it.<br>
+	 */
+	public void recordAccess(@NonNull FileEntity file) {
+		this.accesses.put(new Key(file.repository(), file.path()), Instant.now());
+	}
+	
+	/**
 	 * Writes the downloads counted since the last flush, they are kept in memory if writing fails.<br>
 	 *
 	 * @return The number of files whose statistics were written
 	 */
 	public synchronized int flush() {
+		this.flushAccesses();
 		Map<Key, DownloadStats> drained = this.counter.drain();
 		if (drained.isEmpty()) {
 			return 0;
@@ -106,6 +120,53 @@ public class DownloadStatisticsService {
 			return 0;
 		}
 		return entities.size();
+	}
+	
+	/**
+	 * Writes the accesses recorded since the last flush, they are kept in memory if writing fails.<br>
+	 */
+	private void flushAccesses() {
+		Map<Key, Instant> drained = new HashMap<>();
+		for (Key key : List.copyOf(this.accesses.keySet())) {
+			Instant time = this.accesses.remove(key);
+			if (time != null) {
+				drained.put(key, time);
+			}
+		}
+		if (drained.isEmpty()) {
+			return;
+		}
+		List<CacheAccessEntity> entities = drained.entrySet().stream().map(entry -> new CacheAccessEntity(entry.getKey().repository(), entry.getKey().name(), entry.getValue())).toList();
+		try {
+			this.database.inTransaction(transaction -> {
+				List<SqlSetClause<CacheAccessEntity, ?>> clauses = List.of(new SqlSetClause<>(ACCESS_LAST_AT, ACCESS_LAST_AT.of(SqlAlias.EXCLUDED), SqlSetType.EXPRESSION));
+				for (List<CacheAccessEntity> chunk : chunks(entities)) {
+					transaction.from(CACHE_ACCESSES).upsert(chunk, List.of(ACCESS_REPOSITORY, ACCESS_PATH), clauses).execute();
+				}
+				return null;
+			});
+		} catch (Exception e) {
+			// A newer access recorded in the meantime wins over the restored one
+			drained.forEach((key, time) -> this.accesses.merge(key, time, (current, restored) -> current.isAfter(restored) ? current : restored));
+			LOGGER.warn("Failed to store the accesses of {} cached files, retrying with the next flush", drained.size(), e);
+		}
+	}
+	
+	/**
+	 * The last accesses of the given cached files of one repository, files that were never accessed since the access tracking exists are missing.<br>
+	 *
+	 * @return The time of the last access by path
+	 */
+	@NonNull
+	public Map<String, Instant> accesses(@NonNull String repository, @NonNull Collection<String> paths) throws SqlException {
+		Map<String, Instant> result = new HashMap<>();
+		for (List<String> chunk : chunks(List.copyOf(new LinkedHashSet<>(paths)))) {
+			for (CacheAccessEntity entity : this.database.from(CACHE_ACCESSES).select()
+				.where(SqlCondition.allOf(Sql.equalTo(ACCESS_REPOSITORY, repository), Sql.in(ACCESS_PATH, chunk.toArray(String[]::new)))).fetch()) {
+				result.put(entity.path(), entity.lastAccessedAt());
+			}
+		}
+		return result;
 	}
 	
 	/**
@@ -181,6 +242,7 @@ public class DownloadStatisticsService {
 	 * @return The number of deleted rows
 	 */
 	public int prune() throws SqlException {
+		this.pruneAccesses();
 		var orphans = this.database.from(DOWNLOAD_STATS).select(DOWNLOAD_REPOSITORY, DOWNLOAD_PATH)
 			.leftJoin(FILES, joinCondition())
 			.where(Sql.isNull(FILE_PATH)).fetch();
@@ -197,10 +259,28 @@ public class DownloadStatisticsService {
 	}
 	
 	/**
-	 * Deletes the statistics of a repository, in the transaction that deletes the repository.<br>
+	 * Deletes the accesses of files that were deleted, a file cached again later starts without an access.<br>
+	 */
+	private void pruneAccesses() throws SqlException {
+		var orphans = this.database.from(CACHE_ACCESSES).select(ACCESS_REPOSITORY, ACCESS_PATH)
+			.leftJoin(FILES, SqlCondition.allOf(Sql.equalTo(ACCESS_REPOSITORY, FILE_REPOSITORY), Sql.equalTo(ACCESS_PATH, FILE_PATH)))
+			.where(Sql.isNull(FILE_PATH)).fetch();
+		Map<String, List<String>> byRepository = new HashMap<>();
+		orphans.forEach(row -> byRepository.computeIfAbsent(row.first(), _ -> new ArrayList<>()).add(row.second()));
+		for (Map.Entry<String, List<String>> entry : byRepository.entrySet()) {
+			for (List<String> chunk : chunks(entry.getValue())) {
+				this.database.from(CACHE_ACCESSES).delete()
+					.where(SqlCondition.allOf(Sql.equalTo(ACCESS_REPOSITORY, entry.getKey()), Sql.in(ACCESS_PATH, chunk.toArray(String[]::new)))).execute();
+			}
+		}
+	}
+	
+	/**
+	 * Deletes the statistics and accesses of a repository, in the transaction that deletes the repository.<br>
 	 */
 	public void delete(@NonNull SqlProvider sql, @NonNull String repository) throws SqlException {
 		sql.from(DOWNLOAD_STATS).delete().where(Sql.equalTo(DOWNLOAD_REPOSITORY, repository)).execute();
+		sql.from(CACHE_ACCESSES).delete().where(Sql.equalTo(ACCESS_REPOSITORY, repository)).execute();
 	}
 	
 	/**

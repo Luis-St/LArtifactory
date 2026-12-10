@@ -96,6 +96,8 @@ Every repository has settings of its own, changed in the settings tab of the rep
 |--------------------|----------|----------------------------------------------------------------------------------|
 | `storage.max-size` | no limit | Storage quota in bytes, see [Storage quotas](#storage-quotas), `null` removes it |
 
+The settings of the [retention jobs](#retention-jobs) are repository settings as well, they are listed there.
+
 ### Scheduled jobs
 Recurring work runs as jobs of a scheduler, each job has the settings `jobs.{name}.enabled` and `jobs.{name}.interval` in minutes.
 The next run starts one interval after the previous run ended, so a slow run never overlaps the next one,
@@ -109,6 +111,102 @@ Two jobs run at the same time at most, because the jobs are housekeeping and sho
 A job can also be configured per repository, its settings then appear in the settings tab of each repository while the job is enabled for the instance,
 because a repository setting of a disabled job would have no effect.
 The stored repository settings of a job are kept while it is disabled and apply again once it is enabled.
+A job per repository can be limited to a scope of repository classes and types, and a single setting of it can be limited further,
+because a setting that can never have an effect on a repository only clutters its settings tab.
+The api neither lists nor accepts a setting outside the scope of a repository (`400 Bad Request`), so the web ui shows only the settings that apply.
+
+### Retention jobs
+Three jobs per repository delete content by rules configured per repository.
+Each of them is disabled for every repository by default and has the setting `dry-run`, which defaults to `true`,
+because deleting is destructive and an administrator should see what a rule would delete before it deletes anything.
+A dry run only reports in the summary of the run what it would delete.
+The summary of a run names the deleted items of each repository with their count and size, at most 10 names per repository,
+because the stored summary is limited and the audit log lists every deletion anyway.
+The jobs are enabled for the instance by default and run once a day, so their settings appear in the settings tab of the repositories they apply to without a further step.
+Nothing is ever deleted in a virtual repository directly, because it stores nothing of its own, the jobs apply to its members instead.
+Deletions go through the same paths as a deletion by hand, so the audit log, the webhooks, the storage quota and the generated metadata stay consistent.
+
+| Setting | Default | Repositories | Description |
+| --- | --- | --- | --- |
+| `jobs.oci-untagged-cleanup.enabled` | `false` | local OCI | Delete untagged manifests |
+| `jobs.oci-untagged-cleanup.dry-run` | `true` | local OCI | Only report what would be deleted |
+| `jobs.oci-untagged-cleanup.min-age` | `7` | local OCI | Days (1 to 3650) since its push after which an untagged manifest is deleted |
+| `jobs.remote-cache-expiry.enabled` | `false` | remote | Delete idle cached files |
+| `jobs.remote-cache-expiry.dry-run` | `true` | remote | Only report what would be deleted |
+| `jobs.remote-cache-expiry.max-idle` | `30` | remote | Days (0 to 36500) without a request served from the cache after which a cached file is deleted, `0` for no limit |
+| `jobs.remote-cache-expiry.max-size` | `0` | remote | Bytes the cached files are kept below, least recently used first, `0` for no limit |
+| `jobs.version-retention.enabled` | `false` | local except generic and OCI | Delete old versions |
+| `jobs.version-retention.dry-run` | `true` | local except generic and OCI | Only report what would be deleted |
+| `jobs.version-retention.keep-last` | `10` | local except generic and OCI | Most recently uploaded versions (0 to 10000) kept per package, `0` for no limit |
+| `jobs.version-retention.max-age` | `0` | local except generic and OCI | Days (0 to 36500) since the upload after which a version is deleted, `0` for no limit |
+| `jobs.version-retention.keep-patterns` | none | local except generic and OCI | Glob patterns of versions that are never deleted, separated by commas, e.g. `1.*, *-lts` |
+| `jobs.version-retention.snapshot-builds` | `3` | local Maven | Timestamped builds (0 to 1000) kept per snapshot version, `0` keeps all |
+| `jobs.version-retention.snapshot-max-age` | `30` | local Maven | Days (0 to 36500) without a new build after which a snapshot version is deleted, `0` for no limit |
+
+`oci-untagged-cleanup` deletes the manifests of a local OCI repository that no tag points to once they are older than the minimum age,
+because an untagged manifest is usually the leftover of a moved tag and keeps its layers alive.
+The minimum age protects a push in progress, whose manifests can be pushed by digest before the tag or the index that lists them.
+A push of a manifest that is stored already restarts its minimum age, the time of that push is kept in the metadata of the version as `pushedAt`
+while the version keeps its creation time, so a client that pushes an existing child manifest again and its index right after never finds the child deleted in between.
+A manifest is kept if any tag points to it, mutable tags included, if a kept index lists it, if it is a referrer (its `subject`) of a kept manifest,
+or if it is the subject of a kept referrer, because each of these would otherwise leave a kept manifest pointing to nothing.
+Nothing of an image is deleted while one of its manifests can not be read, because the unknown references of that manifest could point to any other manifest of the image.
+The rules are applied until nothing changes, so a signature of a manifest of a tagged index is kept as well.
+The manifests of a repository are read, selected and deleted while its reference lock is held, so a manifest push, an upload or a promotion into it waits for the cleanup,
+so it can not tag a manifest that is just being deleted.
+Right after deleting manifests the job runs the blob garbage collection of the repository, so the layers only the deleted manifests referenced are freed in the same run.
+The collection deletes every unreferenced blob of the repository older than 24 hours, so the count of deleted blobs in the summary can include blobs that earlier deletions
+or aborted pushes left over.
+A layer younger than 24 hours is left to the garbage collection of a later maintenance run, the same age the maintenance job uses to protect the blobs of a push in progress.
+A deleted manifest is recorded as `package.delete` in the audit log and fires the webhook `package.deleted`, like `DELETE /api/repositories/{name}/packages`.
+
+`remote-cache-expiry` deletes the cached files of a remote repository that were not used for the maximum idle time,
+because a cached file is a copy of the upstream that is fetched again on its next request.
+Every request served from the cache is a use, also a `HEAD`, a revalidation answered with `304 Not Modified` and a file that is no download (the `.mod` and `.info` of a Go module),
+because each of them shows that the cached copy is still needed.
+These accesses are tracked apart from the download statistics in the table `cache_accesses`, because a `HEAD` or a `304` is no download and must not change the counts,
+and they are tracked whether download statistics are turned on or not.
+Like the downloads they are kept in memory and written every 10 seconds, the accesses still in memory are written before the files are selected, so a file used seconds ago is not idle.
+The last use of a file is its last access or last download, whichever is later, or the time it was cached if that is later or the file was never used.
+With a maximum cache size the least recently used of the remaining files are deleted until the cache fits into it.
+A deleted file is recorded as `artifact.delete` in the audit log but fires no webhook,
+because caching a file fires none either and the content of the upstream did not change.
+A cached package version whose last file was deleted is removed together with the tags pointing to it, so the package lists only show what is cached.
+Most metadata documents of a remote repository (packuments, version lists, indexes) are stored apart from the files and follow `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`, the job does not touch them.
+A few are cached as files, e.g. the `maven-metadata.xml` of a Maven remote repository, and can expire like any cached file.
+Only the stale copy is lost that would be served while the upstream does not answer, because such a file is fetched again once its time to live passed anyway.
+The `dists/` indexes of a Debian remote repository are never deleted by the job and do not count towards the maximum size,
+because the repository drops them itself once the upstream published a new release, and without them pool files are streamed without caching.
+
+`version-retention` deletes old versions of the packages of a local repository.
+Generic repositories have no versions and the manifests of OCI repositories are handled by `oci-untagged-cleanup`, so the job does not apply to them.
+The last versions are the most recently uploaded ones, because the upload order is the same for every format while not every format has a version order.
+With `keep-last` and `max-age` both set a version is deleted only if it is neither among the last versions nor younger than the maximum age,
+because the rule that keeps a version should win over the rule that deletes it.
+With only one of them set that one decides, with none set nothing is deleted.
+A version is never deleted if it is the newest of its package, by upload and by the version order of the format
+(Maven, semver for npm, Cargo and NuGet, PEP 440, Go, and for Debian the order of `dpkg --compare-versions` with epoch, upstream version and revision),
+if a tag points to it (an npm dist tag like `latest`), or if it matches a keep pattern.
+Versions the order ranks equal to the highest one are all kept, because which of them is the newest is undefined.
+A package whose versions the version order can not compare keeps all of them.
+A keep pattern that is stored but no longer valid skips the repository with an error in the summary, the other repositories are cleaned as usual,
+because ignoring the patterns would delete exactly the versions they should keep.
+The versions of a Debian package are evaluated per distribution and component, the way the indexes group them,
+and a version file is only deleted from the distributions where it falls out of retention.
+A package therefore never disappears from a distribution because a newer version exists in another one, and the version itself is only deleted once none of its files is left.
+The time a version was uploaded to a distribution is its first file there.
+Maven snapshot versions follow their own rules instead of `keep-last` and `max-age`, because snapshots are rebuilt all the time and releases are not.
+The timestamped builds of a snapshot version beyond the last `snapshot-builds` are deleted with all their files, and a snapshot version without a new build for `snapshot-max-age` is deleted as a whole.
+The newest release and the newest snapshot version of a package are both kept, and a snapshot version always keeps its newest build.
+Each package is checked and cleaned in one transaction.
+Its versions are locked for update first and its tags are read afterwards, and setting a tag locks its version for share,
+so a tag set before the lock is seen and a tag set after it waits until the deletion is committed and is then not set on the deleted version.
+Before a version is deleted its files are read again, a version whose files changed since it was selected (an upload added a file) is skipped in this run and checked again in the next one.
+Files are deleted by path and the version only once none of its files is left, so a file uploaded at the same time is never deleted with it.
+The uploads and deletes of a Debian repository wait for the cleanup of a package, because they are serialized by the same repository lock.
+A deleted version is recorded as `package.delete` and its files as `artifact.delete` in the audit log and fires the matching webhooks.
+Maven metadata, npm packuments, the PyPI simple index, NuGet registrations, Cargo index lines, Debian indexes and Go version lists are generated from the stored versions,
+so they no longer list a deleted version right after the commit.
 
 ### Storage locations
 The content of the blobs is stored in storage locations, the database records which location holds which blob (table `blobs`).

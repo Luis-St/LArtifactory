@@ -72,15 +72,23 @@ public class PackageService {
 	
 	/**
 	 * Points the tag to the version, safe against a concurrent creation of the same tag.<br>
+	 * The row of the version is locked for share first, so a tag is never set on a version that a concurrent transaction deletes:
+	 * a deletion that locked the version for update first makes this wait and the tag is not set, a deletion that comes later sees the tag.<br>
+	 *
+	 * @return false if the version does not exist (any more) and the tag was not set
 	 */
-	private static void setTag(@NonNull SqlProvider sql, @NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
+	private static boolean setTag(@NonNull SqlProvider sql, @NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
+		if (sql.from(PACKAGE_VERSIONS).select().where(versionCondition(repository, packageName, version)).forShare().fetchOneOrNull() == null) {
+			return false;
+		}
 		SqlCondition condition = tagCondition(repository, packageName, tag);
 		if (sql.from(DIST_TAGS).update().set(TAG_VERSION, version).where(condition).execute() > 0) {
-			return;
+			return true;
 		}
 		if (sql.from(DIST_TAGS).insert(new DistTagEntity(repository, packageName, tag, version), TAG_REPOSITORY, TAG_PACKAGE, TAG_NAME).execute() == 0) {
 			sql.from(DIST_TAGS).update().set(TAG_VERSION, version).where(condition).execute();
 		}
+		return true;
 	}
 	
 	private static boolean deleteTag(@NonNull SqlProvider sql, @NonNull String repository, @NonNull String packageName, @NonNull String tag) throws SqlException {
@@ -251,12 +259,44 @@ public class PackageService {
 		return tags(work.sql(), repository, packageName);
 	}
 	
-	public void setTag(@NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
-		setTag(this.database, repository, packageName, tag, version);
+	/**
+	 * Points the tag to the version in a transaction of its own, the lock of the version is held until the tag is written.<br>
+	 *
+	 * @return false if the version does not exist (any more) and the tag was not set
+	 */
+	public boolean setTag(@NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
+		return this.database.inTransaction(transaction -> setTag(transaction, repository, packageName, tag, version));
 	}
 	
-	public void setTag(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
-		setTag(work.sql(), repository, packageName, tag, version);
+	/**
+	 * @return false if the version does not exist (any more) and the tag was not set
+	 */
+	public boolean setTag(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
+		return setTag(work.sql(), repository, packageName, tag, version);
+	}
+	
+	/**
+	 * Locks the versions of a package for update and returns them ordered by creation time, inside the transaction of a deletion.<br>
+	 * A tag can not be set on a locked version until the transaction ends, see {@link #setTag(UnitOfWork, String, String, String, String)},
+	 * and an upload that updates a version waits as well.<br>
+	 */
+	@NonNull
+	public List<PackageVersionEntity> lockVersions(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName) throws SqlException {
+		return work.sql().from(PACKAGE_VERSIONS).select()
+			.where(SqlCondition.allOf(Sql.equalTo(VERSION_REPOSITORY, repository), Sql.equalTo(VERSION_PACKAGE, packageName)))
+			.orderBy(VERSION_CREATED_AT.ascending())
+			.forUpdate()
+			.fetch();
+	}
+	
+	/**
+	 * Locks a version for update inside the transaction of a deletion, see {@link #lockVersions(UnitOfWork, String, String)}.<br>
+	 *
+	 * @return The version, null if it does not exist
+	 */
+	@Nullable
+	public PackageVersionEntity lockVersion(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String version) throws SqlException {
+		return work.sql().from(PACKAGE_VERSIONS).select().where(versionCondition(repository, packageName, version)).forUpdate().fetchOneOrNull();
 	}
 	
 	public boolean deleteTag(@NonNull String repository, @NonNull String packageName, @NonNull String tag) throws SqlException {

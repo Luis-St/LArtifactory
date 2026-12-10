@@ -79,6 +79,33 @@ public class MavenHandler extends PathRepositoryHandler {
 		return matches ? new Coordinates(groupId, artifactId, version, fileName) : null;
 	}
 	
+	/**
+	 * Returns the timestamp and the build number of a file of a timestamped snapshot build, e.g. of {@code lib-1.0-20260101.120000-3-sources.jar.sha1}
+	 * in the folder {@code 1.0-SNAPSHOT}, including its checksums and signatures.<br>
+	 *
+	 * @return The build, null for any other file, e.g. a release or a snapshot file without a timestamp
+	 */
+	@Nullable
+	public static SnapshotName snapshotName(@NonNull String path) {
+		Coordinates coordinates = parseCoordinates(path);
+		if (coordinates == null || !coordinates.isSnapshot()) {
+			return null;
+		}
+		String prefix = coordinates.artifactId() + "-" + coordinates.version().substring(0, coordinates.version().length() - "-SNAPSHOT".length()) + "-";
+		if (!coordinates.fileName().startsWith(prefix)) {
+			return null;
+		}
+		Matcher matcher = SNAPSHOT_FILE.matcher(coordinates.fileName().substring(prefix.length()));
+		if (!matcher.matches()) {
+			return null;
+		}
+		try {
+			return new SnapshotName(matcher.group(1), Integer.parseInt(matcher.group(2)));
+		} catch (NumberFormatException e) {
+			return null;
+		}
+	}
+	
 	@Override
 	@NonNull
 	public RepositoryType type() {
@@ -711,6 +738,11 @@ public class MavenHandler extends PathRepositoryHandler {
 	 * The coordinates and the packaging of a pom, each null if the pom does not declare it.<br>
 	 */
 	record Pom(@Nullable String groupId, @Nullable String artifactId, @Nullable String version, @Nullable String packaging) {}
+	
+	/**
+	 * The timestamp and the build number of a timestamped snapshot build, e.g. {@code 20260101.120000} and {@code 3}.<br>
+	 */
+	public record SnapshotName(@NonNull String timestamp, int buildNumber) {}
 	
 	private record SnapshotFile(@NonNull String timestamp, int buildNumber, @Nullable String classifier, @NonNull String extension, @NonNull FileEntity file) {}
 }

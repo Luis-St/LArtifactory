@@ -1728,7 +1728,7 @@
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "List the settings of a repository with their values (admin)",
-        "description" : "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance",
+        "description" : "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance and apply to the class and type of the repository",
         "operationId" : "listRepositorySettings",
         "parameters" : [ {
           "name" : "name",

@@ -94,9 +94,9 @@ public class JobScheduler implements AutoCloseable {
 		if (definition.perRepository()) {
 			// The repository settings of a job can only be changed while the job is enabled for the instance
 			repositoryEnabled = this.repositorySettings.register(Setting.flag(enabledKey(definition.name()), definition.label(), definition.label(), definition.description(), definition.repositoryEnabled()),
-				() -> Boolean.TRUE.equals(this.settings.get(enabled)));
+				() -> Boolean.TRUE.equals(this.settings.get(enabled)), definition.repositoryScope());
 			for (Setting<?> setting : definition.repositorySettings()) {
-				this.repositorySettings.register(setting, () -> Boolean.TRUE.equals(this.settings.get(enabled)));
+				this.repositorySettings.register(setting, () -> Boolean.TRUE.equals(this.settings.get(enabled)), definition.scopeOf(setting));
 			}
 		}
 		Job job = new Job(definition, enabled, interval, repositoryEnabled);

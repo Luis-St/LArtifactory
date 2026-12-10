@@ -39,8 +39,94 @@ public final class Versions {
 	 * Compares Go module versions, semantic versions with a leading {@code v}, the build suffix {@code +incompatible} is ignored like any build metadata.<br>
 	 */
 	public static final Comparator<String> GO = (first, second) -> compareSemver(stripV(first), stripV(second));
+	/**
+	 * Compares Debian package versions like {@code dpkg --compare-versions}: {@code [epoch:]upstream[-revision]}, the epoch numerically,
+	 * upstream version and revision with the algorithm of dpkg, where {@code ~} sorts before everything, even the end of the version.<br>
+	 */
+	public static final Comparator<String> DEBIAN = Versions::compareDebian;
 	
 	private Versions() {}
+	
+	private static int compareDebian(@NonNull String first, @NonNull String second) {
+		String[] a = splitDebian(first);
+		String[] b = splitDebian(second);
+		int result = new java.math.BigInteger(a[0]).compareTo(new java.math.BigInteger(b[0]));
+		if (result == 0) {
+			result = compareDebianPart(a[1], b[1]);
+		}
+		return result != 0 ? result : compareDebianPart(a[2], b[2]);
+	}
+	
+	/**
+	 * Splits a Debian version into epoch, upstream version and revision, a missing epoch is 0 and a missing revision is empty.<br>
+	 */
+	private static String @NonNull [] splitDebian(@NonNull String version) {
+		String rest = version.strip();
+		String epoch = "0";
+		int colon = rest.indexOf(':');
+		if (colon > 0 && rest.substring(0, colon).chars().allMatch(Character::isDigit)) {
+			epoch = rest.substring(0, colon);
+			rest = rest.substring(colon + 1);
+		}
+		int dash = rest.lastIndexOf('-');
+		return dash < 0 ? new String[] { epoch, rest, "" } : new String[] { epoch, rest.substring(0, dash), rest.substring(dash + 1) };
+	}
+	
+	/**
+	 * The algorithm {@code verrevcmp} of dpkg: alternating non-digit parts compared by {@link #debianOrder(char)} and digit parts compared numerically.<br>
+	 */
+	private static int compareDebianPart(@NonNull String a, @NonNull String b) {
+		int i = 0;
+		int j = 0;
+		while (i < a.length() || j < b.length()) {
+			while ((i < a.length() && !Character.isDigit(a.charAt(i))) || (j < b.length() && !Character.isDigit(b.charAt(j)))) {
+				int first = i < a.length() && !Character.isDigit(a.charAt(i)) ? debianOrder(a.charAt(i)) : 0;
+				int second = j < b.length() && !Character.isDigit(b.charAt(j)) ? debianOrder(b.charAt(j)) : 0;
+				if (first != second) {
+					return Integer.compare(first, second);
+				}
+				i++;
+				j++;
+			}
+			while (i < a.length() && a.charAt(i) == '0') {
+				i++;
+			}
+			while (j < b.length() && b.charAt(j) == '0') {
+				j++;
+			}
+			int firstDigit = 0;
+			while (i < a.length() && Character.isDigit(a.charAt(i)) && j < b.length() && Character.isDigit(b.charAt(j))) {
+				if (firstDigit == 0) {
+					firstDigit = a.charAt(i) - b.charAt(j);
+				}
+				i++;
+				j++;
+			}
+			if (i < a.length() && Character.isDigit(a.charAt(i))) {
+				return 1;
+			}
+			if (j < b.length() && Character.isDigit(b.charAt(j))) {
+				return -1;
+			}
+			if (firstDigit != 0) {
+				return Integer.signum(firstDigit);
+			}
+		}
+		return 0;
+	}
+	
+	/**
+	 * The order of a non-digit character in a Debian version: {@code ~} before the end of a part, the end before letters, letters before everything else.<br>
+	 */
+	private static int debianOrder(char c) {
+		if (c == '~') {
+			return -1;
+		}
+		if (Character.isLetter(c)) {
+			return c;
+		}
+		return c + 256;
+	}
 	
 	private static int compareMaven(@NonNull String first, @NonNull String second) {
 		return compareMavenItem(parseMaven(first), parseMaven(second));

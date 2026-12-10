@@ -102,6 +102,10 @@ public class OciHandler extends FormatHandler {
 	 * Set by the dispatcher for requests to the root {@code /v2/{repository}/...} api, the client side name then starts with the repository.<br>
 	 */
 	public static final String ROOT_ATTRIBUTE = "artifactory.ociRoot";
+	/**
+	 * The field of the metadata of a manifest version with the time a stored manifest was pushed again, the version keeps its creation time.<br>
+	 */
+	public static final String PUSHED_AT = "pushedAt";
 	public static final String API_VERSION_HEADER = "Docker-Distribution-API-Version";
 	public static final String API_VERSION = "registry/2.0";
 	public static final String OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json";
@@ -293,28 +297,70 @@ public class OciHandler extends FormatHandler {
 	 * @return The number of deleted blobs
 	 */
 	public static int collectGarbage(@NonNull Services services, @NonNull Duration minAge) throws SqlException {
-		Instant threshold = Instant.now().minus(minAge);
 		int deleted = 0;
 		for (RepositoryEntity repository : services.repositories().list()) {
-			if (!RepositoryType.OCI.id().equals(repository.type())) {
-				continue;
-			}
-			// Manifest pushes wait while the references are read and the blobs are deleted
-			Lock lock = REFERENCE_LOCKS.get(repository.name()).writeLock();
-			lock.lock();
-			try {
-				Set<String> referenced = referencedDigests(services, repository);
-				for (FileEntity file : services.artifacts().list(repository.name(), "blobs/sha256/")) {
-					String digest = "sha256:" + file.path().substring("blobs/sha256/".length());
-					if (file.createdAt().isBefore(threshold) && !referenced.contains(digest) && services.artifacts().delete(repository.name(), file.path())) {
-						deleted++;
-					}
-				}
-			} finally {
-				lock.unlock();
+			if (RepositoryType.OCI.id().equals(repository.type())) {
+				deleted += collectGarbage(services, repository, minAge);
 			}
 		}
 		return deleted;
+	}
+	
+	/**
+	 * Deletes the blobs of one OCI repository that no manifest references and that are older than the given age, e.g. the layers of the manifests
+	 * the cleanup of untagged manifests deleted.<br>
+	 *
+	 * @return The number of deleted blobs
+	 */
+	public static int collectGarbage(@NonNull Services services, @NonNull RepositoryEntity repository, @NonNull Duration minAge) throws SqlException {
+		Instant threshold = Instant.now().minus(minAge);
+		int deleted = 0;
+		// Manifest pushes wait while the references are read and the blobs are deleted, the lock is reentrant for a caller that holds it already
+		Lock lock = referenceLock(repository.name());
+		lock.lock();
+		try {
+			Set<String> referenced = referencedDigests(services, repository);
+			for (FileEntity file : services.artifacts().list(repository.name(), "blobs/sha256/")) {
+				String digest = "sha256:" + file.path().substring("blobs/sha256/".length());
+				if (file.createdAt().isBefore(threshold) && !referenced.contains(digest) && services.artifacts().delete(repository.name(), file.path())) {
+					deleted++;
+				}
+			}
+		} finally {
+			lock.unlock();
+		}
+		return deleted;
+	}
+	
+	/**
+	 * The lock that keeps manifest pushes, uploads and promotions into an OCI repository waiting while its references are read and changed,
+	 * e.g. by the blob garbage collection or the cleanup of untagged manifests. It is reentrant.<br>
+	 */
+	@NonNull
+	public static Lock referenceLock(@NonNull String repository) {
+		return REFERENCE_LOCKS.get(repository).writeLock();
+	}
+	
+	/**
+	 * Whether the media type is an index (manifest list), which lists manifests instead of blobs.<br>
+	 */
+	public static boolean isIndex(@Nullable String mediaType) {
+		return mediaType != null && INDEX_TYPES.contains(mediaType);
+	}
+	
+	/**
+	 * Returns the digests of the manifests an index lists.<br>
+	 */
+	@NonNull
+	public static List<String> indexedManifests(@NonNull JsonNode index) {
+		List<String> digests = new ArrayList<>();
+		for (JsonNode child : index.path("manifests")) {
+			String digest = Json.text(child, "digest");
+			if (digest != null && DIGEST.matcher(digest).matches()) {
+				digests.add(digest);
+			}
+		}
+		return digests;
 	}
 	
 	/**
@@ -739,7 +785,11 @@ public class OciHandler extends FormatHandler {
 			if (this.services.artifacts().get(work, repository.name(), path) == null) {
 				this.services.artifacts().put(work, repository.name(), path, blob, mediaType, image, digest, null, username(principal));
 			}
-			this.services.packages().ensure(work, repository.name(), image, digest, Json.write(metadata), username(principal));
+			if (!this.services.packages().ensure(work, repository.name(), image, digest, Json.write(metadata), username(principal))) {
+				// A push of a stored manifest restarts its minimum age for the cleanup of untagged manifests, so an index pushed right after it can rely on it
+				metadata.put(PUSHED_AT, Instant.now().toString());
+				this.services.packages().updateMetadata(work, repository.name(), image, digest, Json.write(metadata));
+			}
 			if (tag != null) {
 				this.services.packages().setTag(work, repository.name(), image, tag, digest);
 			}

@@ -52,6 +52,20 @@ class SettingTest {
 	}
 	
 	@Test
+	void textsCanBeCheckedFurther() {
+		Setting<String> text = Setting.text("patterns", "Group", "Label", "Description", null, 20, value -> {
+			if (value.contains(" ")) {
+				throw new IllegalArgumentException("must not contain spaces");
+			}
+			return value;
+		});
+		assertEquals("1.*,2.*", text.type().read(Json.parse("\" 1.*,2.* \"")));
+		assertEquals("must not contain spaces", assertThrows(IllegalArgumentException.class, () -> text.type().read(Json.parse("\"1.* 2.*\""))).getMessage());
+		assertEquals("1.*", text.valueOf("1.*"));
+		assertNull(text.valueOf("1 2"), "a stored value that fails the check falls back to the default");
+	}
+	
+	@Test
 	void storedValuesFallBackToTheDefault() {
 		Setting<Long> setting = Setting.number("limit", "Group", "Label", "Description", 5L, 1, 10, "");
 		assertEquals(5, setting.valueOf(null));

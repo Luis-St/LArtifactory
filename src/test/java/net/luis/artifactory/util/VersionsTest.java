@@ -92,4 +92,17 @@ class VersionsTest {
 		assertThrows(IllegalArgumentException.class, () -> Versions.normalizeNuGet("1.a.0"));
 		assertThrows(IllegalArgumentException.class, () -> Versions.normalizeNuGet("1.0.0.0.0"));
 	}
+	
+	@Test
+	void debianVersionsAreComparedLikeDpkg() {
+		List<String> ordered = List.of("0.9~rc1", "0.9", "0.9-1", "0.9-1ubuntu1", "0.9a", "0.9+dfsg", "0.10", "1.0~~", "1.0~", "1.0", "1.0-0.1", "1.0-1", "1.0-1+b1", "1.0-2", "1.0-10",
+			"1.00.1", "2.0", "1:0.1", "2:0.0.1");
+		for (int i = 0; i < ordered.size(); i++) {
+			for (int j = 0; j < ordered.size(); j++) {
+				assertEquals(Integer.signum(Integer.compare(i, j)), Integer.signum(Versions.DEBIAN.compare(ordered.get(i), ordered.get(j))), ordered.get(i) + " <> " + ordered.get(j));
+			}
+		}
+		assertEquals(0, Versions.DEBIAN.compare("1.0", "1.00"), "leading zeros of a number are ignored");
+		assertEquals(0, Versions.DEBIAN.compare("0:1.0", "1.0"), "a missing epoch is 0");
+	}
 }
