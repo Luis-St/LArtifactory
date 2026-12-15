@@ -25,8 +25,8 @@ RUN apt-get update \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& groupadd --system --gid 10001 artifactory \
 	&& useradd --system --uid 10001 --gid artifactory --home-dir /app --shell /usr/sbin/nologin artifactory \
-	&& mkdir -p /data \
-	&& chown artifactory:artifactory /data
+	&& mkdir -p /data /backups \
+	&& chown artifactory:artifactory /data /backups
 
 WORKDIR /app
 COPY --from=build /app/build/libs/*.jar app.jar
