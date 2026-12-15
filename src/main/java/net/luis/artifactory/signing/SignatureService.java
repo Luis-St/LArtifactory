@@ -52,6 +52,10 @@ public class SignatureService {
 	public static final Setting<String> POLICY = Setting.choice("signatures.policy", "Signatures", "Signature policy",
 		"off: signatures are not verified, verify: uploads are verified against the trusted keys and the result is shown, " +
 			"require: only files with a valid signature of a trusted key are accepted and served", Policy.OFF.id(), List.of(Policy.OFF.id(), Policy.VERIFY.id(), Policy.REQUIRE.id()));
+	/**
+	 * The most files whose stored results are read by their paths, see {@link #checkAll}.<br>
+	 */
+	private static final int MAX_LISTED_PATHS = 1000;
 	private final SqlDatabase database;
 	private final RepositorySettingsService repositorySettings;
 	private final TrustedKeyService trustedKeys;
@@ -230,16 +234,26 @@ public class SignatureService {
 	}
 	
 	/**
-	 * Verifies several files with detached signatures, the stored results below the prefix are read with one query,
+	 * Verifies several files with detached signatures, the stored results of the files are read with one query,
 	 * and only a file whose state changed is verified again, e.g. to filter the versions of generated metadata.<br>
+	 * Up to {@value #MAX_LISTED_PATHS} files the results are read by their paths, so a few files of a large repository (the files of one project) do not read
+	 * the results of the whole repository, more files read every result below the prefix instead of a query with that many parameters.<br>
 	 *
-	 * @param prefix A prefix of the paths of all files, it limits the stored results that are read
+	 * @param prefix A prefix of the paths of all files, it limits the stored results that are read for many files
 	 * @return The results by path of the file
 	 */
 	@NonNull
 	public Map<String, SignatureCheck> checkAll(@NonNull String repository, @NonNull String prefix, @NonNull List<Detached> files) throws SqlException {
+		if (files.isEmpty()) {
+			return new HashMap<>();
+		}
 		Map<String, SignatureCheckEntity> stored = new HashMap<>();
-		SqlCondition condition = prefix.isEmpty() ? Sql.equalTo(CHECK_REPOSITORY, repository) : SqlCondition.allOf(Sql.equalTo(CHECK_REPOSITORY, repository), Conditions.startsWith(CHECK_PATH, prefix));
+		SqlCondition condition;
+		if (files.size() <= MAX_LISTED_PATHS) {
+			condition = SqlCondition.allOf(Sql.equalTo(CHECK_REPOSITORY, repository), Sql.in(CHECK_PATH, files.stream().map(file -> file.file().path()).distinct().toArray(String[]::new)));
+		} else {
+			condition = prefix.isEmpty() ? Sql.equalTo(CHECK_REPOSITORY, repository) : SqlCondition.allOf(Sql.equalTo(CHECK_REPOSITORY, repository), Conditions.startsWith(CHECK_PATH, prefix));
+		}
 		for (SignatureCheckEntity entity : this.database.from(SIGNATURE_CHECKS).select().where(condition).fetch()) {
 			stored.put(entity.path(), entity);
 		}
