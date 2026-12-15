@@ -20,6 +20,7 @@ import net.luis.artifactory.handler.admin.*;
 import net.luis.artifactory.handler.format.OciHandler;
 import net.luis.artifactory.handler.format.RepositoryDispatcher;
 import net.luis.artifactory.http.*;
+import net.luis.artifactory.integrity.IntegrityService;
 import net.luis.artifactory.mail.MailSender;
 import net.luis.artifactory.mail.SmtpMailSender;
 import net.luis.artifactory.repository.*;
@@ -33,6 +34,7 @@ import net.luis.artifactory.signing.SignatureService;
 import net.luis.artifactory.signing.TrustedKeyService;
 import net.luis.artifactory.storage.*;
 import net.luis.artifactory.util.Json;
+import net.luis.artifactory.vulnerability.VulnerabilityService;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.audit.SqlAuditUserProvider;
 import net.luis.utils.io.database.exception.SqlException;
@@ -127,6 +129,11 @@ public class Application {
 		}
 		PermissionService permissionService = new PermissionService(database);
 		AuthService authService = new AuthService(userService, permissionService, tokenUsageService, serverConfig, auditService);
+		PackageService packageService = new PackageService(database);
+		ProxyService proxyService = new ProxyService(serverConfig.maxUploadSize());
+		JobScheduler scheduler = new JobScheduler(database, settings, repositorySettings, repositoryService);
+		IntegrityService integrity = new IntegrityService(database, artifactService, repositoryService, proxyService, auditService, webhookService, settings, repositorySettings);
+		VulnerabilityService vulnerabilities = new VulnerabilityService(database, settings, repositorySettings, packageService, artifactService, repositoryService, webhookService, scheduler);
 		Services services = new Services(
 			serverConfig,
 			userService,
@@ -137,14 +144,14 @@ public class Application {
 			tokenUsageService,
 			repositoryService,
 			artifactService,
-			new PackageService(database),
+			packageService,
 			new BodyReader(Math.min(serverConfig.maxBufferedUploadSize(), serverConfig.maxUploadSize() * 2), Runtime.getRuntime().maxMemory()),
 			auditService,
 			webhookService,
-			new ProxyService(serverConfig.maxUploadSize()),
+			proxyService,
 			settings,
 			repositorySettings,
-			new JobScheduler(database, settings, repositorySettings, repositoryService),
+			scheduler,
 			downloads,
 			documents,
 			storage,
@@ -152,6 +159,8 @@ public class Application {
 			storageSweeps,
 			new SigningKeys(serverConfig),
 			signatures,
+			integrity,
+			vulnerabilities,
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
@@ -159,6 +168,8 @@ public class Application {
 		RetentionJobs.register(services);
 		RepositoryDispatcher dispatcher = new RepositoryDispatcher(services);
 		services.scheduler().register(SignatureHandler.signatureJob(services, dispatcher));
+		services.scheduler().register(integrity.job());
+		services.scheduler().register(vulnerabilities.job());
 		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
 		services.scheduler().every("blob-deletions", BLOB_DELETION_INTERVAL, blobStore::processDeletions);
 		
@@ -171,7 +182,7 @@ public class Application {
 	
 	/**
 	 * Removes orphaned blobs in every storage location, the due source copies of migrated blobs, stale temporary files, expired sessions, expired audit entries, the download statistics of deleted files,
-	 * the documents of deleted versions and the signatures and signature results of deleted files.<br>
+	 * the documents of deleted versions, the signatures and signature results of deleted files, the integrity results of deleted files and the vulnerability results of deleted versions.<br>
 	 * Its interval defaults to {@code ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES}, administrators can change it and disable the job in the settings.<br>
 	 */
 	@NonNull
@@ -186,18 +197,21 @@ public class Application {
 			int statistics = services.downloads().prune();
 			int documents = services.documents().prune();
 			int signatures = services.signatures().prune();
+			int integrity = services.integrity().prune();
+			int vulnerabilities = services.vulnerabilities().prune();
 			services.auth().cleanup();
 			services.security().cleanup();
 			StringBuilder summary = new StringBuilder("Removed " + sweep.deleted() + " orphaned blobs, " + copies + " copies of migrated blobs, " + temporary + " temporary files, " + sessions
 				+ " expired sessions, " + ociBlobs + " unreferenced OCI blobs, "
-				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files, the documents of " + documents + " deleted versions and " + signatures + " signatures and signature results of deleted files");
+				+ audit + " expired audit entries, the statistics of " + statistics + " deleted files, the documents of " + documents + " deleted versions, " + signatures
+				+ " signatures and signature results of deleted files, " + integrity + " integrity results of deleted files and blobs and " + vulnerabilities + " vulnerability results of deleted versions");
 			// An unreachable storage location never fails the job, the other locations are swept and the summary names the skipped ones
 			if (!sweep.unreachable().isEmpty()) {
 				summary.append(". Skipped the unreachable storage locations ").append(String.join(", ", sweep.unreachable()));
 			}
 			return summary.toString();
-		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files, the documents of deleted versions "
-			+ "and the signatures and signature results of deleted files")
+		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files, the documents of deleted versions, "
+			+ "the signatures and signature results of deleted files, the integrity results of deleted files and the vulnerability results of deleted versions")
 			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
 			.build();
 	}
@@ -232,6 +246,8 @@ public class Application {
 		var uploadHandler = new UploadHandler(services, dispatcher);
 		var storageAdminHandler = new StorageAdminHandler(services);
 		var signatureHandler = new SignatureHandler(services, dispatcher);
+		var integrityHandler = new IntegrityHandler(services);
+		var vulnerabilityHandler = new VulnerabilityHandler(services);
 		
 		return Javalin.create(config -> {
 			config.startup.showJavalinBanner = false;
@@ -413,6 +429,12 @@ public class Application {
 			config.routes.delete("/api/repositories/{name}/trusted-keys/{fingerprint}", signatureHandler::remove);
 			config.routes.get("/api/repositories/{name}/signatures", signatureHandler::signatures);
 			config.routes.get("/api/repositories/{name}/signing-key", signatureHandler::signingKey);
+			config.routes.get("/api/repositories/{name}/integrity", integrityHandler::repository);
+			config.routes.post("/api/repositories/{name}/integrity/repair", integrityHandler::repair);
+			config.routes.get("/api/repositories/{name}/vulnerabilities", vulnerabilityHandler::version);
+			config.routes.post("/api/repositories/{name}/vulnerabilities/scan", vulnerabilityHandler::scan);
+			config.routes.get("/api/integrity", integrityHandler::list);
+			config.routes.get("/api/vulnerabilities", vulnerabilityHandler::list);
 			config.routes.get("/api/summary", browseHandler::summary);
 			config.routes.get("/api/packages", browseHandler::packages);
 			config.routes.get("/api/files", browseHandler::files);
@@ -495,6 +517,7 @@ public class Application {
 		public void stop() {
 			this.services.scheduler().close();
 			this.services.storageMigrations().close();
+			this.services.vulnerabilities().close();
 			this.app.stop();
 			// Downloads counted since the last flush would otherwise be lost
 			this.services.downloads().flush();

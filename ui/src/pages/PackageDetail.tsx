@@ -5,6 +5,7 @@ import {Icon} from '../components/icons';
 import {PromoteDialog} from '../components/promote';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
+import {VulnerabilityBadge} from '../components/vulnerabilities';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHeader, SnippetTabs, Spinner, Stat, Stats, TypeBadge} from '../components/ui';
 import {compareVersions, fileName, formatBytes, formatDate, formatDownloads, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
@@ -104,7 +105,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 		<>
 			<PageHeader
 				crumbs={crumbs}
-				title={<span className="cell-inline package-title">{pkg.name} <TypeBadge type={repo.type}/></span>}
+				title={<span className="cell-inline package-title">{pkg.name} <TypeBadge type={repo.type}/><VulnerabilityBadge summary={pkg.vulnerabilities}/></span>}
 				subtitle={<>Package in <a className="link" href={back.href}>{repositoryName}</a>{repo.description ? ` · ${repo.description}` : ''}</>}
 				actions={<>
 					{principal && repo.kind !== 'VIRTUAL' && <Button onClick={() => setPromoting(true)}><Icon name="promote" size={15}/>Promote</Button>}
@@ -159,6 +160,7 @@ export function PackageDetail({repositoryName, packageName, params}: { repositor
 												{version.version === latest && !oci && <Badge tone="accent">latest</Badge>}
 												{(tagsByVersion[version.version] ?? []).filter(tag => oci || tag !== 'latest').map(tag => <Badge key={tag} tone="accent">{tag}</Badge>)}
 												{version.yanked && <Badge tone="warning">{yankedLabel}</Badge>}
+												<VulnerabilityBadge summary={version.vulnerabilities}/>
 											</span>
 										</td>
 										<td className="muted nowrap" title={formatDate(version.createdAt)}>{formatRelative(version.createdAt)}</td>

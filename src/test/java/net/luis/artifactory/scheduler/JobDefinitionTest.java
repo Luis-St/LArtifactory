@@ -60,6 +60,19 @@ class JobDefinitionTest {
 	}
 	
 	@Test
+	void jobsPerRepositoryCanBeLimitedToSomeRepositories() {
+		Setting<Boolean> repair = Setting.flag("integrity.repair", "Integrity check", "Repair", "Description", true);
+		JobDefinition job = JobDefinition.builder("integrity-check", "Integrity check", TASK).perRepository(true)
+			.appliesTo(RepositoryScope.of(RepositoryClass.LOCAL, RepositoryClass.REMOTE)).repositorySetting(repair, RepositoryScope.of(RepositoryClass.REMOTE)).build();
+		assertTrue(job.repositoryScope().includes(RepositoryType.MAVEN, RepositoryClass.LOCAL));
+		assertFalse(job.repositoryScope().includes(RepositoryType.MAVEN, RepositoryClass.VIRTUAL));
+		assertEquals(1, job.repositorySettings().size());
+		assertTrue(job.scopeOf(repair).includes(RepositoryType.MAVEN, RepositoryClass.REMOTE));
+		assertFalse(job.scopeOf(repair).includes(RepositoryType.MAVEN, RepositoryClass.LOCAL));
+		assertTrue(JobDefinition.builder("check", "Label", TASK).build().repositoryScope().includes(RepositoryType.GENERIC, RepositoryClass.VIRTUAL), "a job without scope applies to every repository");
+	}
+	
+	@Test
 	void namesAndIntervalsAreValidated() {
 		assertThrows(IllegalArgumentException.class, () -> JobDefinition.builder("Integrity Check", "Label", TASK).build());
 		assertThrows(IllegalArgumentException.class, () -> JobDefinition.builder("check", "Label", TASK).interval(Duration.ofSeconds(30)).build());

@@ -76,6 +76,8 @@ public class AuditService {
 	public static final String STORAGE_SWEEP = "storage.sweep";
 	public static final String TRUSTED_KEY_ADD = "repository.key.add";
 	public static final String TRUSTED_KEY_REMOVE = "repository.key.remove";
+	public static final String INTEGRITY_PROBLEM = "integrity.problem";
+	public static final String INTEGRITY_REPAIR = "integrity.repair";
 	//endregion
 	
 	/**

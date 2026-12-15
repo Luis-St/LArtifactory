@@ -5,6 +5,7 @@ import {Icon} from '../components/icons';
 import {PromoteDialog} from '../components/promote';
 import {Select} from '../components/Select';
 import {SignaturesCard} from '../components/signatures';
+import {VulnerabilitiesCard, VulnerabilityBadge} from '../components/vulnerabilities';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHeader, SnippetTabs, Spinner, Stat, Stats, TypeBadge} from '../components/ui';
 import {compareVersions, formatBytes, formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
@@ -106,7 +107,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 		<>
 			<PageHeader
 				crumbs={crumbs}
-				title={<span className="cell-inline package-title">{pkg.name} <Badge tone="accent">{versionLabel(version)}</Badge> <TypeBadge type={repo.type}/></span>}
+				title={<span className="cell-inline package-title">{pkg.name} <Badge tone="accent">{versionLabel(version)}</Badge> <TypeBadge type={repo.type}/><VulnerabilityBadge summary={entry.vulnerabilities}/></span>}
 				subtitle={<>{oci ? 'Manifest' : 'Version'} of <a className="link" href={packageHref}>{pkg.name}</a> in <a className="link" href={href('repositories', repositoryName)}>{repositoryName}</a></>}
 				actions={
 					<>
@@ -149,6 +150,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 							: !files.data ? <Spinner/>
 								: <FileBrowser key={version} repository={repo} files={versionFiles} root={root} rootLabel={versionLabel(version)}/>}
 					</Card>
+					<VulnerabilitiesCard repository={repo} packageName={pkg.name} version={version}/>
 					<SignaturesCard repository={repo} packageName={pkg.name} version={version}/>
 					<DocumentsCard repository={repo} target={{packageName: pkg.name, version}}/>
 				</div>

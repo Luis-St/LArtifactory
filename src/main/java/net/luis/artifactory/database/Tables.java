@@ -311,6 +311,58 @@ public final class Tables {
 	public static final SqlColumn<SignatureCheckEntity, Instant> CHECK_CHECKED_AT = SIGNATURE_CHECKS.column("checked_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SignatureCheckEntity::checkedAt, SqlColumnBuilder::notNull);
 	public static final SqlCompositePrimaryKey<SignatureCheckEntity> CHECK_PK = SIGNATURE_CHECKS.compositePrimaryKey(CHECK_REPOSITORY, CHECK_PATH);
 	
+	public static final SqlTable<BlobCheckEntity> BLOB_CHECKS = SqlTable.create(BlobCheckEntity.class, "blob_checks");
+	public static final SqlColumn<BlobCheckEntity, String> BLOB_CHECK_SHA256 = BLOB_CHECKS.column("sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), BlobCheckEntity::sha256, col -> col.primaryKey().notNull());
+	public static final SqlColumn<BlobCheckEntity, String> BLOB_CHECK_STATUS = BLOB_CHECKS.column("status", SqlTypes.STRING.configure(SqlParameter.length(16)), BlobCheckEntity::status, SqlColumnBuilder::notNull);
+	public static final SqlColumn<BlobCheckEntity, Long> BLOB_CHECK_SIZE = BLOB_CHECKS.column("size", SqlTypes.LONG, BlobCheckEntity::size);
+	public static final SqlColumn<BlobCheckEntity, String> BLOB_CHECK_ACTUAL_SHA256 = BLOB_CHECKS.column("actual_sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), BlobCheckEntity::actualSha256);
+	public static final SqlColumn<BlobCheckEntity, Instant> BLOB_CHECK_CHECKED_AT = BLOB_CHECKS.column("checked_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), BlobCheckEntity::checkedAt, SqlColumnBuilder::notNull);
+	
+	public static final SqlTable<IntegrityProblemEntity> INTEGRITY_PROBLEMS = SqlTable.create(IntegrityProblemEntity.class, "integrity_problems");
+	public static final SqlColumn<IntegrityProblemEntity, String> PROBLEM_REPOSITORY = INTEGRITY_PROBLEMS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), IntegrityProblemEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<IntegrityProblemEntity, String> PROBLEM_PATH = INTEGRITY_PROBLEMS.column("path", SqlTypes.STRING.configure(SqlParameter.length(1024)), IntegrityProblemEntity::path, col -> col.primaryKey().notNull());
+	public static final SqlColumn<IntegrityProblemEntity, String> PROBLEM_SHA256 = INTEGRITY_PROBLEMS.column("sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), IntegrityProblemEntity::sha256, SqlColumnBuilder::notNull);
+	public static final SqlColumn<IntegrityProblemEntity, String> PROBLEM_KIND = INTEGRITY_PROBLEMS.column("kind", SqlTypes.STRING.configure(SqlParameter.length(16)), IntegrityProblemEntity::kind, SqlColumnBuilder::notNull);
+	public static final SqlColumn<IntegrityProblemEntity, Long> PROBLEM_EXPECTED_SIZE = INTEGRITY_PROBLEMS.column("expected_size", SqlTypes.LONG, IntegrityProblemEntity::expectedSize, SqlColumnBuilder::notNull);
+	public static final SqlColumn<IntegrityProblemEntity, Long> PROBLEM_ACTUAL_SIZE = INTEGRITY_PROBLEMS.column("actual_size", SqlTypes.LONG, IntegrityProblemEntity::actualSize);
+	public static final SqlColumn<IntegrityProblemEntity, String> PROBLEM_ACTUAL_SHA256 = INTEGRITY_PROBLEMS.column("actual_sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), IntegrityProblemEntity::actualSha256);
+	public static final SqlColumn<IntegrityProblemEntity, Instant> PROBLEM_DETECTED_AT = INTEGRITY_PROBLEMS.column("detected_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), IntegrityProblemEntity::detectedAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<IntegrityProblemEntity, Instant> PROBLEM_CHECKED_AT = INTEGRITY_PROBLEMS.column("checked_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), IntegrityProblemEntity::checkedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<IntegrityProblemEntity> PROBLEM_PK = INTEGRITY_PROBLEMS.compositePrimaryKey(PROBLEM_REPOSITORY, PROBLEM_PATH);
+	
+	public static final SqlTable<OsvVulnerabilityEntity> OSV_VULNERABILITIES = SqlTable.create(OsvVulnerabilityEntity.class, "osv_vulnerabilities");
+	public static final SqlColumn<OsvVulnerabilityEntity, String> OSV_ID = OSV_VULNERABILITIES.column("id", SqlTypes.STRING.configure(SqlParameter.length(128)), OsvVulnerabilityEntity::id, col -> col.primaryKey().notNull());
+	public static final SqlColumn<OsvVulnerabilityEntity, String> OSV_MODIFIED = OSV_VULNERABILITIES.column("modified", SqlTypes.STRING.configure(SqlParameter.length(64)), OsvVulnerabilityEntity::modified, SqlColumnBuilder::notNull);
+	public static final SqlColumn<OsvVulnerabilityEntity, String> OSV_DATA = OSV_VULNERABILITIES.column("data", SqlTypes.TEXT, OsvVulnerabilityEntity::data, SqlColumnBuilder::notNull);
+	public static final SqlColumn<OsvVulnerabilityEntity, Instant> OSV_FETCHED_AT = OSV_VULNERABILITIES.column("fetched_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), OsvVulnerabilityEntity::fetchedAt, SqlColumnBuilder::notNull);
+	
+	public static final SqlTable<VulnerabilityScanEntity> VULNERABILITY_SCANS = SqlTable.create(VulnerabilityScanEntity.class, "vulnerability_scans");
+	public static final SqlColumn<VulnerabilityScanEntity, String> SCAN_REPOSITORY = VULNERABILITY_SCANS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), VulnerabilityScanEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityScanEntity, String> SCAN_PACKAGE = VULNERABILITY_SCANS.column("package_name", SqlTypes.STRING.configure(SqlParameter.length(256)), VulnerabilityScanEntity::packageName, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityScanEntity, String> SCAN_VERSION = VULNERABILITY_SCANS.column("version", SqlTypes.STRING.configure(SqlParameter.length(128)), VulnerabilityScanEntity::version, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityScanEntity, String> SCAN_ECOSYSTEM = VULNERABILITY_SCANS.column("ecosystem", SqlTypes.STRING.configure(SqlParameter.length(64)), VulnerabilityScanEntity::ecosystem);
+	public static final SqlColumn<VulnerabilityScanEntity, Instant> SCAN_SCANNED_AT = VULNERABILITY_SCANS.column("scanned_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityScanEntity::scannedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<VulnerabilityScanEntity> SCAN_PK = VULNERABILITY_SCANS.compositePrimaryKey(SCAN_REPOSITORY, SCAN_PACKAGE, SCAN_VERSION);
+	
+	public static final SqlTable<VulnerabilityFindingEntity> VULNERABILITY_FINDINGS = SqlTable.create(VulnerabilityFindingEntity.class, "vulnerability_findings");
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_REPOSITORY = VULNERABILITY_FINDINGS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), VulnerabilityFindingEntity::repository, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_PACKAGE = VULNERABILITY_FINDINGS.column("package_name", SqlTypes.STRING.configure(SqlParameter.length(256)), VulnerabilityFindingEntity::packageName, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_VERSION = VULNERABILITY_FINDINGS.column("version", SqlTypes.STRING.configure(SqlParameter.length(128)), VulnerabilityFindingEntity::version, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_ID = VULNERABILITY_FINDINGS.column("vulnerability_id", SqlTypes.STRING.configure(SqlParameter.length(128)), VulnerabilityFindingEntity::vulnerabilityId, col -> col.primaryKey().notNull());
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_ALIASES = VULNERABILITY_FINDINGS.column("aliases", SqlTypes.TEXT, VulnerabilityFindingEntity::aliases, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_SUMMARY = VULNERABILITY_FINDINGS.column("summary", SqlTypes.TEXT, VulnerabilityFindingEntity::summary, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_SEVERITY = VULNERABILITY_FINDINGS.column("severity", SqlTypes.STRING.configure(SqlParameter.length(16)), VulnerabilityFindingEntity::severity, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, Long> FINDING_RANK = VULNERABILITY_FINDINGS.column("severity_rank", SqlTypes.LONG, VulnerabilityFindingEntity::rank, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, Double> FINDING_SCORE = VULNERABILITY_FINDINGS.column("score", SqlTypes.DOUBLE, VulnerabilityFindingEntity::score);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_VECTOR = VULNERABILITY_FINDINGS.column("vector", SqlTypes.STRING.configure(SqlParameter.length(256)), VulnerabilityFindingEntity::vector);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_AFFECTED = VULNERABILITY_FINDINGS.column("affected", SqlTypes.TEXT, VulnerabilityFindingEntity::affected, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_FIXED = VULNERABILITY_FINDINGS.column("fixed", SqlTypes.TEXT, VulnerabilityFindingEntity::fixed, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_REFERENCES = VULNERABILITY_FINDINGS.column("references_json", SqlTypes.TEXT, VulnerabilityFindingEntity::references, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, Instant> FINDING_FIRST_SEEN_AT = VULNERABILITY_FINDINGS.column("first_seen_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityFindingEntity::firstSeenAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, Instant> FINDING_LAST_SEEN_AT = VULNERABILITY_FINDINGS.column("last_seen_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityFindingEntity::lastSeenAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<VulnerabilityFindingEntity, Instant> FINDING_RESOLVED_AT = VULNERABILITY_FINDINGS.column("resolved_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityFindingEntity::resolvedAt);
+	public static final SqlCompositePrimaryKey<VulnerabilityFindingEntity> FINDING_PK = VULNERABILITY_FINDINGS.compositePrimaryKey(FINDING_REPOSITORY, FINDING_PACKAGE, FINDING_VERSION, FINDING_ID);
+	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>
 	 * Every later schema change (new tables, columns, indexes) is a migration in {@link Migrations}.<br>

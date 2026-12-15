@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type HostKey, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -225,6 +225,15 @@ export const api = {
 			distribution?: string;
 			component?: string;
 		}) => request<PromoteResult>('POST', `/api/repositories/${enc(name)}/promote`, body),
+		// The vulnerabilities of a version, a virtual repository answers with those of its members
+		versionVulnerabilities: (name: string, packageName: string, version: string) => request<VersionVulnerabilities>('GET', `/api/repositories/${enc(name)}/vulnerabilities${query({package: packageName, version})}`),
+		scanVulnerabilities: (name: string, packageName: string, version: string) => request<VersionVulnerabilities>('POST', `/api/repositories/${enc(name)}/vulnerabilities/scan`, {packageName, version}),
+		// The files the integrity check found damaged, administrators only
+		integrityProblems: (filter: { repository?: string; kind?: IntegrityKind }, page: { offset: number; limit: number }) => requestPage<IntegrityProblem>(filter.repository
+			? `/api/repositories/${enc(filter.repository)}/integrity` : '/api/integrity', {kind: filter.kind, ...page}),
+		repairIntegrity: (name: string, path: string, action: 'verify' | 'refetch' | 'delete') => request<{ problem: IntegrityProblem | null }>('POST', `/api/repositories/${enc(name)}/integrity/repair`, {path, action}),
+	vulnerabilities: (filter: { repository?: string; type?: string; severity?: string; state?: string; q?: string }, page: { offset: number; limit: number }) =>
+		requestPage<VulnerabilityFinding>('/api/vulnerabilities', {...filter, ...page}),
 	summary: (repository?: string) => request<Summary>('GET', `/api/summary${query({repository})}`),
 	allPackages: (filter: { type?: string; repository?: string; q?: string }, page: PageRequest) => requestPage<PackageSummary>('/api/packages', {...filter, ...page}),
 	allFiles: (filter: { type?: string; repository?: string; q?: string }, page: PageRequest) => requestPage<FileEntry>('/api/files', {...filter, ...page}),

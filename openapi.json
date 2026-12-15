@@ -813,6 +813,67 @@
         }
       }
     },
+    "/api/integrity" : {
+      "get" : {
+        "tags" : [ "Integrity" ],
+        "summary" : "List the files of all repositories whose stored content does not match their record (admin)",
+        "description" : "The problems the integrity check found and has not seen resolved, the newest first",
+        "operationId" : "listIntegrityProblems",
+        "parameters" : [ {
+          "name" : "repository",
+          "in" : "query",
+          "description" : "Only problems of this repository",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "kind",
+          "in" : "query",
+          "description" : "missing, unreadable, size or digest",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "offset",
+          "in" : "query",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Default 100, at most 500",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/IntegrityProblemResponse"
+                  }
+                }
+              }
+            },
+            "headers" : {
+              "X-Total-Count" : {
+                "schema" : {
+                  "type" : "integer",
+                  "format" : "int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs" : {
       "get" : {
         "tags" : [ "Settings" ],
@@ -1491,6 +1552,143 @@
                 "schema" : {
                   "type" : "integer",
                   "format" : "int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/integrity" : {
+      "get" : {
+        "tags" : [ "Integrity" ],
+        "summary" : "List the files of a repository whose stored content does not match their record (admin)",
+        "operationId" : "listRepositoryIntegrityProblems",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "kind",
+          "in" : "query",
+          "description" : "missing, unreadable, size or digest",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "offset",
+          "in" : "query",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Default 100, at most 500",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/IntegrityProblemResponse"
+                  }
+                }
+              }
+            },
+            "headers" : {
+              "X-Total-Count" : {
+                "schema" : {
+                  "type" : "integer",
+                  "format" : "int64"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/integrity/repair" : {
+      "post" : {
+        "tags" : [ "Integrity" ],
+        "summary" : "Repair a file the integrity check reported (admin)",
+        "description" : "verify reads the file again now, refetch fetches a cached file of a remote repository from the upstream again (Maven and generic repositories restore it right away, the other formats drop the cached copy so the next request fetches it), delete deletes the file. The repair is recorded in the audit log",
+        "operationId" : "repairIntegrityProblem",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/IntegrityRepairRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IntegrityRepairResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502" : {
+            "description" : "Bad Gateway",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -2183,6 +2381,125 @@
           },
           "507" : {
             "description" : "Insufficient Storage",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/vulnerabilities" : {
+      "get" : {
+        "tags" : [ "Vulnerabilities" ],
+        "summary" : "The vulnerabilities of a package version",
+        "description" : "The open and the resolved findings with their references, the time of the last scan and the OSV ecosystem the version was queried in. A virtual repository returns the findings of the version in its readable members",
+        "operationId" : "getVersionVulnerabilities",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "package",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "version",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/VersionVulnerabilitiesResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/repositories/{name}/vulnerabilities/scan" : {
+      "post" : {
+        "tags" : [ "Vulnerabilities" ],
+        "summary" : "Scan a package version for vulnerabilities now (admin)",
+        "description" : "Asks OSV.dev for the vulnerabilities of the version right away, the scan has to be enabled for the instance and the repository",
+        "operationId" : "scanVersionVulnerabilities",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/VulnerabilityScanRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/VersionVulnerabilitiesResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502" : {
+            "description" : "Bad Gateway",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -3382,6 +3699,88 @@
         }
       }
     },
+    "/api/vulnerabilities" : {
+      "get" : {
+        "tags" : [ "Vulnerabilities" ],
+        "summary" : "List the vulnerabilities of the package versions of all readable repositories, the most severe first",
+        "description" : "A virtual repository as filter lists the findings of its readable members. Vulnerabilities below the minimum severity of their repository are left out",
+        "operationId" : "listVulnerabilities",
+        "parameters" : [ {
+          "name" : "repository",
+          "in" : "query",
+          "description" : "Only vulnerabilities of this repository, or of the members of this virtual repository",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "description" : "Only vulnerabilities of repositories of this type",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "severity",
+          "in" : "query",
+          "description" : "The lowest severity: low, medium, high or critical",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "state",
+          "in" : "query",
+          "description" : "open (default), resolved or all",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "q",
+          "in" : "query",
+          "description" : "Filter by package name or vulnerability id",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "offset",
+          "in" : "query",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Default 50, at most 500",
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/VulnerabilityFindingResponse"
+                  }
+                }
+              }
+            },
+            "headers" : {
+              "X-Total-Count" : {
+                "schema" : {
+                  "type" : "integer",
+                  "format" : "int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/webhooks" : {
       "get" : {
         "tags" : [ "Webhooks" ],
@@ -3866,6 +4265,17 @@
           }
         }
       },
+      "IntegrityRepairRequest" : {
+        "type" : "object",
+        "properties" : {
+          "path" : {
+            "type" : "string"
+          },
+          "action" : {
+            "type" : "string"
+          }
+        }
+      },
       "MfaVerifyRequest" : {
         "type" : "object",
         "properties" : {
@@ -4124,6 +4534,17 @@
           }
         }
       },
+      "VulnerabilityScanRequest" : {
+        "type" : "object",
+        "properties" : {
+          "packageName" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          }
+        }
+      },
       "AccountSecurityResponse" : {
         "type" : "object",
         "properties" : {
@@ -4320,6 +4741,54 @@
         },
         "required" : [ "port" ]
       },
+      "IntegrityProblemResponse" : {
+        "type" : "object",
+        "properties" : {
+          "repository" : {
+            "type" : "string"
+          },
+          "path" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "sha256" : {
+            "type" : "string"
+          },
+          "expectedSize" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "actualSize" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "actualSha256" : {
+            "type" : "string"
+          },
+          "detectedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "checkedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "refetchable" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "expectedSize", "refetchable" ]
+      },
+      "IntegrityRepairResponse" : {
+        "type" : "object",
+        "properties" : {
+          "problem" : {
+            "$ref" : "#/components/schemas/IntegrityProblemResponse"
+          }
+        }
+      },
       "JobResponse" : {
         "type" : "object",
         "properties" : {
@@ -4452,6 +4921,9 @@
           "lastDownloadedAt" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "vulnerabilities" : {
+            "$ref" : "#/components/schemas/VulnerabilitySummaryResponse"
           }
         },
         "required" : [ "downloads" ]
@@ -4481,6 +4953,9 @@
           "lastDownloadedAt" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "vulnerabilities" : {
+            "$ref" : "#/components/schemas/VulnerabilitySummaryResponse"
           }
         },
         "required" : [ "downloads" ]
@@ -4508,6 +4983,9 @@
           "lastDownloadedAt" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "vulnerabilities" : {
+            "$ref" : "#/components/schemas/VulnerabilitySummaryResponse"
           }
         },
         "required" : [ "yanked", "downloads" ]
@@ -4555,6 +5033,9 @@
           "lastDownloadedAt" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "vulnerabilities" : {
+            "$ref" : "#/components/schemas/VulnerabilitySummaryResponse"
           }
         },
         "required" : [ "files", "size", "downloads" ]
@@ -5478,6 +5959,145 @@
           }
         },
         "required" : [ "admin", "mfaEnabled" ]
+      },
+      "VersionVulnerabilitiesResponse" : {
+        "type" : "object",
+        "properties" : {
+          "scanned" : {
+            "type" : "boolean"
+          },
+          "scannedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "ecosystem" : {
+            "type" : "string"
+          },
+          "minSeverity" : {
+            "type" : "string"
+          },
+          "findings" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/VulnerabilityFindingResponse"
+            }
+          }
+        },
+        "required" : [ "scanned" ]
+      },
+      "VulnerabilityFindingResponse" : {
+        "type" : "object",
+        "properties" : {
+          "repository" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "packageName" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "aliases" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "summary" : {
+            "type" : "string"
+          },
+          "severity" : {
+            "type" : "string"
+          },
+          "score" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "vector" : {
+            "type" : "string"
+          },
+          "affected" : {
+            "type" : "string"
+          },
+          "fixed" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "references" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Reference"
+            }
+          },
+          "firstSeenAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "lastSeenAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "resolvedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "Reference" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "url" : {
+            "type" : "string"
+          }
+        }
+      },
+      "VulnerabilitySummaryResponse" : {
+        "type" : "object",
+        "properties" : {
+          "critical" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "high" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "medium" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "low" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "unknown" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "total" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "highest" : {
+            "type" : "string"
+          },
+          "scannedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        },
+        "required" : [ "critical", "high", "medium", "low", "unknown", "total" ]
       },
       "WebhookDeliveryResponse" : {
         "type" : "object",

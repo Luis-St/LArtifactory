@@ -12,6 +12,8 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 import static net.luis.artifactory.database.Tables.*;
 
@@ -22,9 +24,31 @@ import static net.luis.artifactory.database.Tables.*;
 public class PackageService {
 	
 	private final SqlDatabase database;
+	private final List<Consumer<PackageVersionEntity>> created = new CopyOnWriteArrayList<>();
+	private final List<Consumer<PackageVersionEntity>> deleted = new CopyOnWriteArrayList<>();
 	
 	public PackageService(@NonNull SqlDatabase database) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
+	}
+	
+	/**
+	 * Calls the listener with every new version once the transaction that created it was committed, e.g. to scan it for vulnerabilities.<br>
+	 */
+	public void onCreated(@NonNull Consumer<PackageVersionEntity> listener) {
+		this.created.add(Objects.requireNonNull(listener, "Listener must not be null"));
+	}
+	
+	/**
+	 * Calls the listener with every deleted version once the transaction that deleted it was committed, only the key of the version is set.<br>
+	 */
+	public void onDeleted(@NonNull Consumer<PackageVersionEntity> listener) {
+		this.deleted.add(Objects.requireNonNull(listener, "Listener must not be null"));
+	}
+	
+	private void notify(@NonNull UnitOfWork work, @NonNull List<Consumer<PackageVersionEntity>> listeners, @NonNull PackageVersionEntity entity) {
+		if (!listeners.isEmpty()) {
+			work.afterCommit(() -> listeners.forEach(listener -> listener.accept(entity)));
+		}
 	}
 	
 	@Nullable
@@ -212,6 +236,7 @@ public class PackageService {
 	public PackageVersionEntity create(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String version, @NonNull String metadata, @Nullable String createdBy) throws SqlException {
 		PackageVersionEntity entity = new PackageVersionEntity(repository, packageName, version, metadata, false, Instant.now(), createdBy);
 		work.sql().from(PACKAGE_VERSIONS).insert(entity).execute();
+		this.notify(work, this.created, entity);
 		return entity;
 	}
 	
@@ -222,7 +247,11 @@ public class PackageService {
 	 */
 	public boolean ensure(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String version, @NonNull String metadata, @Nullable String createdBy) throws SqlException {
 		PackageVersionEntity entity = new PackageVersionEntity(repository, packageName, version, metadata, false, Instant.now(), createdBy);
-		return work.sql().from(PACKAGE_VERSIONS).insert(entity, VERSION_REPOSITORY, VERSION_PACKAGE, VERSION_VERSION).execute() > 0;
+		boolean inserted = work.sql().from(PACKAGE_VERSIONS).insert(entity, VERSION_REPOSITORY, VERSION_PACKAGE, VERSION_VERSION).execute() > 0;
+		if (inserted) {
+			this.notify(work, this.created, entity);
+		}
+		return inserted;
 	}
 	
 	/**
@@ -262,7 +291,11 @@ public class PackageService {
 	}
 	
 	public boolean delete(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String version) throws SqlException {
-		return work.sql().from(PACKAGE_VERSIONS).delete().where(versionCondition(repository, packageName, version)).execute() > 0;
+		boolean removed = work.sql().from(PACKAGE_VERSIONS).delete().where(versionCondition(repository, packageName, version)).execute() > 0;
+		if (removed) {
+			this.notify(work, this.deleted, new PackageVersionEntity(repository, packageName, version, "{}", false, Instant.now(), null));
+		}
+		return removed;
 	}
 	
 	@NonNull

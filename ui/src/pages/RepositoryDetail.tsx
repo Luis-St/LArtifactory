@@ -17,8 +17,10 @@ import {Pagination, usePaging, useServerPaging} from '../components/paging';
 import {groupSettings, QuotaMeter, SettingsCard} from '../components/settings';
 import {GrantForm, SubjectBadge} from '../components/grants';
 import {SigningKeyCard, TrustedKeysCard, verifiesSignatures} from '../components/signatures';
+import {showsVulnerabilities, VulnerabilityBadge, VulnerabilityList} from '../components/vulnerabilities';
+import {IntegrityProblems} from '../components/integrity';
 
-type Tab = 'packages' | 'files' | 'setup' | 'settings' | 'access';
+type Tab = 'packages' | 'files' | 'vulnerabilities' | 'integrity' | 'setup' | 'settings' | 'access';
 type BrowserColumn = 'name' | 'size' | 'downloads' | 'uploaded';
 
 /**
@@ -68,7 +70,9 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 	const tabs: { id: Tab; label: ReactNode }[] = [
 		...(isGeneric ? [] : [{id: 'packages' as Tab, label: <>Packages {stats && <span className="tab-count">{stats.packages}</span>}</>}]),
 		{id: 'files', label: <>Files {stats && <span className="tab-count">{stats.files}</span>}</>},
+		...(showsVulnerabilities(repo) ? [{id: 'vulnerabilities' as Tab, label: 'Vulnerabilities'}] : []),
 		{id: 'setup', label: 'Client setup'},
+		...(admin && repo.kind !== 'VIRTUAL' ? [{id: 'integrity' as Tab, label: 'Integrity'}] : []),
 		...(admin ? [{id: 'access' as Tab, label: 'Access'}, {id: 'settings' as Tab, label: 'Settings'}] : []),
 	];
 	
@@ -110,6 +114,8 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 			<div className="fade-in" key={tab}>
 				{tab === 'packages' && <PackageList repository={repo} selected={params.get('package')} onChanged={changed}/>}
 				{tab === 'files' && <FileBrowser repository={repo} onChanged={changed}/>}
+				{tab === 'vulnerabilities' && showsVulnerabilities(repo) && <VulnerabilityList repository={repo}/>}
+				{tab === 'integrity' && admin && repo.kind !== 'VIRTUAL' && <IntegrityProblems repository={repo}/>}
 				{tab === 'setup' && <Setup repository={repo}/>}
 				{tab === 'settings' && admin && <Settings repository={repo} used={stats?.size} onSaved={repository.reload}/>}
 				{tab === 'access' && admin && <RepositoryAccess repository={repo}/>}
@@ -202,6 +208,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 				<span className="chevron" aria-hidden><Icon name="chevron-right" size={16}/></span>
 				<span className="name strong package-name">{pkg.name}</span>
 				{latest && <Badge tone="accent">{latest}</Badge>}
+				<VulnerabilityBadge summary={pkg.vulnerabilities}/>
 				<span className="package-meta muted small">
 					{pkg.versions.length} {pkg.versions.length === 1 ? 'version' : 'versions'}{detail.data ? ` · ${formatBytes(files.reduce((sum, file) => sum + file.size, 0))}` : ''} · {formatDownloads(pkg.downloads)}
 				</span>
@@ -229,6 +236,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 											<span className={`mono${version.yanked ? ' strike' : ''}`} title={version.version}>{versionLabel(version.version)}</span>
 											{version.yanked && <Badge tone="warning">{yankedLabel}</Badge>}
 											{(tagsByVersion[version.version] ?? []).map(tag => <Badge key={tag} tone="accent">{tag}</Badge>)}
+											<VulnerabilityBadge summary={version.vulnerabilities}/>
 										</span>
 									</td>
 									<td className="muted shrink" title={formatDate(version.createdAt)}>{formatRelative(version.createdAt)}</td>

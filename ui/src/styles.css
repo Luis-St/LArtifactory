@@ -4106,3 +4106,31 @@ span.upload-error {
 	visibility: hidden;
 	pointer-events: none;
 }
+
+/* Vulnerabilities: the id with its aliases below it, resolved findings stay visible but fade out */
+.vulnerability-id {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	white-space: nowrap;
+}
+
+.vulnerability-id .alias {
+	font-family: var(--mono);
+}
+
+.table tr.resolved td {
+	opacity: 0.6;
+}
+
+.reference-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 2px;
+}
+
+.severity {
+	text-transform: capitalize;
+	white-space: nowrap;
+}

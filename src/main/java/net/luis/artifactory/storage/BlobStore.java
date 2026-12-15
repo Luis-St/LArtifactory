@@ -159,6 +159,23 @@ public class BlobStore implements LocalBlobs {
 
 	@NonNull
 	public StoredBlob store(@NonNull InputStream input) throws IOException {
+		return this.store(input, null);
+	}
+	
+	/**
+	 * Stores content like {@link #store(InputStream)}, but content with the expected digest replaces the stored blob of that digest,
+	 * e.g. a blob whose content was damaged on disk with the content fetched from the upstream again.<br>
+	 * Content with another digest is stored as a new blob, the damaged blob is kept.<br>
+	 *
+	 * @param expected The digest of the blob to replace
+	 */
+	@NonNull
+	public StoredBlob restore(@NonNull InputStream input, @NonNull String expected) throws IOException {
+		return this.store(input, Objects.requireNonNull(expected, "Expected digest must not be null"));
+	}
+	
+	@NonNull
+	private StoredBlob store(@NonNull InputStream input, @Nullable String replace) throws IOException {
 		Objects.requireNonNull(input, "Input must not be null");
 
 		MessageDigest sha256 = digest("SHA-256");
@@ -186,7 +203,7 @@ public class BlobStore implements LocalBlobs {
 			}
 
 			StoredBlob blob = new StoredBlob(HEX.formatHex(sha256.digest()), HEX.formatHex(sha1.digest()), HEX.formatHex(md5.digest()), HEX.formatHex(sha512.digest()), size);
-			this.storeFile(temp, blob.sha256(), size);
+			this.storeFile(temp, blob.sha256(), size, blob.sha256().equals(replace));
 			return blob;
 		} finally {
 			Files.deleteIfExists(temp);
@@ -200,13 +217,19 @@ public class BlobStore implements LocalBlobs {
 
 	/**
 	 * Stores a hashed temporary file in the write target, unless the content is stored already.<br>
+	 *
+	 * @param replace Whether the content replaces the stored content of the blob in the location it is recorded in, e.g. content that was damaged there
 	 */
-	private void storeFile(@NonNull Path temp, @NonNull String sha256, long size) throws IOException {
+	private void storeFile(@NonNull Path temp, @NonNull String sha256, long size, boolean replace) throws IOException {
 		Lock lock = this.locks.get(sha256);
 		lock.lock();
 		try {
 			Instant now = Instant.now();
 			BlobEntity existing = this.index.find(sha256);
+			if (existing != null && replace) {
+				this.replace(temp, existing, size, now);
+				return;
+			}
 			if (existing != null) {
 				try {
 					if (this.locations.backend(existing.location()).exists(sha256)) {
@@ -230,6 +253,29 @@ public class BlobStore implements LocalBlobs {
 		} finally {
 			lock.unlock();
 		}
+	}
+
+	/**
+	 * Overwrites the content of a recorded blob in its location, the content is uploaded under a temporary name and renamed over the stored content,
+	 * so a reader never sees a half written blob. Called under the lock of the blob, which keeps the full sweep from deleting the temporary name.<br>
+	 */
+	private void replace(@NonNull Path temp, @NonNull BlobEntity existing, long size, @NonNull Instant now) throws IOException {
+		try {
+			StorageBackend backend = this.locations.backend(existing.location());
+			String part = backend.upload(temp, existing.sha256());
+			boolean committed = false;
+			try {
+				backend.commit(part, existing.sha256());
+				committed = true;
+			} finally {
+				if (!committed) {
+					backend.discard(part);
+				}
+			}
+		} catch (StorageUnavailableException e) {
+			throw this.unavailable(existing.location(), e);
+		}
+		this.index.put(new BlobEntity(existing.sha256(), existing.location(), size, now));
 	}
 
 	/**

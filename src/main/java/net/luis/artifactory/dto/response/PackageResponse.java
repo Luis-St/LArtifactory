@@ -14,18 +14,21 @@ import java.util.Map;
  *
  * @param downloads The downloads of all files of the package
  * @param lastDownloadedAt When a file of the package was downloaded last, null if none was downloaded
+ * @param vulnerabilities The open vulnerabilities of the versions, null if no version was scanned
  */
 public record PackageResponse(
 	@NonNull String name,
 	@NonNull List<VersionResponse> versions,
 	@NonNull Map<String, String> tags,
 	long downloads,
-	@Nullable Instant lastDownloadedAt
+	@Nullable Instant lastDownloadedAt,
+	@Nullable VulnerabilitySummaryResponse vulnerabilities
 ) {
 	
 	/**
 	 * @param downloads The downloads of all files of the version
 	 * @param lastDownloadedAt When a file of the version was downloaded last, null if none was downloaded
+	 * @param vulnerabilities The open vulnerabilities of the version, null if it was not scanned
 	 */
 	public record VersionResponse(
 		@NonNull String version,
@@ -33,12 +36,13 @@ public record PackageResponse(
 		@NonNull Instant createdAt,
 		@Nullable String createdBy,
 		long downloads,
-		@Nullable Instant lastDownloadedAt
+		@Nullable Instant lastDownloadedAt,
+		@Nullable VulnerabilitySummaryResponse vulnerabilities
 	) {
 		
 		@NonNull
-		public static VersionResponse of(@NonNull PackageVersionEntity entity, @NonNull DownloadStats downloads) {
-			return new VersionResponse(entity.version(), entity.yanked(), entity.createdAt(), entity.createdBy(), downloads.count(), downloads.lastDownloadedAt());
+		public static VersionResponse of(@NonNull PackageVersionEntity entity, @NonNull DownloadStats downloads, @Nullable VulnerabilitySummaryResponse vulnerabilities) {
+			return new VersionResponse(entity.version(), entity.yanked(), entity.createdAt(), entity.createdBy(), downloads.count(), downloads.lastDownloadedAt(), vulnerabilities);
 		}
 	}
 }

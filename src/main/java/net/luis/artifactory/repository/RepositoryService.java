@@ -2,8 +2,10 @@ package net.luis.artifactory.repository;
 
 import net.luis.artifactory.database.Conditions;
 import net.luis.artifactory.database.entity.*;
+import net.luis.artifactory.integrity.IntegrityService;
 import net.luis.artifactory.settings.RepositorySettingsService;
 import net.luis.artifactory.signing.SignatureService;
+import net.luis.artifactory.vulnerability.VulnerabilityService;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.condition.SqlCondition;
@@ -208,6 +210,8 @@ public class RepositoryService {
 			this.downloads.delete(work.sql(), name);
 			this.documents.delete(work.sql(), name);
 			this.signatures.delete(work.sql(), name);
+			IntegrityService.delete(work.sql(), name);
+			VulnerabilityService.delete(work.sql(), name);
 			// Webhooks scoped to the repository would otherwise apply again to a new repository of the same name
 			for (String webhook : work.sql().from(WEBHOOKS).select(WEBHOOK_ID).where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).fetch()) {
 				work.sql().from(WEBHOOK_DELIVERIES).delete().where(Sql.equalTo(DELIVERY_WEBHOOK, webhook)).execute();

@@ -44,6 +44,8 @@ const ACTIONS: { id: string; label: string }[] = [
 	{id: 'email.change', label: 'Email address changed'},
 	{id: 'password.reset.request', label: 'Password reset requested'},
 	{id: 'password.reset', label: 'Password reset'},
+	{id: 'integrity.problem', label: 'Damaged file found'},
+	{id: 'integrity.repair', label: 'Damaged file repaired'},
 ];
 
 type Range = '' | '24h' | '7d' | '30d' | 'custom';

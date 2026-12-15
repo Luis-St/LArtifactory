@@ -129,12 +129,16 @@ export interface PackageVersion extends Downloads {
 	yanked: boolean;
 	createdAt: string;
 	createdBy: string | null;
+	/** The open vulnerabilities, null if the version was not scanned. */
+	vulnerabilities: VulnerabilitySummary | null;
 }
 
 export interface Package extends Downloads {
 	name: string;
 	versions: PackageVersion[];
 	tags: Record<string, string>;
+	/** The open vulnerabilities of the versions, each counted once, null if no version was scanned. */
+	vulnerabilities: VulnerabilitySummary | null;
 }
 
 export interface FileEntry extends Downloads {
@@ -235,7 +239,7 @@ export const PATTERN_HINTS: Record<RepositoryType, { subject: string; example: s
 	debian: {subject: 'the package name', example: 'libacme*'},
 };
 
-export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'package.promoted', 'repository.created', 'repository.deleted'] as const;
+export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'package.promoted', 'repository.created', 'repository.deleted', 'integrity.problem', 'vulnerability.found'] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 
 export interface Webhook {
@@ -289,6 +293,7 @@ export interface PackageDetail extends Downloads {
 	versions: PackageVersion[];
 	tags: Record<string, string>;
 	files: FileEntry[];
+	vulnerabilities: VulnerabilitySummary | null;
 }
 
 /** A package of the cross repository package list, sorted and paged by the server. */
@@ -301,6 +306,7 @@ export interface PackageSummary extends Downloads {
 	files: number;
 	size: number;
 	updatedAt: string | null;
+	vulnerabilities: VulnerabilitySummary | null;
 }
 
 export interface Tree {
@@ -651,3 +657,72 @@ export interface TemporaryFilesCleared {
 	skippedFiles: number;
 	minAgeMinutes: number;
 }
+
+export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'unknown'] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+/** The open vulnerabilities of a version or of the versions of a package by severity. */
+export interface VulnerabilitySummary {
+	critical: number;
+	high: number;
+	medium: number;
+	low: number;
+	unknown: number;
+	total: number;
+	/** The highest severity, null without vulnerabilities. */
+	highest: Severity | null;
+	scannedAt: string;
+}
+
+/** A vulnerability OSV.dev reports for a package version. */
+export interface VulnerabilityFinding {
+	repository: string;
+	type: RepositoryType;
+	packageName: string;
+	version: string;
+	/** The OSV id, its page is https://osv.dev/vulnerability/{id} */
+	id: string;
+	/** Other ids, e.g. the CVE */
+	aliases: string[];
+	summary: string;
+	severity: Severity;
+	score: number | null;
+	vector: string | null;
+	affected: string;
+	fixed: string[];
+	/** Only in the findings of one version */
+	references: { type: string; url: string }[];
+	firstSeenAt: string;
+	lastSeenAt: string;
+	/** When OSV stopped reporting it, null while it is reported */
+	resolvedAt: string | null;
+}
+
+export interface VersionVulnerabilities {
+	/** Whether the version is scanned, false while the scan is disabled for the repository or the type has no OSV ecosystem */
+	scanned: boolean;
+	scannedAt: string | null;
+	ecosystem: string | null;
+	minSeverity: string;
+	findings: VulnerabilityFinding[];
+}
+
+export type IntegrityKind = 'missing' | 'unreadable' | 'size' | 'digest';
+
+/** A file whose stored content does not match its record. */
+export interface IntegrityProblem {
+	repository: string;
+	path: string;
+	kind: IntegrityKind;
+	sha256: string;
+	expectedSize: number;
+	actualSize: number | null;
+	actualSha256: string | null;
+	detectedAt: string;
+	checkedAt: string;
+	/** Whether it is a cached file of a remote repository that can be fetched from the upstream again */
+	refetchable: boolean;
+}
+
+/** The types the vulnerability scan has an OSV ecosystem for, generic files have no package identity and images would need an analysis of their layers. */
+export const SCANNED_TYPES: RepositoryType[] = ['maven', 'pypi', 'npm', 'nuget', 'cargo', 'go', 'debian'];

@@ -2,7 +2,7 @@ import type {ReactNode} from 'react';
 
 export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'groups' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
-	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote'
+	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote' | 'shield' | 'integrity'
 	| 'storage' | 'pause';
 
 const PATHS: Record<IconName, ReactNode> = {
@@ -183,6 +183,15 @@ const PATHS: Record<IconName, ReactNode> = {
 	promote: <>
 		<path d="M5 12h11M12 7l5 5-5 5"/>
 		<path d="M20 5v14"/>
+	</>,
+	shield: <>
+		<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/>
+		<path d="M12 8v4.5M12 16h.01"/>
+	</>,
+	integrity: <>
+		<rect x="3" y="4" width="18" height="7" rx="1.5"/>
+		<rect x="3" y="13" width="18" height="7" rx="1.5"/>
+		<path d="M7 7.5h.01M7 16.5h.01M12 16.5l2 2 4-4"/>
 	</>,
 };
 

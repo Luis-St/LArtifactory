@@ -65,7 +65,8 @@ Files are stored content addressed (sha256) in storage locations, by default bel
 A blob that no file references any more is deleted once it was not stored for one hour,
 because an upload stores its blob before the file is committed to the database and a younger blob may still be in use.
 The maintenance job removes such blobs in every storage location, temporary files older than a day, expired sessions,
-audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS`, the download statistics of deleted files and the stored signatures and signature results of deleted files.
+audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS`, the download statistics of deleted files, the stored signatures and signature results of deleted files,
+the integrity results of deleted files and blobs and the vulnerability results of deleted versions.
 It finds the orphaned blobs in the database without listing a location, the listing is left to the less frequent full sweep, see [Storage sweeps](#storage-sweeps).
 The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
 because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
@@ -93,6 +94,15 @@ All values of a request are validated before any is written, a request with one 
 | `storage.temp.clear-min-age` | `60`                                       | Default and lowest minimum age in minutes of temporary files cleared by hand       |
 | `storage.sftp.max-channels` | `8`                                        | Concurrent sftp channels of an sftp location, downloads use at most one less       |
 | `storage.sweep.full-interval` | `168`                                    | Hours between the starts of two full sweeps of a location, `0` to only sweep by hand, see [Storage sweeps](#storage-sweeps) |
+| `jobs.integrity.enabled`    | `false`                                    | Run the integrity check, see [Storage integrity](#storage-integrity)               |
+| `integrity.time-budget`     | `30`                                       | Minutes one run of the integrity check reads blobs                                 |
+| `integrity.max-rate`        | `67108864` (64 MiB)                        | Bytes per second the integrity check reads at most, `0` for no limit               |
+| `integrity.reverify-days`   | `30`                                       | Days after which a verified blob is read again                                     |
+| `jobs.vulnerabilities.enabled` | `false`                                 | Run the vulnerability scan, see [Vulnerabilities](#vulnerabilities)                |
+| `vulnerabilities.osv-url`   | `https://api.osv.dev`                      | Base url of the OSV api                                                            |
+| `vulnerabilities.requests-per-minute` | `120`                            | Requests per minute the scan sends to OSV at most                                  |
+| `vulnerabilities.rescan-hours` | `24`                                    | Hours after which a scanned version is scanned again                               |
+| `vulnerabilities.scan-new`  | `true`                                     | Scan a version as soon as it was published, cached or promoted                     |
 
 Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
 
@@ -101,6 +111,10 @@ Every repository has settings of its own, changed in the settings tab of the rep
 | `storage.max-size`  | no limit | Storage quota in bytes, see [Storage quotas](#storage-quotas), `null` removes it                   |
 | `signing.enabled`   | `false`  | Local Maven repositories only, serve signatures of the server key, see [Signatures](#signatures)   |
 | `signatures.policy` | `off`    | `off`, `verify` or `require`, local Maven and PyPI and all OCI repositories, see [Signatures](#signatures) |
+| `jobs.integrity.enabled` | `true` | Local and remote repositories, verify the stored files while the integrity check is enabled |
+| `integrity.repair` | `true` | Remote repositories only, fetch a damaged cached file from the upstream again right away |
+| `jobs.vulnerabilities.enabled` | `true` | Local and remote repositories of the scanned types, scan the versions while the vulnerability scan is enabled |
+| `vulnerabilities.min-severity` | `all` | `all`, `low`, `medium`, `high` or `critical`, the lowest severity the repository shows and announces |
 
 A setting that only applies to some repositories is neither listed nor accepted for the others, so the settings tab only offers what has an effect.
 
@@ -364,7 +378,8 @@ It can be at most a year, a larger value is answered with `400`.
 The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview of the stored artifacts per repository type,
 lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, groups, permissions and tokens,
 including copy-ready client setup snippets for every repository.
-Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs and can manage webhooks.
+Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs, the damaged files of the [integrity check](#storage-integrity) and can manage webhooks.
+Every reader sees the known [vulnerabilities](#vulnerabilities) of the versions it can read.
 Users with the `WRITE` level upload artifacts of every type without a client tool, see [Uploads of the web ui](#uploads-of-the-web-ui),
 promote versions between repositories, see [Promotion](#promotion), and read the README and LICENSE of a version on its page, see [README and LICENSE](#readme-and-license).
 Users sign in with their password or an access token, and without signing in the ui can be browsed as a guest, which shows the public repositories only.
@@ -793,6 +808,88 @@ so it asks the upstream for the referrers of a manifest each time the manifest i
 A virtual repository applies its own policy and keys, and a member that requires signatures refuses its unsigned manifests also when they are pulled through the virtual repository,
 because otherwise the virtual repository would be a way around the policy of the member.
 
+
+### Storage integrity
+The job `integrity` reads the stored blobs again and compares them with the sha256 and the size their files were recorded with.
+It is disabled by default, because reading every blob of a large storage costs disk bandwidth that also serves the downloads.
+Once it is enabled in the runtime settings, every local and remote repository has the repository setting `jobs.integrity.enabled`, which is on by default,
+because an administrator who enables the check wants the whole storage verified and turns it off only for repositories that do not need it.
+Virtual repositories have no setting, they store nothing and their members are verified themselves.
+
+A run reads the blobs of the enabled repositories, the least recently verified first, and stores the time of the verification per blob.
+It stops once its time budget `integrity.time-budget` is used up, and the next run continues with the blobs that were verified least recently.
+The stored times make a cursor unnecessary, a run that was stopped by the budget, a restart or a failure continues where the last one left,
+and a blob of a new upload is verified in the next run, because it was never verified.
+A blob verified within `integrity.reverify-days` is skipped, so a storage of several terabytes is read once per interval in slices of the time budget instead of in one run that blocks a scheduler thread for days.
+Reading is limited to `integrity.max-rate` bytes per second, averaged over the run, so a run does not saturate the disk.
+A blob that is being read when the budget ends is read to its end, because stopping in the middle would leave a blob that is larger than one budget unverified forever.
+A blob is read from the [storage location](#storage-locations) it is recorded in, and its size is counted while it is read, because a remote location can not tell it beforehand.
+A blob in a location that can not be reached is reported as `unreadable`.
+
+A damaged blob is a problem of every file that references it, because identical content is stored once.
+The problems are `missing` (the blob does not exist), `unreadable` (the blob can not be read), `size` (the blob has another size than the record) and `digest` (the content has another sha256).
+A new problem is recorded in the audit log as `integrity.problem` and fires the webhook event `integrity.problem` with the path as target and the kind, the expected and the actual size and digest as `details`.
+A problem that a later run confirms is not announced again, and a problem disappears once the file is intact again, replaced or deleted.
+Blobs that no file references are not verified, the maintenance job deletes them, see [Configuration](#configuration).
+
+The page `Storage integrity` of the administration and the tab `Integrity` of a repository list the damaged files, `GET /api/integrity` and `GET /api/repositories/{name}/integrity` return them.
+Each file can be repaired with `POST /api/repositories/{name}/integrity/repair` and the body `{"path": ..., "action": ...}`, every repair is audited as `integrity.repair`.
+
+- `verify` reads the file again right away, e.g. after the blob was restored from a backup.
+- `refetch` fetches a cached file of a remote repository from its upstream again.
+  Maven and generic repositories cache a file at its upstream path, the upstream copy restores the blob if it has the recorded digest and replaces the cached file otherwise,
+  because the upstream decides the content of a cache.
+  The other formats resolve the upstream url of a cached file through their metadata, so the cached file is removed and the next request fetches it again with the checksum verification of its format.
+- `delete` deletes the file, a local file has to be uploaded again.
+
+A remote repository with `integrity.repair` fetches a damaged cached file again as soon as the check found it, because a cached file can always be fetched again and the problem stays visible in the audit log.
+Damaged local files are never changed by the check, only an administrator can decide whether a file is restored from a backup or deleted.
+
+### Vulnerabilities
+The job `vulnerabilities` asks OSV.dev for the known vulnerabilities of the stored package versions.
+It is disabled by default, because it sends the names and versions of the packages to the OSV api, which an administrator has to agree to.
+Once it is enabled, every local and remote repository of a scanned type has the repository settings `jobs.vulnerabilities.enabled` (on by default) and `vulnerabilities.min-severity`.
+The versions are queried with `POST /v1/querybatch` in batches of up to 1000 versions, and the details of every reported vulnerability with `GET /v1/vulns/{id}`.
+The details are stored and only fetched again once OSV reports another modification time, because the same vulnerability affects many versions.
+Requests are spaced to `vulnerabilities.requests-per-minute`, because the public api is shared and a large instance would otherwise send bursts.
+`vulnerabilities.osv-url` points the scan to a mirror or to a fake api in tests.
+
+| Type | OSV ecosystem and name |
+| --- | --- |
+| `maven` | `Maven`, `groupId:artifactId` |
+| `pypi` | `PyPI`, the normalized project name |
+| `npm` | `npm`, the package name |
+| `nuget` | `NuGet`, the id and version in the spelling of the nuspec |
+| `cargo` | `crates.io`, the crate name |
+| `go` | `Go`, the module path and the version without its `v` |
+| `debian` | `Debian:<release>`, the source package and its version |
+
+A Debian package is queried by the source package its control file names, because the advisories of Debian name source packages.
+The release is derived from the distribution of the pool path, the code names `jessie` to `duke` with or without the suffix `-security`, `-updates` or `-backports` and the numbers themselves.
+The aliases `stable`, `testing`, `unstable` and code names of other distributions are not scanned, because they move to another release over time and a wrong release reports wrong vulnerabilities.
+The cached packages of a remote Debian repository have no distribution in their path and are not scanned for the same reason.
+Generic repositories are not scanned, because a file has no package identity, and OCI images are not scanned, because their vulnerabilities are those of the packages in their layers, which needs an analysis of the image.
+A remote repository scans its cached versions, a remote Maven repository derives them from the paths of its cached files, because it caches files without versions.
+A virtual repository shows the findings of the members the caller can read instead of scanning the same versions again.
+
+A version is scanned again once `vulnerabilities.rescan-hours` passed, because vulnerabilities of old versions are published every day while their content does not change.
+With `vulnerabilities.scan-new` a new version is queued and scanned right away, in addition to the schedule, so a new upload shows its vulnerabilities within seconds.
+A version can also be scanned by hand on its page or with `POST /api/repositories/{name}/vulnerabilities/scan` (admin).
+
+Every finding keeps the OSV id, the aliases such as the CVE, a summary, the severity, the CVSS score and vector, the affected ranges and fixed versions of the package, the references and the times it was reported first and last.
+The severity comes from the CVSS v3 vector, whose base score the server computes, then the severity the database names for a vulnerability with only a CVSS v4 vector, then a CVSS v2 vector and then the named severity.
+The levels are `critical` from 9.0, `high` from 7.0, `medium` from 4.0, `low` below and `unknown` without any rating.
+CVSS v4 scores are not computed, because they are defined by a lookup of 270 macro vectors and the advisories with a v4 vector name their severity as well.
+A vulnerability that OSV no longer reports for a version is marked as resolved instead of being deleted, so the page of the version shows that it was reported before, and deleting a version deletes its findings.
+`vulnerabilities.min-severity` hides the findings below a severity from the lists and the counts and does not announce them, they are still stored, so lowering it shows them again without a new scan.
+
+The lists of packages and versions show the number of open vulnerabilities in the color of the highest severity, and the page of a version lists them with links to osv.dev.
+The page `Vulnerabilities` lists the findings of every readable repository, filtered by repository, severity and state, and `GET /api/vulnerabilities` returns them.
+`GET /api/repositories/{name}/vulnerabilities?package=&version=` returns the findings of one version.
+Every list only contains the versions the caller may read with the patterns of its grants.
+New findings at or above the minimum severity fire the webhook event `vulnerability.found` with `package@version` as target and the ids, severities and aliases as `details`, once per scan of a version.
+
+> Checked against the real OSV.dev api on 2026-12-15: `org.apache.logging.log4j:log4j-core` 2.14.1 reports Log4Shell (`GHSA-jfh8-c2jp-5v3q`, critical 10.0) with seven further vulnerabilities.
 
 ### Client configuration
 **Gradle**
@@ -1231,6 +1328,12 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `POST`                 | `/api/storage/migrations/{id}/pause`          | Pause a migration, `/resume` and `/cancel` likewise (admin)                               |
 | `GET`                  | `/api/storage/temp`                           | Number, size and oldest file of the temporary directory (admin)                           |
 | `POST`                 | `/api/storage/temp/clear`                     | Delete temporary files older than `?minAgeMinutes=` (admin)                               |
+| `GET`                  | `/api/integrity`                              | Damaged files of all repositories (admin, `?repository=&kind=&offset=&limit=`), see [Storage integrity](#storage-integrity) |
+| `GET`                  | `/api/repositories/{name}/integrity`          | Damaged files of a repository (admin, `?kind=&offset=&limit=`)                            |
+| `POST`                 | `/api/repositories/{name}/integrity/repair`   | Verify, fetch again or delete a damaged file (admin)                                      |
+| `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |
+| `GET`                  | `/api/repositories/{name}/vulnerabilities`    | Vulnerabilities of a version (`?package=&version=`)                                       |
+| `POST`                 | `/api/repositories/{name}/vulnerabilities/scan` | Scan a version now (admin)                                                              |
 
 Users changing their own password also send `currentPassword`,
 so a stolen web ui session alone can not be used to take over the account.
@@ -1278,7 +1381,7 @@ The setting `downloads.statistics` turns the counting off, the stored counts are
 
 ### Audit log
 
-The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, trusted keys, jobs started by hand, package deletions and promotions),
+The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, trusted keys, jobs started by hand, package deletions and promotions, damaged files and their repairs),
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
 Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.
@@ -1288,10 +1391,10 @@ Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the mainten
 Webhooks notify external services when something changes. Each webhook has a target url, an optional repository scope
 (empty means all repositories), an optional set of event types (empty means all) and an optional signing secret.
 
-Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `repository.created`, `repository.deleted`.
+Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `repository.created`, `repository.deleted`, `integrity.problem`, `vulnerability.found`.
 
 Deliveries are sent asynchronously as a JSON `POST` and retried a few times, the body is
-`{"event":..., "repository":..., "target":..., "timestamp":...}`.
+`{"event":..., "repository":..., "target":..., "timestamp":...}`, `integrity.problem` and `vulnerability.found` add the field `details`.
 Each request carries `X-LArtifactory-Event`, `X-LArtifactory-Delivery` and, when a secret is configured,
 `X-LArtifactory-Signature: sha256=<hmac>` (HMAC-SHA256 of the raw body).
 All attempts of one delivery carry the same `X-LArtifactory-Delivery` id, so a receiver can recognize a retry.

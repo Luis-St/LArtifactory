@@ -12,6 +12,7 @@ import net.luis.artifactory.dto.response.*;
 import net.luis.artifactory.handler.format.PackageDocuments;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.*;
+import net.luis.artifactory.vulnerability.VulnerabilityService;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.condition.SqlCondition;
 import net.luis.utils.io.database.exception.SqlException;
@@ -358,10 +359,12 @@ public class BrowseHandler {
 		Map<String, Map<String, List<PackageVersionEntity>>> versions = new HashMap<>();
 		Map<String, Map<String, Map<String, String>>> tags = new HashMap<>();
 		Map<String, Map<String, Map<String, DownloadStats>>> versionDownloads = new HashMap<>();
+		Map<String, VulnerabilityService.Overview> vulnerabilities = new HashMap<>();
 		for (Map.Entry<String, List<String>> entry : byRepository.entrySet()) {
 			versions.put(entry.getKey(), this.services.packages().versions(entry.getKey(), entry.getValue()));
 			tags.put(entry.getKey(), this.services.packages().tags(entry.getKey(), entry.getValue()));
 			versionDownloads.put(entry.getKey(), this.services.downloads().versions(entry.getKey(), entry.getValue()));
+			vulnerabilities.put(entry.getKey(), this.services.vulnerabilities().overview(entry.getKey(), entry.getValue()));
 		}
 		List<PackageSummaryResponse> result = new ArrayList<>();
 		for (PackageRow row : page) {
@@ -373,9 +376,10 @@ public class BrowseHandler {
 			Set<String> visible = rowVersions.stream().map(PackageVersionEntity::version).collect(Collectors.toSet());
 			Map<String, String> rowTags = new LinkedHashMap<>(tags.get(row.repository()).getOrDefault(row.name(), Map.of()));
 			rowTags.values().retainAll(visible);
+			VulnerabilityService.Overview overview = vulnerabilities.get(row.repository());
 			result.add(new PackageSummaryResponse(row.repository(), stored.get(row.repository()).repository().type(), row.name(),
-				rowVersions.stream().map(version -> PackageResponse.VersionResponse.of(version, byVersion.getOrDefault(version.version(), DownloadStats.NONE))).toList(),
-				rowTags, size[0], size[1], row.updated(), total.count(), total.lastDownloadedAt()));
+				rowVersions.stream().map(version -> PackageResponse.VersionResponse.of(version, byVersion.getOrDefault(version.version(), DownloadStats.NONE), overview.version(row.name(), version.version()))).toList(),
+				rowTags, size[0], size[1], row.updated(), total.count(), total.lastDownloadedAt(), overview.pkg(row.name(), visible)));
 		}
 		ctx.header(RepositoryAdminHandler.TOTAL_COUNT_HEADER, String.valueOf(rows.size()));
 		ctx.json(result);
@@ -545,8 +549,10 @@ public class BrowseHandler {
 		Map<String, String> tags = new LinkedHashMap<>(this.services.packages().tags(repository.name(), name));
 		tags.values().retainAll(visible);
 		DownloadStats total = DownloadStatisticsService.total(downloads);
-		ctx.json(new PackageDetailResponse(name, versions.stream().map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE))).toList(),
-			tags, fileResponses(this.services, files), total.count(), total.lastDownloadedAt()));
+		VulnerabilityService.Overview vulnerabilities = this.services.vulnerabilities().overview(repository.name(), List.of(name));
+		ctx.json(new PackageDetailResponse(name, versions.stream()
+			.map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE), vulnerabilities.version(name, version.version()))).toList(),
+			tags, fileResponses(this.services, files), total.count(), total.lastDownloadedAt(), vulnerabilities.pkg(name, visible)));
 	}
 	
 	@OpenApi(

@@ -5,6 +5,7 @@ import {Account} from './pages/Account';
 import {Artifacts} from './pages/Artifacts';
 import {Audit} from './pages/Audit';
 import {Groups} from './pages/Groups';
+import {Integrity} from './pages/Integrity';
 import {Login} from './pages/Login';
 import {Overview} from './pages/Overview';
 import {PackageDetail} from './pages/PackageDetail';
@@ -18,6 +19,7 @@ import {Storage} from './pages/Storage';
 import {Tokens} from './pages/Tokens';
 import {Upload} from './pages/Upload';
 import {Users} from './pages/Users';
+import {Vulnerabilities} from './pages/Vulnerabilities';
 import {Webhooks} from './pages/Webhooks';
 import {href, useRoute} from './router';
 import {SessionProvider} from './session';
@@ -70,6 +72,12 @@ function Routes({principal}: { principal: Principal | null }) {
 				: id && sub === 'packages' && subId ? <PackageDetail key={`${id}/${subId}`} repositoryName={id} packageName={subId} params={params}/>
 					: id && sub === 'upload' ? <Upload key={id} repositoryName={id}/>
 						: id ? <RepositoryDetail key={id} name={id} params={params}/> : <Repositories/>;
+			break;
+		case 'vulnerabilities':
+			page = <Vulnerabilities/>;
+			break;
+		case 'integrity':
+			page = admin ? <Integrity/> : null;
 			break;
 		case 'users':
 			page = admin ? <Users/> : null;

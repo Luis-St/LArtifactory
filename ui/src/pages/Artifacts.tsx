@@ -5,6 +5,7 @@ import {Badge, Button, Empty, ErrorBox, PageHeader, SearchField, Spinner, Stat, 
 import {compareVersions, formatBytes, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
 import {latestLabel, loadSummary, summarizeTypes, typeCounts} from '../inventory';
+import {VulnerabilityBadge} from '../components/vulnerabilities';
 import {href, navigate} from '../router';
 import {useSession} from '../session';
 import {type RepositoryType, visibleTypes} from '../types';
@@ -189,7 +190,10 @@ function PackageTable({type, query, repository, empty}: { type: RepositoryType |
 					return (
 						<tr key={`${entry.repository}/${entry.name}`} className="clickable" onClick={() => navigate(target)}>
 							<td>
-								<a className="name strong" href={target} onClick={event => event.stopPropagation()}>{entry.name}</a>
+								<span className="cell-inline">
+									<a className="name strong" href={target} onClick={event => event.stopPropagation()}>{entry.name}</a>
+									<VulnerabilityBadge summary={entry.vulnerabilities}/>
+								</span>
 							</td>
 							<td className="tags-cell">{entry.type === 'oci' ? <FittingTags tags={ociTags(entry)}/> : latest && <Badge tone="accent">{latest}</Badge>}</td>
 							<td className="nowrap">

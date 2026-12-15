@@ -421,6 +421,73 @@ public final class Migrations {
 			builder.dropTable(SIGNATURE_CHECKS);
 			builder.dropTable(GENERATED_SIGNATURES);
 			builder.dropTable(TRUSTED_KEYS);
+		}),
+		migration(Version.of(2, 11, 0), "Integrity checks of blobs, integrity problems of files and vulnerabilities of package versions", (builder, _) -> {
+			builder.createTable(BLOB_CHECKS, table -> table
+				.column(BLOB_CHECK_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_CHECK_STATUS, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(BLOB_CHECK_SIZE, SqlTypes.LONG)
+				.column(BLOB_CHECK_ACTUAL_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)))
+				.column(BLOB_CHECK_CHECKED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(BLOB_CHECK_SHA256)
+			);
+			builder.createTable(INTEGRITY_PROBLEMS, table -> table
+				.column(PROBLEM_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(PROBLEM_PATH, SqlTypes.STRING.configure(SqlParameter.length(1024)), SqlMigrationColumnBuilder::notNull)
+				.column(PROBLEM_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(PROBLEM_KIND, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(PROBLEM_EXPECTED_SIZE, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(PROBLEM_ACTUAL_SIZE, SqlTypes.LONG)
+				.column(PROBLEM_ACTUAL_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)))
+				.column(PROBLEM_DETECTED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(PROBLEM_CHECKED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(PROBLEM_REPOSITORY, PROBLEM_PATH)
+			);
+			builder.createTable(OSV_VULNERABILITIES, table -> table
+				.column(OSV_ID, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(OSV_MODIFIED, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(OSV_DATA, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(OSV_FETCHED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(OSV_ID)
+			);
+			builder.createTable(VULNERABILITY_SCANS, table -> table
+				.column(SCAN_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(SCAN_PACKAGE, SqlTypes.STRING.configure(SqlParameter.length(256)), SqlMigrationColumnBuilder::notNull)
+				.column(SCAN_VERSION, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(SCAN_ECOSYSTEM, SqlTypes.STRING.configure(SqlParameter.length(64)))
+				.column(SCAN_SCANNED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(SCAN_REPOSITORY, SCAN_PACKAGE, SCAN_VERSION)
+			);
+			builder.createTable(VULNERABILITY_FINDINGS, table -> table
+				.column(FINDING_REPOSITORY, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_PACKAGE, SqlTypes.STRING.configure(SqlParameter.length(256)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_VERSION, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_ID, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_ALIASES, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_SUMMARY, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_SEVERITY, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_RANK, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_SCORE, SqlTypes.DOUBLE)
+				.column(FINDING_VECTOR, SqlTypes.STRING.configure(SqlParameter.length(256)))
+				.column(FINDING_AFFECTED, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_FIXED, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_REFERENCES, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_FIRST_SEEN_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_LAST_SEEN_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.column(FINDING_RESOLVED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)))
+				.primaryKey(FINDING_REPOSITORY, FINDING_PACKAGE, FINDING_VERSION, FINDING_ID)
+			);
+			// The next blobs to verify are the least recently verified ones, and the overview lists the open findings by severity
+			builder.createIndex(BLOB_CHECKS, "idx_blob_checks_checked_at", index -> index.columns(BLOB_CHECK_CHECKED_AT).method(SqlIndexMethod.BTREE));
+			builder.createIndex(VULNERABILITY_FINDINGS, "idx_vulnerability_findings_rank", index -> index.columns(FINDING_RANK).method(SqlIndexMethod.BTREE));
+		}, (builder, _) -> {
+			builder.dropIndex(VULNERABILITY_FINDINGS, "idx_vulnerability_findings_rank");
+			builder.dropIndex(BLOB_CHECKS, "idx_blob_checks_checked_at");
+			builder.dropTable(VULNERABILITY_FINDINGS);
+			builder.dropTable(VULNERABILITY_SCANS);
+			builder.dropTable(OSV_VULNERABILITIES);
+			builder.dropTable(INTEGRITY_PROBLEMS);
+			builder.dropTable(BLOB_CHECKS);
 		})
 	);
 	

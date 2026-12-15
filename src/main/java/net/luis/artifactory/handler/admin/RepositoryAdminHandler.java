@@ -14,6 +14,7 @@ import net.luis.artifactory.repository.*;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.settings.SettingChange;
 import net.luis.artifactory.signing.SignatureService;
+import net.luis.artifactory.vulnerability.VulnerabilityService;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -394,6 +395,7 @@ public class RepositoryAdminHandler {
 		Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), names);
 		Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.name(), names);
 		Map<String, Map<String, DownloadStats>> downloadsByName = this.services.downloads().versions(repository.name(), names);
+		VulnerabilityService.Overview vulnerabilities = this.services.vulnerabilities().overview(repository.name(), names);
 		List<PackageResponse> result = new ArrayList<>();
 		for (String packageName : names) {
 			List<PackageVersionEntity> visibleVersions = versionsByName.getOrDefault(packageName, List.of()).stream().filter(version -> access.allowsVersion(AccessLevel.READ, packageName, version.version())).toList();
@@ -401,12 +403,12 @@ public class RepositoryAdminHandler {
 			Map<String, DownloadStats> downloads = new HashMap<>(downloadsByName.getOrDefault(packageName, Map.of()));
 			downloads.keySet().retainAll(visibleIds);
 			List<PackageResponse.VersionResponse> versions = visibleVersions.stream()
-				.map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE)))
+				.map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE), vulnerabilities.version(packageName, version.version())))
 				.toList();
 			Map<String, String> tags = new LinkedHashMap<>(tagsByName.getOrDefault(packageName, Map.of()));
 			tags.values().retainAll(visibleIds);
 			DownloadStats visibleTotal = DownloadStatisticsService.total(downloads);
-			result.add(new PackageResponse(packageName, versions, tags, visibleTotal.count(), visibleTotal.lastDownloadedAt()));
+			result.add(new PackageResponse(packageName, versions, tags, visibleTotal.count(), visibleTotal.lastDownloadedAt(), vulnerabilities.pkg(packageName, visibleIds)));
 		}
 		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(total));
 		ctx.json(result);

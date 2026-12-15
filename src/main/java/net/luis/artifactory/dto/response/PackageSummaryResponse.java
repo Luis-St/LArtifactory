@@ -11,6 +11,7 @@ import java.util.Map;
  * A package of the cross repository package list with its versions, tags, the size of its files and their downloads.<br>
  *
  * @param lastDownloadedAt When a file of the package was downloaded last, null if none was downloaded
+ * @param vulnerabilities The open vulnerabilities of the versions, null if no version was scanned
  */
 public record PackageSummaryResponse(
 	@NonNull String repository,
@@ -22,5 +23,6 @@ public record PackageSummaryResponse(
 	long size,
 	@Nullable Instant updatedAt,
 	long downloads,
-	@Nullable Instant lastDownloadedAt
+	@Nullable Instant lastDownloadedAt,
+	@Nullable VulnerabilitySummaryResponse vulnerabilities
 ) {}

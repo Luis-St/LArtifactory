@@ -1,7 +1,9 @@
 package net.luis.artifactory.scheduler;
 
 import net.luis.artifactory.database.entity.JobRunEntity;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.repository.RepositoryService;
+import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.settings.*;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
@@ -145,6 +147,29 @@ public class JobScheduler implements AutoCloseable {
 	public JobStatus job(@NonNull String name) {
 		Job job = this.jobs.get(name);
 		return job == null ? null : this.status(job);
+	}
+	
+	/**
+	 * Whether a job is enabled for the instance, false for an unknown job.<br>
+	 */
+	public boolean isEnabled(@NonNull String name) {
+		Job job = this.jobs.get(name);
+		return job != null && Boolean.TRUE.equals(this.settings.get(job.enabled));
+	}
+	
+	/**
+	 * Whether a job is enabled for the instance and, for a job per repository, applies to the repository and is enabled for it.<br>
+	 */
+	public boolean isEnabledFor(@NonNull String name, @NonNull RepositoryEntity repository) throws SqlException {
+		Job job = this.jobs.get(name);
+		if (job == null || !Boolean.TRUE.equals(this.settings.get(job.enabled))) {
+			return false;
+		}
+		if (job.repositoryEnabled == null) {
+			return true;
+		}
+		return job.definition.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.name()))
+			&& Boolean.TRUE.equals(this.repositorySettings.get(repository.name(), job.repositoryEnabled));
 	}
 	
 	/**

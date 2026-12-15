@@ -50,8 +50,10 @@ public class WebhookService {
 	public static final String PACKAGE_PROMOTED = "package.promoted";
 	public static final String REPOSITORY_CREATED = "repository.created";
 	public static final String REPOSITORY_DELETED = "repository.deleted";
+	public static final String INTEGRITY_PROBLEM = "integrity.problem";
+	public static final String VULNERABILITY_FOUND = "vulnerability.found";
 	public static final String PING = "ping";
-	public static final List<String> EVENTS = List.of(ARTIFACT_PUBLISHED, ARTIFACT_DELETED, PACKAGE_DELETED, PACKAGE_PROMOTED, REPOSITORY_CREATED, REPOSITORY_DELETED);
+	public static final List<String> EVENTS = List.of(ARTIFACT_PUBLISHED, ARTIFACT_DELETED, PACKAGE_DELETED, PACKAGE_PROMOTED, REPOSITORY_CREATED, REPOSITORY_DELETED, INTEGRITY_PROBLEM, VULNERABILITY_FOUND);
 	//endregion
 	
 	private final SqlDatabase database;
@@ -90,12 +92,15 @@ public class WebhookService {
 	}
 	
 	@NonNull
-	private static String payload(@NonNull String event, @Nullable String repository, @Nullable String target) {
+	private static String payload(@NonNull String event, @Nullable String repository, @Nullable String target, @Nullable ObjectNode details) {
 		ObjectNode node = Json.object();
 		node.put("event", event);
 		node.put("repository", repository);
 		node.put("target", target);
 		node.put("timestamp", Instant.now().toString());
+		if (details != null) {
+			node.set("details", details);
+		}
 		return Json.write(node);
 	}
 	
@@ -205,6 +210,14 @@ public class WebhookService {
 	 * triggering request is unaffected.<br>
 	 */
 	public void dispatch(@NonNull String event, @Nullable String repository, @Nullable String target) {
+		this.dispatch(event, repository, target, null);
+	}
+	
+	/**
+	 * Dispatches an event like {@link #dispatch(String, String, String)} with details of the event in the field {@code details} of the payload,
+	 * e.g. the ids of new vulnerabilities, so a receiver does not have to ask the api for them.<br>
+	 */
+	public void dispatch(@NonNull String event, @Nullable String repository, @Nullable String target, @Nullable ObjectNode details) {
 		try {
 			List<WebhookEntity> matching = new ArrayList<>();
 			for (WebhookEntity webhook : this.activeWebhooks()) {
@@ -216,7 +229,7 @@ public class WebhookService {
 			if (matching.isEmpty()) {
 				return;
 			}
-			byte[] payload = payload(event, repository, target).getBytes(StandardCharsets.UTF_8);
+			byte[] payload = payload(event, repository, target, details).getBytes(StandardCharsets.UTF_8);
 			for (WebhookEntity webhook : matching) {
 				this.executor.submit(() -> this.deliverWithRetries(webhook, event, repository, payload));
 			}
@@ -296,7 +309,7 @@ public class WebhookService {
 	 */
 	@NonNull
 	public WebhookDeliveryEntity test(@NonNull WebhookEntity webhook) {
-		byte[] payload = payload(PING, webhook.repository(), null).getBytes(StandardCharsets.UTF_8);
+		byte[] payload = payload(PING, webhook.repository(), null, null).getBytes(StandardCharsets.UTF_8);
 		boolean success = false;
 		long statusCode = 0;
 		String error = null;

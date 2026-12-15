@@ -91,6 +91,7 @@ public final class JobContext {
 	
 	/**
 	 * The repositories the job is enabled for, all repositories for a job that is not per repository.<br>
+	 * A job per repository with a {@linkplain JobDefinition#repositoryScope() repository scope} only gets the repositories in its scope.<br>
 	 */
 	@NonNull
 	public List<RepositoryEntity> repositories() throws SqlException {
