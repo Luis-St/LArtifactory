@@ -22,7 +22,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static net.luis.artifactory.database.Tables.*;
 
 /**
- * Runs the registered {@link JobDefinition jobs} in their interval on a small thread pool.<br>
+ * Runs the registered {@link JobDefinition jobs} in their interval.<br>
+ * A timer thread only starts the runs, every run gets a thread of its own, and the internal tasks have their own thread,
+ * so a long job such as a backup never delays another job or the writing of the download statistics.
+ * A job never runs twice at the same time, so there are never more job threads than jobs.<br>
  * Whether a job runs and its interval are instance settings, a change reschedules the job right away.<br>
  * The next run starts one interval after the previous run ended, so a slow run never overlaps the next one,
  * and a job never runs twice at the same time, a run that is due while the job still runs is skipped.<br>
@@ -36,13 +39,14 @@ public class JobScheduler implements AutoCloseable {
 	 * Delay of the first run of a job after the start, so the jobs do not slow down the startup.<br>
 	 */
 	public static final Duration STARTUP_DELAY = Duration.ofMinutes(1);
-	private static final int THREADS = 2;
 	private static final int MAX_TEXT_LENGTH = 4000;
 	private final SqlDatabase database;
 	private final SettingsService settings;
 	private final RepositorySettingsService repositorySettings;
 	private final RepositoryService repositories;
-	private final ScheduledExecutorService executor;
+	private final ScheduledExecutorService timer;
+	private final ScheduledExecutorService internal;
+	private final ExecutorService workers;
 	private final Map<String, Job> jobs = new ConcurrentHashMap<>();
 	private final Map<String, JobRunEntity> lastRuns = new ConcurrentHashMap<>();
 	private volatile boolean started;
@@ -53,7 +57,9 @@ public class JobScheduler implements AutoCloseable {
 		this.settings = Objects.requireNonNull(settings, "Settings must not be null");
 		this.repositorySettings = Objects.requireNonNull(repositorySettings, "Repository settings must not be null");
 		this.repositories = Objects.requireNonNull(repositories, "Repository service must not be null");
-		this.executor = Executors.newScheduledThreadPool(THREADS, Thread.ofPlatform().name("scheduler-", 1).daemon().factory());
+		this.timer = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("scheduler").daemon().factory());
+		this.internal = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("scheduler-internal").daemon().factory());
+		this.workers = Executors.newCachedThreadPool(Thread.ofPlatform().name("job-", 1).daemon().factory());
 	}
 	
 	@Nullable
@@ -129,7 +135,7 @@ public class JobScheduler implements AutoCloseable {
 	 */
 	public void every(@NonNull String name, @NonNull Duration interval, @NonNull Runnable task) {
 		Objects.requireNonNull(task, "Task must not be null");
-		this.executor.scheduleWithFixedDelay(() -> {
+		this.internal.scheduleWithFixedDelay(() -> {
 			try {
 				task.run();
 			} catch (Exception e) {
@@ -185,7 +191,7 @@ public class JobScheduler implements AutoCloseable {
 		}
 		job.runningSince = Instant.now();
 		try {
-			this.executor.execute(() -> this.execute(job, trigger));
+			this.workers.execute(() -> this.execute(job, trigger));
 		} catch (RejectedExecutionException e) {
 			job.runningSince = null;
 			job.running.set(false);
@@ -197,7 +203,9 @@ public class JobScheduler implements AutoCloseable {
 	@Override
 	public void close() {
 		this.closed = true;
-		this.executor.shutdownNow();
+		this.timer.shutdownNow();
+		this.internal.shutdownNow();
+		this.workers.shutdownNow();
 	}
 	
 	@NonNull
@@ -244,7 +252,7 @@ public class JobScheduler implements AutoCloseable {
 			}
 			job.nextRunAt = Instant.now().plus(delay);
 			try {
-				job.future = this.executor.schedule(() -> {
+				job.future = this.timer.schedule(() -> this.workers.execute(() -> {
 					if (job.running.compareAndSet(false, true)) {
 						job.runningSince = Instant.now();
 						this.execute(job, SCHEDULE_TRIGGER);
@@ -254,7 +262,7 @@ public class JobScheduler implements AutoCloseable {
 							this.schedule(job, this.interval(job));
 						}
 					}
-				}, delay.toMillis(), TimeUnit.MILLISECONDS);
+				}), delay.toMillis(), TimeUnit.MILLISECONDS);
 			} catch (RejectedExecutionException e) {
 				job.nextRunAt = null;
 			}

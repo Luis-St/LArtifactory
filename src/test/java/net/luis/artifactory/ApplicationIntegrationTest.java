@@ -380,6 +380,56 @@ class ApplicationIntegrationTest {
 	}
 	
 	@Test
+	void concurrentUploadsStayWithinTheStorageQuota() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota-race\",\"type\":\"generic\"}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/quota-race/settings", admin, "{\"storage.max-size\":3000}").statusCode());
+		List<Callable<Integer>> uploads = new ArrayList<>();
+		for (int i = 0; i < 10; i++) {
+			String content = String.valueOf(i).repeat(1000);
+			int index = i;
+			uploads.add(() -> this.send("PUT", "/generic/quota-race/file-" + index + ".txt", admin, content).statusCode());
+		}
+		List<Integer> statuses = new ArrayList<>();
+		try (ExecutorService executor = Executors.newFixedThreadPool(uploads.size())) {
+			for (Future<Integer> result : executor.invokeAll(uploads)) {
+				statuses.add(result.get());
+			}
+		}
+		// The quota is checked one upload after another per repository, so exactly three files of 1000 bytes fit
+		assertEquals(3, statuses.stream().filter(status -> status == 201).count(), statuses.toString());
+		assertTrue(statuses.stream().allMatch(status -> status == 201 || status == 507), statuses.toString());
+	}
+	
+	@Test
+	void aLongJobDelaysNeitherOtherJobsNorInternalTasks() throws Exception {
+		CountDownLatch release = new CountDownLatch(1);
+		CountDownLatch quick = new CountDownLatch(1);
+		CountDownLatch internal = new CountDownLatch(2);
+		var scheduler = this.server.services().scheduler();
+		for (String name : List.of("test-long-1", "test-long-2")) {
+			scheduler.register(net.luis.artifactory.scheduler.JobDefinition.builder(name, name, _ -> {
+				release.await();
+				return "released";
+			}).enabled(false).build());
+		}
+		scheduler.register(net.luis.artifactory.scheduler.JobDefinition.builder("test-quick", "test-quick", _ -> {
+			quick.countDown();
+			return "quick";
+		}).enabled(false).build());
+		try {
+			assertTrue(scheduler.runNow("test-long-1", "test"));
+			assertTrue(scheduler.runNow("test-long-2", "test"));
+			scheduler.every("test-internal", java.time.Duration.ofMillis(50), internal::countDown);
+			assertTrue(scheduler.runNow("test-quick", "test"));
+			assertTrue(quick.await(10, TimeUnit.SECONDS), "a job runs while two long jobs run");
+			assertTrue(internal.await(10, TimeUnit.SECONDS), "an internal task runs while two long jobs run");
+		} finally {
+			release.countDown();
+		}
+	}
+	
+	@Test
 	void ownPasswordChangeRequiresCurrentPassword() throws Exception {
 		this.send("POST", "/api/users", basic("admin", ADMIN_PASSWORD), "{\"username\":\"changer\",\"password\":\"changer-password-1\"}");
 		String session = "Bearer " + Json.parse(this.send("POST", "/api/session", basic("changer", "changer-password-1"), "{}").body()).get("token").asString();
