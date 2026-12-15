@@ -16,6 +16,17 @@ jobs:
         uses: actions/checkout@v7.0.1
       - name: 'Determine version'
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: 'Set up JDK 25'
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - name: 'Grant Permission to Gradle'
+        run: chmod +x gradlew
+      - name: 'Setup Gradle'
+        uses: gradle/actions/setup-gradle@v6.4.1
+      - name: 'Dependency check with Gradle'
+        run: ./gradlew checkDependencyUpdates # Fails when a newer library, plugin or Gradle version exists
       - name: 'Set up Docker Buildx'
         uses: docker/setup-buildx-action@v4
       - name: 'Log in to artifact.luis-st.net'

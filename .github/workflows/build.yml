@@ -19,6 +19,8 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - uses: gradle/actions/setup-gradle@v6
+      # Fails when a newer library, plugin or Gradle version exists
+      - run: ./gradlew checkDependencyUpdates --no-daemon
       # Builds the ui (type check and bundle) and runs the unit tests and the integration tests,
       # the integration tests use the docker daemon of the runner for their PostgreSQL container
       - run: ./gradlew test --no-daemon

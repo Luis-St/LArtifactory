@@ -1,6 +1,7 @@
 plugins {
 	java
 	id("com.gradleup.shadow") version "9.6.1"
+	id("one.epicsoft.depcheck") version "0.6.1"
 }
 
 group = "net.luis"
@@ -80,6 +81,13 @@ tasks.test {
 	useJUnitPlatform()
 	// See the ENTRYPOINT in the Dockerfile, the zstd decoder of aircompressor uses sun.misc.Unsafe
 	jvmArgs("--sun-misc-unsafe-memory-access=allow")
+}
+
+// Fails the build on any newer stable version of a library, a plugin or the Gradle wrapper
+depsUpdate {
+	failOnUpdates = true
+	// LUtils is not on Maven Central, so deps.dev does not know it
+	mavenRepositories = listOf("https://artifact.luis-st.net/maven/libraries/")
 }
 
 // Web ui, built with npm into ui/dist and packaged below /ui in the jar (skip with -PskipUi, e.g. if ui/dist was built separately)
