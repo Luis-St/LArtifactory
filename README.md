@@ -860,6 +860,7 @@ Damaged local files are never changed by the check, only an administrator can de
 ### Vulnerabilities
 The job `vulnerabilities` asks OSV.dev for the known vulnerabilities of the stored package versions.
 It is disabled by default, because it sends the names and versions of the packages to the OSV api, which an administrator has to agree to.
+Enabled for a local repository, this includes the names of internal npm scopes, Maven groups and other private packages, the description of the job says so as well.
 Once it is enabled, every local and remote repository of a scanned type has the repository settings `jobs.vulnerabilities.enabled` (on by default) and `vulnerabilities.min-severity`.
 The versions are queried with `POST /v1/querybatch` in batches of up to 1000 versions, and the details of every reported vulnerability with `GET /v1/vulns/{id}`.
 The details are stored and only fetched again once OSV reports another modification time, because the same vulnerability affects many versions.
