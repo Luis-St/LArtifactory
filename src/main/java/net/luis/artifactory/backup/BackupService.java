@@ -352,18 +352,8 @@ public class BackupService implements AutoCloseable {
 		Path part = this.partFile(id);
 		try {
 			// The declared length may be missing (a chunked upload), the copy stops once the reserve of the disk is reached
-			long available = usable - UPLOAD_RESERVE;
 			try (OutputStream output = BackupExporter.createPrivateFile(part)) {
-				byte[] buffer = new byte[64 * 1024];
-				long written = 0;
-				int read;
-				while ((read = input.read(buffer)) != -1) {
-					written += read;
-					if (written > available) {
-						throw HttpError.of(507, "The archive does not fit on the disk of the backup directory, " + Math.max(0, available) + " bytes are available");
-					}
-					output.write(buffer, 0, read);
-				}
+				copyBounded(input, output, usable - UPLOAD_RESERVE);
 			}
 			boolean encrypted = BackupCipher.isEncrypted(part.toFile());
 			BackupManifest manifest = null;
@@ -383,6 +373,27 @@ public class BackupService implements AutoCloseable {
 		} finally {
 			Files.deleteIfExists(part);
 		}
+	}
+
+	/**
+	 * Copies an upload of unknown length, the copy stops as soon as more than the available bytes arrived, so a body without end can not fill the disk.<br>
+	 *
+	 * @param available The bytes that may be written
+	 * @return The number of bytes copied
+	 * @throws HttpError 507 once the input exceeds the available bytes
+	 */
+	static long copyBounded(@NonNull InputStream input, @NonNull OutputStream output, long available) throws IOException {
+		byte[] buffer = new byte[64 * 1024];
+		long written = 0;
+		int read;
+		while ((read = input.read(buffer)) != -1) {
+			written += read;
+			if (written > available) {
+				throw HttpError.of(507, "The archive does not fit on the disk of the backup directory, " + Math.max(0, available) + " bytes are available");
+			}
+			output.write(buffer, 0, read);
+		}
+		return written;
 	}
 
 	/**
