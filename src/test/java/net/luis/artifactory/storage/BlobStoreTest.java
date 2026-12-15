@@ -475,11 +475,11 @@ class BlobStoreTest {
 	
 	@Test
 	void holdKeepsUnreferencedBlobsUntilItIsClosed() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
+		BlobStore store = this.store(1024, Duration.ZERO);
 		StoredBlob blob = store.store("held".getBytes(StandardCharsets.UTF_8));
 		BlobStore.Hold hold = store.hold();
 		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false), "no blob is deleted while a hold is open");
-		assertEquals(0, store.sweepOrphans(_ -> false));
+		assertEquals(0, store.sweepOrphans(_ -> false).deleted());
 		hold.close();
 		// Closing twice releases the hold once, a second hold stays in place
 		BlobStore.Hold second = store.hold();
@@ -491,7 +491,7 @@ class BlobStoreTest {
 	
 	@Test
 	void storeVerifiedDiscardsContentWithAnotherDigest() throws IOException {
-		BlobStore store = new BlobStore(this.root, 4, Duration.ZERO);
+		BlobStore store = this.store(4, Duration.ZERO);
 		String sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 		assertNull(store.storeVerified(new ByteArrayInputStream("other".getBytes(StandardCharsets.UTF_8)), sha256));
 		assertFalse(store.exists(sha256));

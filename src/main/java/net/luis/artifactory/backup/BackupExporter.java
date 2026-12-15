@@ -246,17 +246,20 @@ final class BackupExporter {
 						throw new InterruptedException("The export was cancelled");
 					}
 					String sha256 = result.getString(1);
-					Path path = this.blobs.path(sha256);
 					long size;
 					try {
-						size = Files.size(path);
+						// The size of a tar entry precedes its content, a blob of a remote storage location is downloaded to a local file first
+						size = this.blobs.withLocalFile(sha256, path -> {
+							long length = Files.size(path);
+							try (InputStream input = Files.newInputStream(path)) {
+								tar.file("blobs/" + sha256, length, modified, input);
+							}
+							return length;
+						});
 					} catch (NoSuchFileException e) {
 						warnings.add("The blob " + sha256 + " is missing from the storage, its files are exported without content");
 						progress.add(result.getLong(2));
 						continue;
-					}
-					try (InputStream input = Files.newInputStream(path)) {
-						tar.file("blobs/" + sha256, size, modified, input);
 					}
 					progress.add(size);
 				}

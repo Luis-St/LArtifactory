@@ -543,7 +543,7 @@ final class BackupImporter {
 	/**
 	 * Whether a row is imported, maps the repository of the row to its target name.<br>
 	 */
-	private boolean accept(@NonNull Connection connection, @NonNull BackupTable table, @NonNull ObjectNode row, @NonNull Plan plan, @NonNull Warnings warnings) throws SQLException {
+	private boolean accept(@NonNull Connection connection, @NonNull BackupTable table, @NonNull ObjectNode row, @NonNull Plan plan, @NonNull Warnings warnings) throws SQLException, IOException {
 		String column = table.repositoryColumn();
 		String repository = column == null || !row.hasNonNull(column) ? null : row.get(column).asString();
 		if (!plan.full() && column != null) {
