@@ -208,7 +208,10 @@ public class GoHandler extends FormatHandler {
 		if (!read || target.endpoint() == Endpoint.VERSION) {
 			throw HttpError.methodNotAllowed();
 		}
-		Principal principal = this.authorize(ctx, repository, AccessLevel.READ, target.module());
+		// The go command only tries the next proxy of GOPROXY after a 404 or 410, a module the caller may not read is answered like a missing one
+		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
+		access.requireFound(AccessLevel.READ, target.module(), () -> status(404, target.module()));
+		Principal principal = access.principal();
 		switch (target.endpoint()) {
 			case LIST -> {
 				Listing listing = this.list(repository, kind, principal, target.module());

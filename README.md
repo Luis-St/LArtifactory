@@ -521,8 +521,11 @@ Redirects from https to http are not followed.
 The upstream credentials are only sent to the scheme, host and port of the upstream url, because a file host or a redirect target must not learn them.
 An artifact has to match the checksum its metadata declares (the `integrity` or `shasum` of npm, the hash of a PyPI link, the `cksum` of a Cargo index line),
 otherwise it is rejected with `502 Bad Gateway` and not cached, because a changed artifact behind an unchanged checksum is either corrupt or tampered with.
-NuGet feeds declare no checksum in the flat container, their packages are taken as they are.
-A Go module proxy declares no checksum either, the go command verifies every module against `go.sum` and the checksum database itself.
+A package of a NuGet feed has to match the `packageHash` of its catalog entry, which is read from the registration or the catalog leaf it links, a feed without it is taken as it is.
+A cached artifact is sent to the client while it is stored, so a large file does not wait for the whole download, and the last chunk is held back until the checksum matched.
+A Go module proxy declares no checksum, the go command verifies every module against `go.sum` and the checksum database itself.
+A private module listed in `GONOSUMDB` or `GOPRIVATE` is therefore verified by nothing on its first download, a remote Go repository caches what its upstream sent,
+so such a module should come from an upstream that is trusted like the server itself.
 Registrations that a NuGet upstream sends gzip encoded, as nuget.org always does, are decoded.
 
 A remote PyPI repository lists only the projects it cached in its project list, because the project list of pypi.org has hundreds of thousands of entries and pip never reads it.

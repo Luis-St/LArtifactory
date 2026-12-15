@@ -294,7 +294,9 @@ class GoIntegrationTest {
 		this.expect(200, "PUT", "/api/permissions", this.admin, "{\"repository\":\"go-team\",\"username\":\"bob\",\"pattern\":\"example.com/team/**\",\"level\":\"WRITE\"}");
 		String bob = basic("bob", BOB_PASSWORD);
 		this.expect(200, "GET", "/go/go-team/example.com/team/lib/@v/list", bob, null);
-		assertEquals(403, this.send("GET", "/go/go-team/example.com/secret/lib/@v/list", bob, null).statusCode());
+		// The go command only falls back to the next proxy of GOPROXY after a 404, a module bob may not read is answered like a missing one
+		assertEquals(404, this.send("GET", "/go/go-team/example.com/secret/lib/@v/list", bob, null).statusCode());
+		assertEquals(404, this.send("GET", "/go/go-team/example.com/secret/lib/@v/v1.0.0.zip", bob, null).statusCode());
 		this.expect(201, this.upload("go-team", "example.com/team/lib/v2", "v2.0.0", greeterZip("example.com/team/lib/v2", "v2.0.0", "v2"), bob));
 		assertEquals(403, this.upload("go-team", "example.com/secret/lib", "v1.1.0", greeterZip("example.com/secret/lib", "v1.1.0", "x"), bob).statusCode());
 		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go-team/packages", bob, null).body());
