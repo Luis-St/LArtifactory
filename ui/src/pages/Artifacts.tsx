@@ -4,7 +4,7 @@ import {Icon} from '../components/icons';
 import {Badge, Button, Empty, ErrorBox, PageHeader, SearchField, Spinner, Stat, Stats, Tabs, TYPE_INFO, TypeBadge} from '../components/ui';
 import {compareVersions, formatBytes, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
-import {latestLabel, loadSummary, summarizeTypes, typeCounts} from '../inventory';
+import {isSignatureTag, latestLabel, loadSummary, summarizeTypes, typeCounts} from '../inventory';
 import {VulnerabilityBadge} from '../components/vulnerabilities';
 import {href, navigate} from '../router';
 import {useSession} from '../session';
@@ -28,16 +28,13 @@ function useDebounced(value: string, delay = 250): string {
 	return debounced;
 }
 
-/** The tags cosign stores the signatures, attestations and SBOMs of a manifest at, they are no release tags. */
-const SIGNATURE_TAG = /^sha256-[a-f0-9]{64}\.(sig|att|sbom)$/;
-
 /**
  * Tags of an image, latest first and then the most recently pushed, matching the order of {@link latestLabel}.
  * The tags of cosign signatures, attestations and SBOMs are left out, they would hide the real tags behind the "+n" badge.
  */
 function ociTags(entry: { tags: Record<string, string>; versions: { version: string; createdAt?: string | null }[] }): string[] {
 	const created = new Map(entry.versions.map(version => [version.version, version.createdAt ?? '']));
-	return Object.keys(entry.tags).filter(tag => !SIGNATURE_TAG.test(tag)).sort((a, b) => (a === 'latest' ? -1 : b === 'latest' ? 1 : 0)
+	return Object.keys(entry.tags).filter(tag => !isSignatureTag(tag)).sort((a, b) => (a === 'latest' ? -1 : b === 'latest' ? 1 : 0)
 		|| (created.get(entry.tags[b]) ?? '').localeCompare(created.get(entry.tags[a]) ?? '') || compareVersions(b, a));
 }
 

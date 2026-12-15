@@ -26,14 +26,25 @@ export function latestVersion(pkg: Versioned): string | undefined {
 	return versions.sort(compareVersions).at(-1) ?? pkg.versions.map(version => version.version).sort(compareVersions).at(-1);
 }
 
+/** The tags cosign stores the signatures, attestations and SBOMs of a manifest at, they are no release tags. */
+const SIGNATURE_TAG = /^sha256-[a-f0-9]{64}\.(sig|att|sbom)$/;
+
+/**
+ * Whether an OCI tag is one cosign stores a signature, an attestation or an SBOM at.
+ */
+export function isSignatureTag(tag: string): boolean {
+	return SIGNATURE_TAG.test(tag);
+}
+
 /**
  * The version shown as the latest one, OCI versions are manifest digests so the newest tag is shown instead.
+ * The tags of cosign signatures, attestations and SBOMs are no release tags and never shown as the latest one.
  */
 export function latestLabel(type: RepositoryType, pkg: Versioned): string | undefined {
 	if (type !== 'oci') {
 		return latestVersion(pkg);
 	}
-	const tags = Object.keys(pkg.tags);
+	const tags = Object.keys(pkg.tags).filter(tag => !isSignatureTag(tag));
 	if (tags.includes('latest')) {
 		return 'latest';
 	}
