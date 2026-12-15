@@ -409,11 +409,356 @@
         }
       }
     },
+    "/api/backups" : {
+      "get" : {
+        "tags" : [ "Backup" ],
+        "summary" : "List the archives of the backup directory (admin)",
+        "description" : "Exports, scheduled backups and uploads, the newest first, with the progress of a running export or import and the report of the last import",
+        "operationId" : "listBackups",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Export the instance or repositories into the backup directory (admin)",
+        "description" : "The archive is written in the background, the response is the queued archive, poll GET /api/backups/{id} until its status is completed or failed. A full backup holds every user, token hash, secret and the password pepper, encrypt it with a passphrase unless the backup directory is protected otherwise. Recorded in the audit log",
+        "operationId" : "createBackup",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BackupExportRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "202" : {
+            "description" : "Accepted",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backups/upload" : {
+      "post" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Upload an archive into the backup directory (admin)",
+        "description" : "The body is the archive itself (application/octet-stream), streamed to disk. The maximum upload size of artifacts does not apply, the free space of the disk does. An archive that is not encrypted is checked right away, an encrypted one when it is inspected or imported. Import it afterward with POST /api/backups/{id}/import",
+        "operationId" : "uploadBackup",
+        "requestBody" : {
+          "content" : {
+            "application/octet-stream" : { }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "507" : {
+            "description" : "Insufficient Storage",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backups/{id}" : {
+      "get" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Get an archive of the backup directory (admin)",
+        "operationId" : "getBackup",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Delete an archive of the backup directory (admin)",
+        "operationId" : "deleteBackup",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backups/{id}/download" : {
+      "get" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Download an archive of the backup directory (admin)",
+        "description" : "Also accepts a download ticket of an administrator from POST /api/downloads, so the web ui downloads with a plain link. Recorded in the audit log",
+        "operationId" : "downloadBackup",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/octet-stream" : { }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backups/{id}/import" : {
+      "post" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Import an archive of the backup directory (admin)",
+        "description" : "mode full restores the whole instance from a full backup, it is meant for an empty instance and replaces a non empty one only with confirm. mode repositories imports repositories of any archive, conflict decides about existing names: skip, rename (suffix -imported) or replace (same type and class only). The import runs in the background, poll GET /api/backups/{id} for its report in lastImport. Recorded in the audit log",
+        "operationId" : "importBackup",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BackupImportRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "202" : {
+            "description" : "Accepted",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backups/{id}/inspect" : {
+      "post" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Read the manifest of an encrypted archive (admin)",
+        "description" : "Decrypts the start of the archive with the passphrase and keeps its manifest, so the repositories of an encrypted upload can be selected for an import. The passphrase is not stored",
+        "operationId" : "inspectBackup",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BackupInspectRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/downloads" : {
       "post" : {
         "tags" : [ "Browse" ],
         "summary" : "Create a single use download ticket for one path, the path can then be fetched once within a minute with ?ticket=",
-        "description" : "Lets a browser download with a plain link that streams to disk, the ticket grants at most READ access to exactly that path",
+        "description" : "Lets a browser download with a plain link that streams to disk, the ticket grants at most READ access to exactly that path. Paths of the management api are refused, except /api/backups/{id}/download for an administrator",
         "operationId" : "createDownloadTicket",
         "requestBody" : {
           "content" : {
@@ -4089,6 +4434,256 @@
       }
     },
     "schemas" : {
+      "BackupManifest" : {
+        "type" : "object",
+        "properties" : {
+          "full" : {
+            "type" : "boolean"
+          },
+          "format" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "serverVersion" : {
+            "type" : "string"
+          },
+          "schemaVersion" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Archived"
+            }
+          },
+          "options" : {
+            "$ref" : "#/components/schemas/BackupOptions"
+          },
+          "tables" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int64"
+            }
+          },
+          "blobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "blobBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "secrets" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "full", "format", "blobs", "blobBytes" ]
+      },
+      "Archived" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "members" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
+      "BackupOptions" : {
+        "type" : "object",
+        "properties" : {
+          "includeAudit" : {
+            "type" : "boolean"
+          },
+          "includeStatistics" : {
+            "type" : "boolean"
+          },
+          "includeCache" : {
+            "type" : "boolean"
+          },
+          "includeGrants" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "includeAudit", "includeStatistics", "includeCache", "includeGrants" ]
+      },
+      "ImportReport" : {
+        "type" : "object",
+        "properties" : {
+          "status" : {
+            "type" : "string"
+          },
+          "mode" : {
+            "type" : "string"
+          },
+          "conflict" : {
+            "type" : "string"
+          },
+          "startedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "startedBy" : {
+            "type" : "string"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Outcome"
+            }
+          },
+          "rows" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int64"
+            }
+          },
+          "blobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "blobsPresent" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "warnings" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "error" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "blobs", "blobsPresent" ]
+      },
+      "Outcome" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "target" : {
+            "type" : "string"
+          },
+          "action" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          }
+        }
+      },
+      "Snapshot" : {
+        "type" : "object",
+        "properties" : {
+          "phase" : {
+            "type" : "string"
+          },
+          "done" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "total" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "done", "total" ]
+      },
+      "BackupExportRequest" : {
+        "type" : "object",
+        "properties" : {
+          "kind" : {
+            "type" : "string"
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "includeAudit" : {
+            "type" : "boolean"
+          },
+          "includeStatistics" : {
+            "type" : "boolean"
+          },
+          "includeCache" : {
+            "type" : "boolean"
+          },
+          "includeGrants" : {
+            "type" : "boolean"
+          },
+          "passphrase" : {
+            "type" : "string"
+          }
+        }
+      },
+      "BackupImportRequest" : {
+        "type" : "object",
+        "properties" : {
+          "mode" : {
+            "type" : "string"
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "conflict" : {
+            "type" : "string"
+          },
+          "includeGrants" : {
+            "type" : "boolean"
+          },
+          "confirm" : {
+            "type" : "boolean"
+          },
+          "passphrase" : {
+            "type" : "string"
+          }
+        }
+      },
+      "BackupInspectRequest" : {
+        "type" : "object",
+        "properties" : {
+          "passphrase" : {
+            "type" : "string"
+          }
+        }
+      },
       "CodeRequest" : {
         "type" : "object",
         "properties" : {
@@ -4596,6 +5191,90 @@
             "type" : "string"
           }
         }
+      },
+      "BackupListResponse" : {
+        "type" : "object",
+        "properties" : {
+          "directory" : {
+            "type" : "string"
+          },
+          "scheduledEncrypted" : {
+            "type" : "boolean"
+          },
+          "archives" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/BackupResponse"
+            }
+          }
+        },
+        "required" : [ "scheduledEncrypted" ]
+      },
+      "BackupResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "origin" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "fileName" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "size" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "encrypted" : {
+            "type" : "boolean"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "options" : {
+            "$ref" : "#/components/schemas/BackupOptions"
+          },
+          "manifest" : {
+            "$ref" : "#/components/schemas/BackupManifest"
+          },
+          "error" : {
+            "type" : "string"
+          },
+          "warnings" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "progress" : {
+            "$ref" : "#/components/schemas/Snapshot"
+          },
+          "lastImport" : {
+            "$ref" : "#/components/schemas/ImportReport"
+          }
+        },
+        "required" : [ "size", "encrypted" ]
       },
       "DocumentsResponse" : {
         "type" : "object",

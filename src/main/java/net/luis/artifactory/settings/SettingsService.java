@@ -48,6 +48,24 @@ public class SettingsService {
 	}
 	
 	/**
+	 * Loads the values again after the rows were replaced outside of this service, e.g. by the restore of a backup,
+	 * and calls the listeners of every registered setting whose value changed, so a restored job schedule applies right away.<br>
+	 */
+	public void reload() throws SqlException {
+		Map<String, Object> previous = new HashMap<>();
+		for (Setting<?> setting : this.registry.all()) {
+			previous.put(setting.key(), this.get(setting));
+		}
+		this.load();
+		for (Setting<?> setting : this.registry.all()) {
+			Object value = this.get(setting);
+			if (!Objects.equals(previous.get(setting.key()), value)) {
+				this.notify(setting.key(), value);
+			}
+		}
+	}
+	
+	/**
 	 * Registers a setting, its key must be unique.<br>
 	 *
 	 * @return The setting, so it can be registered where it is declared
@@ -153,13 +171,16 @@ public class SettingsService {
 			} else {
 				this.stored.remove(key);
 			}
-			Object value = this.get(change.setting());
-			for (Consumer<Object> listener : this.listeners.getOrDefault(key, List.of())) {
-				try {
-					listener.accept(value);
-				} catch (Exception e) {
-					LOGGER.error("Listener of setting {} failed", key, e);
-				}
+			this.notify(key, this.get(change.setting()));
+		}
+	}
+	
+	private void notify(@NonNull String key, @Nullable Object value) {
+		for (Consumer<Object> listener : this.listeners.getOrDefault(key, List.of())) {
+			try {
+				listener.accept(value);
+			} catch (Exception e) {
+				LOGGER.error("Listener of setting {} failed", key, e);
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package net.luis.artifactory;
 
 import net.luis.artifactory.auth.*;
+import net.luis.artifactory.backup.BackupService;
 import net.luis.artifactory.config.ServerConfig;
 import net.luis.artifactory.http.BodyReader;
 import net.luis.artifactory.integrity.IntegrityService;
@@ -45,6 +46,7 @@ public record Services(
 	@NonNull SignatureService signatures,
 	@NonNull IntegrityService integrity,
 	@NonNull VulnerabilityService vulnerabilities,
+	@NonNull BackupService backups,
 	@NonNull SqlDatabase database
 ) {
 	
@@ -75,6 +77,7 @@ public record Services(
 		Objects.requireNonNull(signatures, "Signature service must not be null");
 		Objects.requireNonNull(integrity, "Integrity service must not be null");
 		Objects.requireNonNull(vulnerabilities, "Vulnerability service must not be null");
+		Objects.requireNonNull(backups, "Backup service must not be null");
 		Objects.requireNonNull(database, "Database must not be null");
 	}
 }

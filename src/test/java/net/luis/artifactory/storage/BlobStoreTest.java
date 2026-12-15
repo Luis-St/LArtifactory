@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -470,5 +471,34 @@ class BlobStoreTest {
 		BlobStore store = this.store(1024, Duration.ZERO);
 		assertThrows(IllegalArgumentException.class, () -> store.open("../../etc/passwd"));
 		assertThrows(IllegalArgumentException.class, () -> store.exists("A".repeat(64)));
+	}
+	
+	@Test
+	void holdKeepsUnreferencedBlobsUntilItIsClosed() throws IOException {
+		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
+		StoredBlob blob = store.store("held".getBytes(StandardCharsets.UTF_8));
+		BlobStore.Hold hold = store.hold();
+		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false), "no blob is deleted while a hold is open");
+		assertEquals(0, store.sweepOrphans(_ -> false));
+		hold.close();
+		// Closing twice releases the hold once, a second hold stays in place
+		BlobStore.Hold second = store.hold();
+		hold.close();
+		assertFalse(store.deleteIfUnreferenced(blob.sha256(), _ -> false));
+		second.close();
+		assertTrue(store.deleteIfUnreferenced(blob.sha256(), _ -> false));
+	}
+	
+	@Test
+	void storeVerifiedDiscardsContentWithAnotherDigest() throws IOException {
+		BlobStore store = new BlobStore(this.root, 4, Duration.ZERO);
+		String sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+		assertNull(store.storeVerified(new ByteArrayInputStream("other".getBytes(StandardCharsets.UTF_8)), sha256));
+		assertFalse(store.exists(sha256));
+		// The maximum upload size does not apply to the content of an archive
+		StoredBlob blob = store.storeVerified(new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8)), sha256);
+		assertNotNull(blob);
+		assertEquals(5, blob.size());
+		assertEquals(0, store.cleanTemporaryFiles(Duration.ZERO), "the temporary files must be removed");
 	}
 }

@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupList, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -300,7 +300,69 @@ export const api = {
 	temporaryFiles: () => request<TemporaryFiles>('GET', '/api/storage/temp'),
 	// At most a year (525600 minutes)
 	clearTemporaryFiles: (minAgeMinutes: number) => request<TemporaryFilesCleared>('POST', `/api/storage/temp/clear${query({minAgeMinutes: String(minAgeMinutes)})}`),
+	
+	// Backups are written and imported in the background, the list reports their progress
+	backups: () => request<BackupList>('GET', '/api/backups'),
+	createBackup: (body: { kind: BackupKind; repositories?: string[]; includeAudit: boolean; includeStatistics: boolean; includeCache: boolean; includeGrants: boolean; passphrase?: string }) =>
+		request<Backup>('POST', '/api/backups', body),
+	deleteBackup: (id: string) => request<void>('DELETE', `/api/backups/${enc(id)}`),
+	inspectBackup: (id: string, passphrase: string) => request<Backup>('POST', `/api/backups/${enc(id)}/inspect`, {passphrase}),
+	importBackup: (id: string, body: { mode: BackupKind; repositories?: string[]; conflict?: 'skip' | 'rename' | 'replace'; includeGrants?: boolean; confirm?: boolean; passphrase?: string }) =>
+		request<Backup>('POST', `/api/backups/${enc(id)}/import`, body),
 };
+
+/**
+ * Downloads an archive of the backup directory with a single use ticket, so the browser streams it to disk.
+ */
+export async function downloadBackup(backup: Backup): Promise<void> {
+	const path = `/api/backups/${enc(backup.id)}/download`;
+	const {url} = await request<{ url: string }>('POST', '/api/downloads', {path});
+	const link = document.createElement('a');
+	link.href = url;
+	link.download = backup.fileName;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+}
+
+/**
+ * Uploads an archive into the backup directory as the raw body, XMLHttpRequest reports the progress of the upload.
+ */
+export function uploadBackup(file: File, onProgress?: (fraction: number) => void): Promise<Backup> {
+	return new Promise((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', '/api/backups/upload');
+		for (const [name, value] of Object.entries(headers({'Content-Type': 'application/octet-stream'}))) {
+			xhr.setRequestHeader(name, value);
+		}
+		xhr.upload.onprogress = event => {
+			if (event.lengthComputable) {
+				onProgress?.(event.loaded / event.total);
+			}
+		};
+		xhr.onload = () => {
+			if (xhr.status >= 200 && xhr.status < 300) {
+				resolve(JSON.parse(xhr.responseText) as Backup);
+				return;
+			}
+			if (xhr.status === 401 && authorization && unauthorizedListener) {
+				unauthorizedListener();
+			}
+			let message = xhr.responseText || `${xhr.status} ${xhr.statusText}`;
+			try {
+				const json = JSON.parse(xhr.responseText);
+				if (json && typeof json.error === 'string') {
+					message = json.description ? `${json.error}: ${json.description}` : json.error;
+				}
+			} catch {
+				// Plain text error
+			}
+			reject(new ApiError(xhr.status, message));
+		};
+		xhr.onerror = () => reject(new ApiError(0, 'The upload failed, the server could not be reached'));
+		xhr.send(file);
+	});
+}
 
 /**
  * Escapes a Go module path or version for the module proxy protocol, every upper case letter becomes ! and the lower case letter.

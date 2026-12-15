@@ -368,9 +368,12 @@ public class DebianHandler extends FormatHandler {
 		}
 	}
 	
+	/**
+	 * The state the indexes of a distribution were generated for, the signing key is part of it, so a key restored from a backup signs the indexes again.<br>
+	 */
 	@NonNull
-	private static String fingerprint(@NonNull List<FileState> states) {
-		StringBuilder state = new StringBuilder();
+	private String fingerprint(@NonNull List<FileState> states) {
+		StringBuilder state = new StringBuilder(this.signingKey().signingFingerprint()).append('\n');
 		for (FileState file : states) {
 			state.append(file.path()).append('\0').append(file.sha256()).append('\0').append(file.createdAt().toEpochMilli()).append('\n');
 		}
@@ -571,7 +574,7 @@ public class DebianHandler extends FormatHandler {
 	private void virtualIndex(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull String distribution, @NonNull List<String> rest) throws Exception {
 		RepositoryEntity repository = access.repository();
 		List<MemberIndex> members = new ArrayList<>();
-		StringBuilder state = new StringBuilder();
+		StringBuilder state = new StringBuilder(this.signingKey().signingFingerprint()).append('\n');
 		for (RepositoryAccess member : this.members(repository, access.principal())) {
 			if (!member.allows(AccessLevel.READ)) {
 				continue;

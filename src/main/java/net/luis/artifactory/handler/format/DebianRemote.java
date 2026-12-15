@@ -224,7 +224,8 @@ final class DebianRemote {
 	@NonNull
 	private Signed signed(@NonNull RepositoryEntity repository, @NonNull String distribution, @NonNull String text) {
 		String key = repository.name() + "\0" + distribution;
-		String hash = BlobStore.sha256Hex(text);
+		// The key is part of the hash, so a key restored from a backup signs the text again
+		String hash = BlobStore.sha256Hex(this.signingKey.get().signingFingerprint() + "\0" + text);
 		Signed current = this.signed.get(key);
 		if (current != null && current.hash().equals(hash)) {
 			return current;

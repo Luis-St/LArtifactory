@@ -33,6 +33,7 @@ export const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 			{id: 'storage', label: 'Storage', icon: 'storage', admin: true},
 			{id: 'audit', label: 'Audit log', icon: 'audit', admin: true},
 			{id: 'integrity', label: 'Storage integrity', icon: 'integrity', admin: true},
+			{id: 'backup', label: 'Backup', icon: 'backup', admin: true},
 			{id: 'settings', label: 'Settings', icon: 'settings', admin: true},
 		],
 	},

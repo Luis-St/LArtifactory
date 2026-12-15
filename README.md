@@ -44,6 +44,8 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES` | `60`                                           | Default interval of the maintenance job, see [Runtime settings](#runtime-settings)         |
 | `ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES`  | `30`                                           | Age after which a remote repository fetches metadata and index files again, `0` always     |
 | `ARTIFACTORY_AUDIT_RETENTION_DAYS`         | `365`                                          | Age after which audit log entries are deleted by the maintenance job, `0` keeps them       |
+| `ARTIFACTORY_BACKUP_PATH`                  | `<storage>/backups`                            | Directory of the backup archives, see [Backup and restore](#backup-and-restore)            |
+| `ARTIFACTORY_BACKUP_PASSPHRASE`            | scheduled backups not encrypted                | Passphrase of the scheduled backups, at least 12 characters                                |
 | `ARTIFACTORY_DB_URL`                       | `jdbc:postgresql://localhost:5432/artifactory` | JDBC url                                                                                   |
 | `ARTIFACTORY_DB_USERNAME`                  | required (`artifactory` in the image)          | Database user                                                                              |
 | `ARTIFACTORY_DB_PASSWORD`                  | required                                       | Database password                                                                          |
@@ -70,7 +72,7 @@ the integrity results of deleted files and blobs and the vulnerability results o
 It finds the orphaned blobs in the database without listing a location, the listing is left to the less frequent full sweep, see [Storage sweeps](#storage-sweeps).
 The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
 because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
-A database dump is therefore as sensitive as these credentials and has to be protected accordingly.
+A database dump is therefore as sensitive as these credentials and has to be protected accordingly, and so is a full backup, see [Backup and restore](#backup-and-restore).
 `GET /health` responds with `503` while the database is unreachable, so load balancers and orchestrators can detect it.
 For production deployments, set a strong `ARTIFACTORY_ADMIN_PASSWORD` (user passwords created through the API must be at least 12 characters), a dedicated `ARTIFACTORY_DB_PASSWORD`, and leave `ARTIFACTORY_ENABLE_API_DOCS` disabled. Uploaded
 artifacts are always served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff` so they can not execute in the browser.
@@ -103,6 +105,13 @@ All values of a request are validated before any is written, a request with one 
 | `vulnerabilities.requests-per-minute` | `120`                            | Requests per minute the scan sends to OSV at most                                  |
 | `vulnerabilities.rescan-hours` | `24`                                    | Hours after which a scanned version is scanned again                               |
 | `vulnerabilities.scan-new`  | `true`                                     | Scan a version as soon as it was published, cached or promoted                     |
+| `jobs.backup.enabled`       | `false`                                    | Write scheduled backups, see [Scheduled backups](#scheduled-backups)               |
+| `jobs.backup.interval`      | `1440`                                     | Minutes between the end of a scheduled backup and the start of the next one        |
+| `backup.keep`               | `7`                                        | Number of scheduled backups that are kept                                          |
+| `backup.repositories`       |                                            | Comma separated repositories of a scheduled backup, empty for a full backup        |
+| `backup.include-audit`      | `true`                                     | Scheduled full backups carry the audit log                                         |
+| `backup.include-statistics` | `true`                                     | Scheduled backups carry the download statistics                                    |
+| `backup.include-cache`      | `false`                                    | Scheduled backups carry the cached content of remote repositories                  |
 
 Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
 
@@ -378,7 +387,7 @@ It can be at most a year, a larger value is answered with `400`.
 The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview of the stored artifacts per repository type,
 lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, groups, permissions and tokens,
 including copy-ready client setup snippets for every repository.
-Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs, the damaged files of the [integrity check](#storage-integrity) and can manage webhooks.
+Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs, the damaged files of the [integrity check](#storage-integrity), the [backups](#backup-and-restore) and can manage webhooks.
 Every reader sees the known [vulnerabilities](#vulnerabilities) of the versions it can read.
 Users with the `WRITE` level upload artifacts of every type without a client tool, see [Uploads of the web ui](#uploads-of-the-web-ui),
 promote versions between repositories, see [Promotion](#promotion), and read the README and LICENSE of a version on its page, see [README and LICENSE](#readme-and-license).
@@ -1334,6 +1343,12 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |
 | `GET`                  | `/api/repositories/{name}/vulnerabilities`    | Vulnerabilities of a version (`?package=&version=`)                                       |
 | `POST`                 | `/api/repositories/{name}/vulnerabilities/scan` | Scan a version now (admin)                                                              |
+| `GET` `POST`           | `/api/backups`                                | List the archives of the backup directory / start an export (admin), see [Backup and restore](#backup-and-restore) |
+| `GET` `DELETE`         | `/api/backups/{id}`                           | Get an archive with its progress and the report of its last import / delete it (admin)    |
+| `GET`                  | `/api/backups/{id}/download`                  | Download an archive (admin, or a ticket of `/api/downloads`)                              |
+| `POST`                 | `/api/backups/upload`                         | Upload an archive as the raw body (admin)                                                 |
+| `POST`                 | `/api/backups/{id}/inspect`                   | Read the manifest of an encrypted archive with its passphrase (admin)                     |
+| `POST`                 | `/api/backups/{id}/import`                    | Import repositories of an archive or restore the instance (admin)                         |
 
 Users changing their own password also send `currentPassword`,
 so a stolen web ui session alone can not be used to take over the account.
@@ -1381,7 +1396,7 @@ The setting `downloads.statistics` turns the counting off, the stored counts are
 
 ### Audit log
 
-The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, trusted keys, jobs started by hand, package deletions and promotions, damaged files and their repairs),
+The audit log records administrative actions (repositories, users, groups and their members, permissions, tokens, webhooks, settings, trusted keys, jobs started by hand, package deletions and promotions, damaged files and their repairs, backups with their downloads, uploads and imports),
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
 Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.
@@ -1506,6 +1521,135 @@ The Markdown is turned into elements of the page, never into html, so a README c
 Only absolute `http`, `https` and `mailto` links become links, they open in a new tab with `rel="noopener noreferrer nofollow"`,
 because relative links point into the archive of the package and anchors would collide with the routing of the web ui.
 Images are shown as a link to the image instead of being loaded, because the content security policy of the web ui blocks other origins and loading them would tell their host who views the package.
+
+## Backup and restore
+Administrators back up the whole instance or selected repositories into archives, download them, upload archives of another server and import them again.
+Everything is available on the page `Backup` of the web ui and below `/api/backups`, and every step is audited as `backup.export`, `backup.download`, `backup.upload`, `backup.import` and `backup.delete`.
+Only administrators can use it, because a full backup holds every account, token hash and secret of the instance.
+
+### Archives
+An export runs in the background and writes its archive into the backup directory `ARTIFACTORY_BACKUP_PATH` (`<storage>/backups` by default) instead of into the response,
+because the archive of a large instance takes longer than a request may stay open, it can be downloaded several times and it survives a broken connection.
+The list of archives shows the size, the state and the progress in bytes of a running export or import, and `GET /api/backups/{id}` returns the same for one archive.
+Exports and imports run one after the other on one thread, so a backup never competes with a second one for the database and the disk, and an import never reads an archive that is still written.
+Every archive has a file `<id>.json` next to it with its state and the report of its last import, so the list survives a restart, and an operation that a restart interrupted is marked as failed.
+
+An archive is a single tar file that is written as a stream and never held in memory.
+It starts with `manifest.json`, which holds the format version of the archive, the server version, the version of the last database migration, the time of the snapshot,
+the repositories with their type, class and members, the options, the number of rows per table and the number and size of the blobs.
+The manifest comes first, so an import checks the archive before it reads the rest.
+The secrets of a full backup follow below `secrets/`, then every blob once below `blobs/{sha256}`, then the rows of each table as json lines below `data/{table}.jsonl`.
+A blob is stored once however many files of the archive share it, because the storage is content addressed and the archive keeps that property.
+The rows are json and not a database dump, because a later server reads them by column name, while a dump is bound to the schema and the version of PostgreSQL it was taken with.
+
+The rows are read in one read only transaction with `REPEATABLE READ`, which in PostgreSQL reads every table from the snapshot of the first query.
+Uploads and deletions continue while the export runs, and the archive still holds one consistent state in which every file has its version and its blob.
+Blobs never change, so reading them after the rows reads the content the rows name.
+A file deleted after the snapshot would release its blob, so the export holds the deletion of blobs until it is written, and the next maintenance run removes what was kept meanwhile.
+
+A full backup holds the repositories with their settings, members, upstream configuration and content, the users with their two-factor secrets and recovery codes,
+the groups, the grants, the token hashes, the webhooks with their signing secrets, the runtime settings and the trusted keys.
+It also holds the password pepper and the generated Debian and Maven signing keys, because the restored password hashes, recovery codes and two-factor secrets only verify with the pepper,
+and clients that trust the signing keys would reject indexes and signatures of a new key.
+A key configured with `ARTIFACTORY_DEBIAN_SIGNING_KEY` or `ARTIFACTORY_MAVEN_SIGNING_KEY` is not part of the backup, the restored server has to be configured with it as well, and the export warns about it.
+Sessions are left out, because they belong to the browsers of the running instance, and so are download tickets, which only live in memory.
+The deliveries of webhooks, the results of signature checks, the integrity results and the vulnerability results are left out as well, because they are history or are computed again from the restored files.
+The audit log and the download statistics are carried by default and can be left out, because the instance runs without them and the audit log can be large.
+The cached content of remote repositories, their files and the cached metadata documents, is left out by default, because it can be fetched from the upstream again, and its configuration is always carried.
+
+A backup of selected repositories holds their configuration, settings, trusted keys and content, and by default the grants on them.
+A grant names its user or group, and an import skips a grant whose user or group does not exist on the importing server with a warning, because the archive carries no users.
+A virtual repository is carried with the names of its members, a member that is neither part of the import nor exists on the importing server is left out with a warning.
+Webhooks scoped to a repository are only part of a full backup, because a webhook with its secret is configuration of the instance and not of the repository.
+
+### Encryption
+An export can be encrypted with a passphrase of at least 12 characters.
+The key is derived with PBKDF2-HMAC-SHA256 with 600000 iterations and a random salt, and the archive is encrypted with AES-256-GCM in segments of 1 MiB.
+A single GCM operation over the whole archive would have to be buffered completely before its tag can be checked, the segments are checked one by one while the archive is streamed,
+and the number of each segment and a flag on the last one are part of the nonce, so reordered, dropped or truncated segments are rejected.
+The passphrase is never stored, an import of an encrypted archive needs it again, and a lost passphrase can not be recovered.
+An unencrypted full backup is as sensitive as the server itself, the web ui warns about it, because the pepper and the upstream passwords are in it in plain form.
+
+### Upload and import
+`POST /api/backups/upload` takes the archive as the raw body and streams it into the backup directory.
+`ARTIFACTORY_MAX_UPLOAD_SIZE_MB` does not apply, because a backup is larger than any of its artifacts, the free space of the disk of the backup directory is the limit instead.
+The upload is refused with `507` if its declared length does not fit, and an archive that is not encrypted is checked right away by reading its manifest.
+An encrypted upload is checked when it is imported, or earlier with `POST /api/backups/{id}/inspect` and its passphrase, which keeps the manifest so its repositories can be selected.
+Archives of an older format version or an older schema are imported, a column the archive does not have gets its default.
+An archive of a newer format or a newer schema is refused, because its rows may need columns this server does not know, so the server has to be updated first.
+
+`POST /api/backups/{id}/import` starts an import in the background, its report appears as `lastImport` of the archive.
+The archive is read once as a stream, every blob is verified against its sha256 before it is stored, and a blob this server already stores is only verified and not written again.
+All rows are written in one transaction, so a failed import, a wrong passphrase or a damaged archive changes no row.
+The number of rows per table is compared with the manifest, because a tar archive that is cut off between two entries looks complete otherwise.
+A file whose blob is missing from the archive is skipped with a warning instead of being recorded without content.
+The blobs of repositories that are skipped are stored all the same, because the blobs come before the rows in the archive, and the maintenance job removes them once they are unreferenced.
+After the import the cached values of the imported repositories are dropped, and everything that is generated from the rows,
+such as Maven metadata, npm packuments, the PyPI simple index, OCI tags and catalogs, Debian indexes and Go version lists, is served from the imported rows right away.
+
+The mode `repositories` imports repositories of any archive, all of them or those of `repositories`, so a single repository can also be restored from a full backup.
+`conflict` decides what happens to a repository whose name exists, so an import never deletes anything that was not asked for:
+
+- `skip`, the default, keeps the existing repository and leaves out the one of the archive.
+- `rename` imports it as `{name}-imported`, or with a number if that name exists as well.
+- `replace` deletes the existing repository with its content and imports the one of the archive,
+  but only if both have the same type and class, because clients set up for one format would break on another one, a mismatch is skipped with a reason in the report.
+
+The mode `full` restores the whole instance from a full backup and replaces every repository, user, group, grant, token, webhook and setting.
+It is meant for a new, empty instance, and an instance that holds more than its initial administrator is only replaced with `"confirm": true`, because a restore by mistake would lose everything.
+The restored users replace the existing ones and every session ends, so everybody signs in again with the restored accounts, including the administrator that started the restore.
+A generated pepper is replaced with the pepper of the backup.
+A pepper configured with `ARTIFACTORY_PASSWORD_PEPPER` is kept, and a restore whose pepper differs from it is refused, because none of its passwords would verify,
+set the variable to `base64:` followed by the content of `secrets/pepper` of the archive, or remove it.
+The generated signing keys are replaced as well, and the Debian indexes and the signatures of remote Debian repositories are signed again with the restored key on their next request.
+The restored runtime settings apply right away, including the schedule of the jobs.
+
+### Scheduled backups
+The job `backup` writes a backup into the backup directory in its interval, once a day by default, and keeps the newest `backup.keep` scheduled backups.
+It is disabled by default, because a backup needs as much disk as the content of the instance.
+It writes a full backup, or a backup of the repositories of `backup.repositories`, with the options `backup.include-audit`, `backup.include-statistics` and `backup.include-cache`.
+Scheduled backups are encrypted with `ARTIFACTORY_BACKUP_PASSPHRASE` if it is set, the passphrase is an environment variable and not a runtime setting, because a setting would store it in the database it protects.
+Exports, uploads and imports are never deleted by the job, only the oldest scheduled backups.
+The backup directory should be on another disk or be copied off the server, because a backup on the disk of the storage is lost with it.
+
+### Backup and restore with curl
+A full backup encrypted with a passphrase, downloaded once it is completed:
+
+```bash
+curl -u admin:password -X POST https://repo.example.com/api/backups -H 'Content-Type: application/json' \
+	-d '{"kind": "full", "includeAudit": true, "passphrase": "a long backup passphrase"}'
+# {"id": "20261215-120000-a1b2c3", "status": "queued", ...}
+curl -u admin:password https://repo.example.com/api/backups/20261215-120000-a1b2c3
+# repeat until "status" is "completed", "progress" reports the bytes written so far
+curl -u admin:password -o backup.tar.enc https://repo.example.com/api/backups/20261215-120000-a1b2c3/download
+```
+
+A backup of two repositories without their grants and with the cached content of the remote one:
+
+```bash
+curl -u admin:password -X POST https://repo.example.com/api/backups -H 'Content-Type: application/json' \
+	-d '{"kind": "repositories", "repositories": ["maven-releases", "maven-central"], "includeGrants": false, "includeCache": true}'
+```
+
+The restore into a new, empty server, whose administrator is the one of the backup afterward:
+
+```bash
+curl -u admin:new-password -X POST https://new.example.com/api/backups/upload -H 'Content-Type: application/octet-stream' -T backup.tar.enc
+# {"id": "20261216-080000-d4e5f6", "encrypted": true, ...}
+curl -u admin:new-password -X POST https://new.example.com/api/backups/20261216-080000-d4e5f6/import -H 'Content-Type: application/json' \
+	-d '{"mode": "full", "passphrase": "a long backup passphrase"}'
+curl -u admin:password https://new.example.com/api/backups/20261216-080000-d4e5f6
+# "lastImport" holds the report once its "status" is "completed" or "failed"
+```
+
+The import of one repository of a backup under a new name:
+
+```bash
+curl -u admin:password -X POST https://repo.example.com/api/backups/20261215-120000-a1b2c3/import -H 'Content-Type: application/json' \
+	-d '{"mode": "repositories", "repositories": ["maven-releases"], "conflict": "rename", "passphrase": "a long backup passphrase"}'
+```
+
+`-T` streams the file from the disk, while `--data-binary @file` reads the whole archive into the memory of curl first.
 
 ## Development
 

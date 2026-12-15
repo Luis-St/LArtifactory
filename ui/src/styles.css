@@ -4134,3 +4134,32 @@ span.upload-error {
 	text-transform: capitalize;
 	white-space: nowrap;
 }
+
+.warning-text {
+	color: var(--warning);
+}
+
+.backup-progress {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin-top: 4px;
+	min-width: 120px;
+}
+
+.backup-inspect {
+	display: flex;
+	align-items: flex-end;
+	padding-bottom: 2px;
+}
+
+.backup-warnings {
+	margin: 4px 0 0;
+	padding-left: 18px;
+	max-height: 240px;
+	overflow: auto;
+}
+
+.backup-repositories {
+	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}

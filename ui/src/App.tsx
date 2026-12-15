@@ -6,6 +6,7 @@ import {Artifacts} from './pages/Artifacts';
 import {Audit} from './pages/Audit';
 import {Groups} from './pages/Groups';
 import {Integrity} from './pages/Integrity';
+import {Backup} from './pages/Backup';
 import {Login} from './pages/Login';
 import {Overview} from './pages/Overview';
 import {PackageDetail} from './pages/PackageDetail';
@@ -78,6 +79,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			break;
 		case 'integrity':
 			page = admin ? <Integrity/> : null;
+			break;
+		case 'backup':
+			page = admin ? <Backup/> : null;
 			break;
 		case 'users':
 			page = admin ? <Users/> : null;

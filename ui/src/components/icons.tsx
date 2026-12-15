@@ -3,7 +3,7 @@ import type {ReactNode} from 'react';
 export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'groups' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
 	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote' | 'shield' | 'integrity'
-	| 'storage' | 'pause';
+	| 'storage' | 'pause' | 'backup';
 
 const PATHS: Record<IconName, ReactNode> = {
 	overview: <>
@@ -192,6 +192,10 @@ const PATHS: Record<IconName, ReactNode> = {
 		<rect x="3" y="4" width="18" height="7" rx="1.5"/>
 		<rect x="3" y="13" width="18" height="7" rx="1.5"/>
 		<path d="M7 7.5h.01M7 16.5h.01M12 16.5l2 2 4-4"/>
+	</>,
+	backup: <>
+		<rect x="3" y="4" width="18" height="5" rx="1.5"/>
+		<path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>
 	</>,
 };
 

@@ -17,7 +17,7 @@ import static net.luis.artifactory.database.Tables.*;
 
 /**
  * Records and queries the audit log: administrative actions (repository, user, group, permission, token, webhook, settings and package
- * changes, jobs started by hand), failed logins and lockouts, and artifacts published or deleted through the package protocols.
+ * changes, jobs started by hand, backups and their imports), failed logins and lockouts, and artifacts published or deleted through the package protocols.
  * Recording never fails the triggering request: a failed audit insert is logged and swallowed.<br>
  */
 public class AuditService {
@@ -78,6 +78,11 @@ public class AuditService {
 	public static final String TRUSTED_KEY_REMOVE = "repository.key.remove";
 	public static final String INTEGRITY_PROBLEM = "integrity.problem";
 	public static final String INTEGRITY_REPAIR = "integrity.repair";
+	public static final String BACKUP_EXPORT = "backup.export";
+	public static final String BACKUP_IMPORT = "backup.import";
+	public static final String BACKUP_UPLOAD = "backup.upload";
+	public static final String BACKUP_DOWNLOAD = "backup.download";
+	public static final String BACKUP_DELETE = "backup.delete";
 	//endregion
 	
 	/**

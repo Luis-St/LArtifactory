@@ -1,6 +1,7 @@
 package net.luis.artifactory.repository;
 
 import net.luis.artifactory.database.Conditions;
+import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.integrity.IntegrityService;
 import net.luis.artifactory.settings.RepositorySettingsService;
@@ -194,31 +195,46 @@ public class RepositoryService {
 	}
 	
 	public void delete(@NonNull String name) throws SqlException {
-		this.artifactService.transaction(work -> {
-			work.removed(work.sql().from(FILES).select().where(Sql.equalTo(FILE_REPOSITORY, name)).fetch());
-			work.sql().from(FILES).delete().where(Sql.equalTo(FILE_REPOSITORY, name)).execute();
-			work.sql().from(PACKAGE_VERSIONS).delete().where(Sql.equalTo(VERSION_REPOSITORY, name)).execute();
-			work.sql().from(DIST_TAGS).delete().where(Sql.equalTo(TAG_REPOSITORY, name)).execute();
-			work.sql().from(GRANTS).delete().where(Sql.equalTo(GRANT_REPOSITORY, name)).execute();
-			work.sql().from(REMOTE_REPOSITORIES).delete().where(Sql.equalTo(REMOTE_REPOSITORY, name)).execute();
-			work.sql().from(REMOTE_METADATA).delete().where(Sql.equalTo(METADATA_REPOSITORY, name)).execute();
-			// Remove the repository both as a virtual repository and as a member of other virtual repositories
-			work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
-			work.sql().from(REPOSITORY_KINDS).delete().where(Sql.equalTo(KIND_REPOSITORY, name)).execute();
-			// Settings, statistics and documents would otherwise apply again to a new repository of the same name
-			this.settings.delete(work.sql(), name);
-			this.downloads.delete(work.sql(), name);
-			this.documents.delete(work.sql(), name);
-			this.signatures.delete(work.sql(), name);
-			IntegrityService.delete(work.sql(), name);
-			VulnerabilityService.delete(work.sql(), name);
-			// Webhooks scoped to the repository would otherwise apply again to a new repository of the same name
-			for (String webhook : work.sql().from(WEBHOOKS).select(WEBHOOK_ID).where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).fetch()) {
-				work.sql().from(WEBHOOK_DELIVERIES).delete().where(Sql.equalTo(DELIVERY_WEBHOOK, webhook)).execute();
-			}
-			work.sql().from(WEBHOOKS).delete().where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).execute();
-			return work.sql().from(REPOSITORIES).delete().where(Sql.equalTo(REPOSITORY_NAME, name)).execute();
-		});
+		this.artifactService.transaction(work -> this.delete(work, name));
+		this.evict(name);
+	}
+	
+	/**
+	 * Deletes a repository with its content and everything that refers to it in the transaction of the work, e.g. the replace of an import.<br>
+	 * The caller drops the cached values with {@link #evict(String)} once the transaction was committed.<br>
+	 *
+	 * @return The number of deleted repositories
+	 */
+	public int delete(@NonNull UnitOfWork work, @NonNull String name) throws SqlException {
+		work.removed(work.sql().from(FILES).select().where(Sql.equalTo(FILE_REPOSITORY, name)).fetch());
+		work.sql().from(FILES).delete().where(Sql.equalTo(FILE_REPOSITORY, name)).execute();
+		work.sql().from(PACKAGE_VERSIONS).delete().where(Sql.equalTo(VERSION_REPOSITORY, name)).execute();
+		work.sql().from(DIST_TAGS).delete().where(Sql.equalTo(TAG_REPOSITORY, name)).execute();
+		work.sql().from(GRANTS).delete().where(Sql.equalTo(GRANT_REPOSITORY, name)).execute();
+		work.sql().from(REMOTE_REPOSITORIES).delete().where(Sql.equalTo(REMOTE_REPOSITORY, name)).execute();
+		work.sql().from(REMOTE_METADATA).delete().where(Sql.equalTo(METADATA_REPOSITORY, name)).execute();
+		// Remove the repository both as a virtual repository and as a member of other virtual repositories
+		work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
+		work.sql().from(REPOSITORY_KINDS).delete().where(Sql.equalTo(KIND_REPOSITORY, name)).execute();
+		// Settings, statistics and documents would otherwise apply again to a new repository of the same name
+		this.settings.delete(work.sql(), name);
+		this.downloads.delete(work.sql(), name);
+		this.documents.delete(work.sql(), name);
+		this.signatures.delete(work.sql(), name);
+		IntegrityService.delete(work.sql(), name);
+		VulnerabilityService.delete(work.sql(), name);
+		// Webhooks scoped to the repository would otherwise apply again to a new repository of the same name
+		for (String webhook : work.sql().from(WEBHOOKS).select(WEBHOOK_ID).where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).fetch()) {
+			work.sql().from(WEBHOOK_DELIVERIES).delete().where(Sql.equalTo(DELIVERY_WEBHOOK, webhook)).execute();
+		}
+		work.sql().from(WEBHOOKS).delete().where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).execute();
+		return work.sql().from(REPOSITORIES).delete().where(Sql.equalTo(REPOSITORY_NAME, name)).execute();
+	}
+	
+	/**
+	 * Drops the cached values of a repository, after its rows were changed outside of this service, e.g. by an import.<br>
+	 */
+	public void evict(@NonNull String name) {
 		this.cache.remove(name);
 		this.kinds.remove(name);
 		this.settings.evict(name);

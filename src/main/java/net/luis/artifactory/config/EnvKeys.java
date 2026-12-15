@@ -17,6 +17,8 @@ public final class EnvKeys {
 	public static final String MAINTENANCE_INTERVAL = "ARTIFACTORY_MAINTENANCE_INTERVAL_MINUTES";
 	public static final String REMOTE_METADATA_TTL = "ARTIFACTORY_REMOTE_METADATA_TTL_MINUTES";
 	public static final String AUDIT_RETENTION_DAYS = "ARTIFACTORY_AUDIT_RETENTION_DAYS";
+	public static final String BACKUP_PATH = "ARTIFACTORY_BACKUP_PATH";
+	public static final String BACKUP_PASSPHRASE = "ARTIFACTORY_BACKUP_PASSPHRASE";
 	
 	// Security
 	public static final String ADMIN_USERNAME = "ARTIFACTORY_ADMIN_USERNAME";

@@ -26,6 +26,7 @@ import java.util.*;
  * <p>
  *     The pepper is read from the environment, or from a generated file in the storage directory if none is configured.
  *     Losing it makes every password, recovery code and two-factor secret invalid, so it has to be backed up separately from the database.
+ *     A full backup carries it, and its restore {@linkplain #replace(byte[], Path) replaces} the generated pepper, so the restored hashes verify.
  * </p>
  */
 public final class Pepper {
@@ -42,14 +43,18 @@ public final class Pepper {
 	private static final int TAG_BITS = 128;
 	private static final SecureRandom RANDOM = new SecureRandom();
 	
-	private final byte[] secret;
+	private volatile byte[] secret;
 	
 	public Pepper(byte @NonNull [] secret) {
+		this.secret = validate(secret).clone();
+	}
+	
+	private static byte @NonNull [] validate(byte @NonNull [] secret) {
 		Objects.requireNonNull(secret, "Secret must not be null");
 		if (secret.length < 16) {
 			throw new IllegalArgumentException("The pepper must have at least 16 bytes");
 		}
-		this.secret = secret.clone();
+		return secret;
 	}
 	
 	/**
@@ -107,6 +112,35 @@ public final class Pepper {
 			}
 		}
 		return configured.getBytes(StandardCharsets.UTF_8);
+	}
+	
+	/**
+	 * The secret itself, only for a full backup, which has to carry it so the hashes of the backup verify after a restore.<br>
+	 */
+	public byte @NonNull [] secret() {
+		return this.secret.clone();
+	}
+	
+	/**
+	 * Whether the pepper is the given secret, compared in constant time.<br>
+	 */
+	public boolean matches(byte @NonNull [] secret) {
+		return MessageDigest.isEqual(this.secret, secret);
+	}
+	
+	/**
+	 * Replaces the generated pepper with the pepper of a restored backup, in the file of the storage directory and for every later hash.<br>
+	 * The file is written to a temporary file first and moved over the old one, so a failure leaves the old pepper in place.<br>
+	 * A configured pepper must not be replaced, the next start would compare it with the file and refuse to start.<br>
+	 */
+	public void replace(byte @NonNull [] secret, @NonNull Path storagePath) throws IOException {
+		byte[] validated = validate(secret).clone();
+		Path file = storagePath.resolve(FILE_NAME);
+		Path temporary = storagePath.resolve(FILE_NAME + ".new");
+		Files.deleteIfExists(temporary);
+		write(temporary, Base64.getEncoder().encodeToString(validated) + "\n");
+		Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		this.secret = validated;
 	}
 	
 	/**

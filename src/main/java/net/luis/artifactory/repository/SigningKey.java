@@ -89,6 +89,24 @@ public final class SigningKey {
 		return load(purpose, configured, passphrase, storagePath);
 	}
 	
+	/**
+	 * Stores the generated key of a restored backup in the storage directory, after checking that it can sign, the file replaces the generated key of this server.<br>
+	 *
+	 * @param armored The armored secret key without a passphrase, the content of the generated file of the backup
+	 * @throws IllegalStateException If the key can not sign or the file can not be written
+	 */
+	@NonNull
+	public static SigningKey restore(@NonNull Purpose purpose, @NonNull String armored, @NonNull Path storagePath) {
+		try {
+			SigningKey key = parse(purpose, armored, null);
+			Files.createDirectories(storagePath);
+			write(storagePath.resolve(purpose.fileName()), armored);
+			return key;
+		} catch (IOException | PGPException e) {
+			throw new IllegalStateException("Failed to restore the " + purpose.label() + " signing key: " + e.getMessage(), e);
+		}
+	}
+	
 	@NonNull
 	private static SigningKey parse(@NonNull Purpose purpose, @NonNull String armored, @Nullable String passphrase) throws IOException, PGPException {
 		PGPSecretKeyRingCollection rings;

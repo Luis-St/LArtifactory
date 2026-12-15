@@ -46,6 +46,11 @@ const ACTIONS: { id: string; label: string }[] = [
 	{id: 'password.reset', label: 'Password reset'},
 	{id: 'integrity.problem', label: 'Damaged file found'},
 	{id: 'integrity.repair', label: 'Damaged file repaired'},
+	{id: 'backup.export', label: 'Backup exported'},
+	{id: 'backup.import', label: 'Backup imported'},
+	{id: 'backup.upload', label: 'Backup uploaded'},
+	{id: 'backup.download', label: 'Backup downloaded'},
+	{id: 'backup.delete', label: 'Backup deleted'},
 ];
 
 type Range = '' | '24h' | '7d' | '30d' | 'custom';

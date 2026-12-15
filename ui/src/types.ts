@@ -405,6 +405,77 @@ export interface Job {
 	lastRun: JobRun | null;
 }
 
+export type BackupKind = 'full' | 'repositories';
+export type BackupStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface BackupOptions {
+	includeAudit: boolean;
+	includeStatistics: boolean;
+	includeCache: boolean;
+	includeGrants: boolean;
+}
+
+/** The manifest of an archive, what it holds and which server wrote it. */
+export interface BackupManifest {
+	format: number;
+	serverVersion: string;
+	schemaVersion: string;
+	createdAt: string;
+	createdBy: string | null;
+	kind: BackupKind;
+	repositories: { name: string; type: RepositoryType; kind: RepositoryClass; members: string[] }[];
+	options: BackupOptions;
+	/** The number of rows per table. */
+	tables: Record<string, number>;
+	blobs: number;
+	blobBytes: number;
+	secrets: string[];
+}
+
+export interface ImportReport {
+	status: BackupStatus;
+	mode: BackupKind;
+	conflict: 'skip' | 'rename' | 'replace' | null;
+	startedAt: string;
+	startedBy: string;
+	finishedAt: string | null;
+	repositories: { name: string; target: string | null; action: 'created' | 'replaced' | 'renamed' | 'skipped'; reason: string | null }[];
+	rows: Record<string, number>;
+	blobs: number;
+	blobsPresent: number;
+	warnings: string[];
+	error: string | null;
+}
+
+/** An archive of the backup directory: an export, a scheduled backup or an upload. */
+export interface Backup {
+	id: string;
+	origin: 'export' | 'schedule' | 'upload';
+	status: BackupStatus;
+	fileName: string;
+	createdAt: string;
+	createdBy: string | null;
+	finishedAt: string | null;
+	size: number;
+	encrypted: boolean;
+	/** Null for an encrypted upload that was not inspected with its passphrase yet. */
+	kind: BackupKind | null;
+	repositories: string[];
+	options: BackupOptions | null;
+	manifest: BackupManifest | null;
+	error: string | null;
+	warnings: string[];
+	/** The progress of the running export or import in bytes, total is 0 while it is unknown. */
+	progress: { phase: string; done: number; total: number } | null;
+	lastImport: ImportReport | null;
+}
+
+export interface BackupList {
+	directory: string;
+	scheduledEncrypted: boolean;
+	archives: Backup[];
+}
+
 /** One page of a list the server sorts and pages, total is the number of all matching rows. */
 export interface Page<T> {
 	rows: T[];

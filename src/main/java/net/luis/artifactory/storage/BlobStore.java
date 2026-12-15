@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
@@ -35,6 +36,9 @@ import java.util.stream.Stream;
  * <p>
  *     Temporary files are always local, in the temporary directory. A blob of a remote location is downloaded there when a reader
  *     needs a local file, see {@link #withLocalFile(String, PathFunction)}.
+ *     A backup reads the blobs its database snapshot references, and an import stores many blobs long before it commits the rows that reference them.
+ *     Both {@linkplain #hold() hold} the deletion of unreferenced blobs while they run, so neither a blob of the snapshot nor a blob of the import is deleted under them,
+ *     the blobs skipped meanwhile are removed by the next sweep.
  * </p>
  */
 public class BlobStore implements LocalBlobs {
@@ -64,6 +68,7 @@ public class BlobStore implements LocalBlobs {
 	 * The uploads of migrations that are copied or verified right now, by location and digest, with their count.<br>
 	 */
 	private final Map<String, Integer> activeParts = new ConcurrentHashMap<>();
+	private final AtomicInteger holds = new AtomicInteger();
 
 	/**
 	 * @param tempRoot The local directory of temporary files
@@ -174,8 +179,36 @@ public class BlobStore implements LocalBlobs {
 		return this.store(input, Objects.requireNonNull(expected, "Expected digest must not be null"));
 	}
 	
+	/**
+	 * Stores content of an imported archive that has to have the given digest, content with another digest is discarded instead of stored.<br>
+	 * The maximum upload size does not apply, the content was accepted by the server it was exported from.<br>
+	 * The caller {@linkplain #hold() holds} the deletion of blobs, so the blob survives until the import committed the rows that reference it.<br>
+	 *
+	 * @return The stored blob, null if the content has another digest
+	 */
+	@Nullable
+	public StoredBlob storeVerified(@NonNull InputStream input, @NonNull String expected) throws IOException {
+		Objects.requireNonNull(expected, "Expected digest must not be null");
+		return this.store(input, null, expected, Long.MAX_VALUE);
+	}
+	
+	/**
+	 * Holds the deletion of every blob until the returned hold is closed, unreferenced blobs are kept meanwhile and removed by a later sweep.<br>
+	 * A hold is cheap and per store, not per blob, so a backup of millions of blobs needs no memory for them.<br>
+	 */
+	@NonNull
+	public Hold hold() {
+		this.holds.incrementAndGet();
+		return new Hold(this.holds);
+	}
+	
 	@NonNull
 	private StoredBlob store(@NonNull InputStream input, @Nullable String replace) throws IOException {
+		return Objects.requireNonNull(this.store(input, replace, null, this.maxSize));
+	}
+	
+	@Nullable
+	private StoredBlob store(@NonNull InputStream input, @Nullable String replace, @Nullable String expected, long maxSize) throws IOException {
 		Objects.requireNonNull(input, "Input must not be null");
 
 		MessageDigest sha256 = digest("SHA-256");
@@ -191,7 +224,7 @@ public class BlobStore implements LocalBlobs {
 				int read;
 				while ((read = input.read(buffer)) != -1) {
 					size += read;
-					if (size > this.maxSize) {
+					if (size > maxSize) {
 						throw HttpError.payloadTooLarge();
 					}
 					sha256.update(buffer, 0, read);
@@ -203,6 +236,9 @@ public class BlobStore implements LocalBlobs {
 			}
 
 			StoredBlob blob = new StoredBlob(HEX.formatHex(sha256.digest()), HEX.formatHex(sha1.digest()), HEX.formatHex(md5.digest()), HEX.formatHex(sha512.digest()), size);
+			if (expected != null && !expected.equals(blob.sha256())) {
+				return null;
+			}
 			this.storeFile(temp, blob.sha256(), size, blob.sha256().equals(replace));
 			return blob;
 		} finally {
@@ -377,7 +413,7 @@ public class BlobStore implements LocalBlobs {
 	}
 
 	/**
-	 * Deletes the blob if it is not referenced and was not stored within the orphan grace period.<br>
+	 * Deletes the blob if it is not referenced, was not stored within the orphan grace period and no {@linkplain #hold() hold} is open.<br>
 	 *
 	 * @return true if the blob was deleted
 	 */
@@ -387,7 +423,7 @@ public class BlobStore implements LocalBlobs {
 		lock.lock();
 		try {
 			BlobEntity blob = this.index.find(sha256);
-			if (blob == null || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+			if (blob == null || this.holds.get() > 0 || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 				return false;
 			}
 			this.locations.backend(blob.location()).delete(sha256);
@@ -460,7 +496,7 @@ public class BlobStore implements LocalBlobs {
 		try {
 			BlobEntity blob = this.index.find(sha256);
 			// Stored again, moved or referenced since the query, each of them keeps the blob
-			if (blob == null || !blob.location().equals(location) || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+			if (blob == null || !blob.location().equals(location) || this.holds.get() > 0 || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 				return false;
 			}
 			this.locations.backend(location).delete(sha256);
@@ -579,7 +615,7 @@ public class BlobStore implements LocalBlobs {
 		try {
 			BlobEntity blob = this.index.find(sha256);
 			if (blob != null && blob.location().equals(location)) {
-				if (this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+				if (this.holds.get() > 0 || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 					return false;
 				}
 				this.locations.backend(location).delete(sha256);
@@ -829,6 +865,27 @@ public class BlobStore implements LocalBlobs {
 		return storedAt.isAfter(Instant.now().minus(this.orphanGracePeriod));
 	}
 
+	/**
+	 * Holds the deletion of blobs until it is closed, closing it twice releases it once.<br>
+	 */
+	public static final class Hold implements AutoCloseable {
+		
+		private final AtomicInteger holds;
+		private boolean closed;
+		
+		private Hold(@NonNull AtomicInteger holds) {
+			this.holds = holds;
+		}
+		
+		@Override
+		public synchronized void close() {
+			if (!this.closed) {
+				this.closed = true;
+				this.holds.decrementAndGet();
+			}
+		}
+	}
+	
 	/**
 	 * Checks whether a blob is still referenced by a stored file.<br>
 	 */

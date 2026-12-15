@@ -11,6 +11,7 @@ import io.javalin.openapi.BearerAuth;
 import io.javalin.openapi.plugin.OpenApiPlugin;
 import io.javalin.openapi.plugin.swagger.SwaggerPlugin;
 import net.luis.artifactory.auth.*;
+import net.luis.artifactory.backup.BackupService;
 import net.luis.artifactory.config.*;
 import net.luis.artifactory.database.DatabaseProvider;
 import net.luis.artifactory.database.SqlErrors;
@@ -75,6 +76,10 @@ public class Application {
 	private static final String CONTENT_SECURITY_POLICY = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
 	private static final List<String> API_DOCS_PREFIXES = List.of("/swagger", "/openapi", "/webjars/");
 	public static final String MAINTENANCE_JOB = "maintenance";
+	/**
+	 * The version of the server, keep it in sync with the version in build.gradle.kts.<br>
+	 */
+	public static final String VERSION = "2.2.0";
 	
 	static void main() throws SqlException {
 		Env env = Env.ofSystem();
@@ -134,6 +139,8 @@ public class Application {
 		JobScheduler scheduler = new JobScheduler(database, settings, repositorySettings, repositoryService);
 		IntegrityService integrity = new IntegrityService(database, artifactService, repositoryService, proxyService, auditService, webhookService, settings, repositorySettings);
 		VulnerabilityService vulnerabilities = new VulnerabilityService(database, settings, repositorySettings, packageService, artifactService, repositoryService, webhookService, scheduler);
+		SigningKeys signingKeys = new SigningKeys(serverConfig);
+		BackupService backups = new BackupService(serverConfig, database, artifactService, repositoryService, pepper, signingKeys, settings, authService, auditService);
 		Services services = new Services(
 			serverConfig,
 			userService,
@@ -157,10 +164,11 @@ public class Application {
 			storage,
 			storageMigrations,
 			storageSweeps,
-			new SigningKeys(serverConfig),
+			signingKeys,
 			signatures,
 			integrity,
 			vulnerabilities,
+			backups,
 			database
 		);
 		services.scheduler().register(maintenanceJob(services));
@@ -170,6 +178,7 @@ public class Application {
 		services.scheduler().register(SignatureHandler.signatureJob(services, dispatcher));
 		services.scheduler().register(integrity.job());
 		services.scheduler().register(vulnerabilities.job());
+		services.scheduler().register(backups.job());
 		services.scheduler().every("download-statistics", DownloadStatisticsService.FLUSH_INTERVAL, downloads::flush);
 		services.scheduler().every("blob-deletions", BLOB_DELETION_INTERVAL, blobStore::processDeletions);
 		
@@ -248,6 +257,7 @@ public class Application {
 		var signatureHandler = new SignatureHandler(services, dispatcher);
 		var integrityHandler = new IntegrityHandler(services);
 		var vulnerabilityHandler = new VulnerabilityHandler(services);
+		var backupHandler = new BackupHandler(services);
 		
 		return Javalin.create(config -> {
 			config.startup.showJavalinBanner = false;
@@ -270,7 +280,7 @@ public class Application {
 				config.registerPlugin(new OpenApiPlugin(pluginConfig ->
 					pluginConfig.withDefinitionConfiguration((_, definition) ->
 						definition.info(info ->
-								info.title("LArtifactory").version("2.2.0").description("Artifact repository management API")
+								info.title("LArtifactory").version(VERSION).description("Artifact repository management API")
 							)
 							// Administration and token management require a password (basic) or a session from POST /api/session (bearer),
 							// the read endpoints also accept access tokens as bearer token or as basic password with the user __token__
@@ -488,6 +498,14 @@ public class Application {
 			config.routes.post("/api/storage/migrations/{id}/cancel", storageAdminHandler::cancelMigration);
 			config.routes.get("/api/storage/temp", storageAdminHandler::temporaryFiles);
 			config.routes.post("/api/storage/temp/clear", storageAdminHandler::clearTemporaryFiles);
+			config.routes.get("/api/backups", backupHandler::list);
+			config.routes.post("/api/backups", backupHandler::create);
+			config.routes.post("/api/backups/upload", backupHandler::upload);
+			config.routes.get("/api/backups/{id}", backupHandler::get);
+			config.routes.delete("/api/backups/{id}", backupHandler::delete);
+			config.routes.get("/api/backups/{id}/download", backupHandler::download);
+			config.routes.post("/api/backups/{id}/inspect", backupHandler::inspect);
+			config.routes.post("/api/backups/{id}/import", backupHandler::startImport);
 			
 			// OCI distribution api, Docker only supports it at the root of the host
 			for (HandlerType method : REPOSITORY_METHODS) {
@@ -517,6 +535,7 @@ public class Application {
 		public void stop() {
 			this.services.scheduler().close();
 			this.services.storageMigrations().close();
+			this.services.backups().close();
 			this.services.vulnerabilities().close();
 			this.app.stop();
 			// Downloads counted since the last flush would otherwise be lost

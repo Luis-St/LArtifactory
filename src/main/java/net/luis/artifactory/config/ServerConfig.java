@@ -34,8 +34,15 @@ public record ServerConfig(
 	@Nullable String debianSigningPassphrase,
 	@NonNull List<String> debianArchitectures,
 	@Nullable String mavenSigningKey,
-	@Nullable String mavenSigningPassphrase
+	@Nullable String mavenSigningPassphrase,
+	@NonNull Path backupPath,
+	@Nullable String backupPassphrase
 ) {
+	
+	/**
+	 * The shortest passphrase of the scheduled backups, the archives hold the password pepper and the upstream credentials.<br>
+	 */
+	public static final int MIN_BACKUP_PASSPHRASE_LENGTH = 12;
 	
 	public ServerConfig {
 		Objects.requireNonNull(storagePath, "Storage path must not be null");
@@ -86,6 +93,10 @@ public record ServerConfig(
 				throw new ConfigException(EnvKeys.DEBIAN_ARCHITECTURES + " contains an invalid architecture: " + architecture);
 			}
 		}
+		Objects.requireNonNull(backupPath, "Backup path must not be null");
+		if (backupPassphrase != null && backupPassphrase.length() < MIN_BACKUP_PASSPHRASE_LENGTH) {
+			throw new ConfigException(EnvKeys.BACKUP_PASSPHRASE + " must have at least " + MIN_BACKUP_PASSPHRASE_LENGTH + " characters");
+		}
 		if (baseUrl != null) {
 			baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
 		}
@@ -95,6 +106,7 @@ public record ServerConfig(
 	public static ServerConfig from(@NonNull Env env) {
 		Path storagePath = Path.of(env.string(EnvKeys.STORAGE_PATH, "data")).toAbsolutePath();
 		String tempPath = env.optional(EnvKeys.TEMP_PATH);
+		String backupPath = env.optional(EnvKeys.BACKUP_PATH);
 		return new ServerConfig(
 			env.integer(EnvKeys.PORT, 8080),
 			env.optional(EnvKeys.BASE_URL),
@@ -122,7 +134,9 @@ public record ServerConfig(
 			env.optional(EnvKeys.DEBIAN_SIGNING_PASSPHRASE),
 			parseList(env.string(EnvKeys.DEBIAN_ARCHITECTURES, "amd64,arm64,armhf,i386,ppc64el,riscv64,s390x")),
 			env.optional(EnvKeys.MAVEN_SIGNING_KEY),
-			env.optional(EnvKeys.MAVEN_SIGNING_PASSPHRASE)
+			env.optional(EnvKeys.MAVEN_SIGNING_PASSPHRASE),
+			backupPath == null ? storagePath.resolve("backups") : Path.of(backupPath).toAbsolutePath(),
+			env.optional(EnvKeys.BACKUP_PASSPHRASE)
 		);
 	}
 	

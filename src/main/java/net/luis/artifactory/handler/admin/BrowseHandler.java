@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static net.luis.artifactory.database.Tables.*;
@@ -41,6 +42,10 @@ public class BrowseHandler {
 	private static final int DEFAULT_LIMIT = 50;
 	private static final int MAX_LIMIT = 500;
 	private static final int MAX_SEARCH_LIMIT = 50;
+	/**
+	 * The only path of the management api a ticket is created for, the download of a backup archive by an administrator.<br>
+	 */
+	private static final Pattern BACKUP_DOWNLOAD = Pattern.compile("/api/backups/[0-9a-f-]+/download");
 	private final Services services;
 	
 	public BrowseHandler(@NonNull Services services) {
@@ -636,7 +641,8 @@ public class BrowseHandler {
 	
 	@OpenApi(
 		summary = "Create a single use download ticket for one path, the path can then be fetched once within a minute with ?ticket=",
-		description = "Lets a browser download with a plain link that streams to disk, the ticket grants at most READ access to exactly that path",
+		description = "Lets a browser download with a plain link that streams to disk, the ticket grants at most READ access to exactly that path. "
+			+ "Paths of the management api are refused, except /api/backups/{id}/download for an administrator",
 		operationId = "createDownloadTicket",
 		path = "/api/downloads",
 		methods = HttpMethod.POST,
@@ -648,7 +654,7 @@ public class BrowseHandler {
 		Principal principal = this.services.auth().requireAuthenticated(ctx, "Basic realm=\"artifactory\"");
 		DownloadRequest request = ctx.bodyAsClass(DownloadRequest.class);
 		String path = request.path();
-		if (path == null || !path.startsWith("/") || path.startsWith("/api/") || path.contains("?") || path.length() > 4096) {
+		if (path == null || !path.startsWith("/") || path.startsWith("/api/") && !(principal.isAdmin() && BACKUP_DOWNLOAD.matcher(path).matches()) || path.contains("?") || path.length() > 4096) {
 			throw HttpError.badRequest("path must be the absolute path of a download");
 		}
 		String ticket = this.services.auth().createTicket(principal, path);

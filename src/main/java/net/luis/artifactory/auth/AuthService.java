@@ -49,6 +49,7 @@ public class AuthService {
 	 * Query parameter of a download ticket, see {@link #createTicket}.<br>
 	 */
 	public static final String TICKET_PARAMETER = "ticket";
+	private static final String TICKET_ATTRIBUTE = "download_ticket";
 	private final UserService userService;
 	private final PermissionService permissions;
 	private final TokenUsageService tokenUsage;
@@ -468,7 +469,21 @@ public class AuthService {
 		if (ticket == null || ticket.expiresAt().isBefore(Instant.now()) || !ticket.path().equals(Requests.rawPath(ctx))) {
 			throw HttpError.unauthorized("Basic realm=\"artifactory\"");
 		}
+		ctx.attribute(TICKET_ATTRIBUTE, true);
 		return ticket.principal();
+	}
+	
+	/**
+	 * Requires an administrator, or a download ticket of an administrator, for a download of the management api, e.g. of a backup archive.<br>
+	 * The ticket names exactly the path of the download and is redeemed once, so it grants no other administration.<br>
+	 */
+	@NonNull
+	public Principal requireAdminDownload(@NonNull Context ctx) throws SqlException {
+		Principal principal = this.requireAuthenticated(ctx, "Basic realm=\"artifactory\"");
+		if (!principal.isAdmin() && !(principal.admin() && Boolean.TRUE.equals(ctx.attribute(TICKET_ATTRIBUTE)))) {
+			throw HttpError.forbidden("Administrator privileges required");
+		}
+		return principal;
 	}
 	
 	@NonNull

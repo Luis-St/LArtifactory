@@ -2,6 +2,7 @@ package net.luis.artifactory.config;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,5 +55,15 @@ class ServerConfigTest {
 		assertThrows(ConfigException.class, () -> ServerConfig.from(Env.of(Map.of(EnvKeys.NPM_TOKEN_DAYS, "-1"))));
 		assertThrows(ConfigException.class, () -> ServerConfig.from(Env.of(Map.of(EnvKeys.TRUST_PROXY, "maybe"))));
 		assertThrows(ConfigException.class, () -> ServerConfig.from(Env.of(Map.of(EnvKeys.HOST_REPOSITORIES, "npm.example.com"))));
+	}
+	
+	@Test
+	void backupsDefaultToTheStorageAndNeedALongPassphrase() {
+		ServerConfig config = ServerConfig.from(Env.of(Map.of(EnvKeys.STORAGE_PATH, "/srv/data")));
+		assertEquals(Path.of("/srv/data/backups"), config.backupPath());
+		assertNull(config.backupPassphrase());
+		assertEquals(Path.of("/srv/backups"), ServerConfig.from(Env.of(Map.of(EnvKeys.BACKUP_PATH, "/srv/backups"))).backupPath());
+		assertEquals("a long passphrase", ServerConfig.from(Env.of(Map.of(EnvKeys.BACKUP_PASSPHRASE, "a long passphrase"))).backupPassphrase());
+		assertThrows(ConfigException.class, () -> ServerConfig.from(Env.of(Map.of(EnvKeys.BACKUP_PASSPHRASE, "too short"))));
 	}
 }
