@@ -491,7 +491,7 @@ class BlobStoreTest {
 	
 	@Test
 	void holdEndsAtItsDeadline() throws IOException {
-		BlobStore store = new BlobStore(this.root, 1024, Duration.ZERO);
+		BlobStore store = this.store(1024, Duration.ZERO);
 		StoredBlob blob = store.store("hung".getBytes(StandardCharsets.UTF_8));
 		// A hold that is never closed, e.g. of a hung export, no longer blocks the deletion once its deadline passed
 		BlobStore.Hold hung = store.hold("hung export", Duration.ofMillis(-1));
@@ -501,14 +501,14 @@ class BlobStoreTest {
 	
 	@Test
 	void restoreVerifiedReplacesAStoredBlobWithMatchingContent() throws IOException {
-		BlobStore store = new BlobStore(this.root, 4, Duration.ZERO);
+		BlobStore store = this.store(4, Duration.ZERO);
 		StoredBlob blob = store.storeVerified(new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8)), "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
 		assertNotNull(blob);
-		java.nio.file.Files.writeString(store.path(blob.sha256()), "damaged");
+		java.nio.file.Files.writeString(this.local.path(blob.sha256()), "damaged");
 		assertNull(store.restoreVerified(new ByteArrayInputStream("other".getBytes(StandardCharsets.UTF_8)), blob.sha256()));
-		assertEquals("damaged", java.nio.file.Files.readString(store.path(blob.sha256())), "content with another digest does not replace the stored blob");
+		assertEquals("damaged", java.nio.file.Files.readString(this.local.path(blob.sha256())), "content with another digest does not replace the stored blob");
 		assertNotNull(store.restoreVerified(new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8)), blob.sha256()));
-		assertEquals("hello", java.nio.file.Files.readString(store.path(blob.sha256())));
+		assertEquals("hello", java.nio.file.Files.readString(this.local.path(blob.sha256())));
 	}
 	
 	@Test
