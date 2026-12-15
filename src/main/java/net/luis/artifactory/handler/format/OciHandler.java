@@ -1535,7 +1535,7 @@ public class OciHandler extends FormatHandler {
 	/**
 	 * Serves a blob of the upstream of a remote repository. With caching the blob is stored, checked against its digest and served from the cache,
 	 * without caching, for a {@code HEAD} request and for a blob that is cached but not readable by the caller it is streamed,
-	 * the client checks the digest of every blob it pulls.<br>
+	 * checked against its digest while it is sent.<br>
 	 *
 	 * @param cached Whether the blob is cached already, it is then streamed instead of being stored again
 	 * @return true if the request was served, false if the upstream does not have the blob
@@ -1560,7 +1560,7 @@ public class OciHandler extends FormatHandler {
 			if (head) {
 				response.closeQuietly();
 			} else {
-				ctx.result(response.body());
+				ctx.result(new DigestCheckingInputStream(response.body(), digest));
 			}
 			return true;
 		}
@@ -2088,6 +2088,88 @@ public class OciHandler extends FormatHandler {
 	
 	record ResolvedManifest(@NonNull String digest, @NonNull String mediaType, RemoteContent.@Nullable RemoteFile file, byte @Nullable [] content) {}
 	//endregion
+	
+	/**
+	 * Passes an upstream blob through and checks it against its digest, the last chunk is only released once the digest matched,
+	 * so a client never receives a complete blob with another content, the response is cut off instead.<br>
+	 */
+	private static final class DigestCheckingInputStream extends InputStream {
+		
+		private final InputStream input;
+		private final MessageDigest digest;
+		private final String expected;
+		private byte[] ready = new byte[0];
+		private int position;
+		private byte @Nullable [] pending;
+		private boolean ended;
+		
+		private DigestCheckingInputStream(@NonNull InputStream input, @NonNull String expected) {
+			this.input = input;
+			this.expected = expected;
+			try {
+				this.digest = MessageDigest.getInstance("SHA-256");
+			} catch (NoSuchAlgorithmException e) {
+				throw new IllegalStateException(e);
+			}
+		}
+		
+		/**
+		 * Reads ahead until a chunk can be released, the chunk read last is held back until the next one or the end arrived.<br>
+		 *
+		 * @return false at the end of the verified content
+		 */
+		private boolean fill() throws IOException {
+			byte[] buffer = new byte[64 * 1024];
+			while (this.position >= this.ready.length) {
+				if (this.ended) {
+					return false;
+				}
+				int read = this.input.read(buffer);
+				if (read == 0) {
+					continue;
+				}
+				if (read < 0) {
+					this.ended = true;
+					String actual = "sha256:" + HexFormat.of().formatHex(this.digest.digest());
+					if (!actual.equals(this.expected)) {
+						throw new IOException("The upstream blob " + this.expected + " does not match its digest, it has " + actual);
+					}
+				} else {
+					this.digest.update(buffer, 0, read);
+				}
+				if (this.pending != null) {
+					this.ready = this.pending;
+					this.position = 0;
+				}
+				this.pending = read > 0 ? Arrays.copyOf(buffer, read) : null;
+			}
+			return true;
+		}
+		
+		@Override
+		public int read() throws IOException {
+			return this.fill() ? this.ready[this.position++] & 0xff : -1;
+		}
+		
+		@Override
+		public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+			if (length == 0) {
+				return 0;
+			}
+			if (!this.fill()) {
+				return -1;
+			}
+			int count = Math.min(length, this.ready.length - this.position);
+			System.arraycopy(this.ready, this.position, buffer, offset, count);
+			this.position += count;
+			return count;
+		}
+		
+		@Override
+		public void close() throws IOException {
+			this.input.close();
+		}
+	}
 	
 	/**
 	 * Removes abandoned uploads, their temporary file is deleted by the blob store maintenance at the same age.<br>

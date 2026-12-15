@@ -621,6 +621,11 @@ public class PypiHandler extends FormatHandler {
 				fileMetadata.put("requires_python", file.requiresPython());
 			}
 			RemoteContent.CachedVersion version = file.version() == null ? null : new RemoteContent.CachedVersion(normalized, file.version(), Json.write(Json.object().put("name", normalized)), Json.write(fileMetadata));
+			if (cached != null) {
+				// The files of all projects share one directory, a file of the same name that another project links does not replace the cached file of the first,
+				// it is passed through without caching, pip checks it against the hash of the link
+				return this.remoteContent.stream(ctx, remote, path, URI.create(file.url()), "application/octet-stream");
+			}
 			return this.remoteContent.serveArtifact(ctx, repository, remote, path, URI.create(file.url()), version, digests);
 		}
 		return false;
