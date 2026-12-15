@@ -791,8 +791,9 @@ public class OciHandler extends FormatHandler {
 	/**
 	 * Whether an existing tag of the repository can be moved to another manifest, either because the repository allows redeploys
 	 * or because the tag matches one of its mutable tag patterns (e.g. {@code latest}).<br>
-	 * The tags cosign stores signatures, attestations and SBOMs at ({@code sha256-<hex>.sig}) move if the new manifest keeps every layer of the current one,
-	 * which is how cosign adds a signature, so a caller that may push can not replace the signatures of a released image.<br>
+	 * The tags cosign stores signatures, attestations and SBOMs at ({@code sha256-<hex>.sig}) move if the new manifest keeps every layer descriptor of the current one unchanged,
+	 * which is how cosign adds a signature, so a caller that may push can not replace the signatures of a released image.
+	 * The whole descriptor is compared, not only its digest: cosign keeps the signature in the annotations of the descriptor and the layer blob is the unsigned payload.<br>
 	 *
 	 * @param current The digest of the manifest the tag points to
 	 * @param digest The digest of the manifest the tag should point to, stored in the repository in the transaction
@@ -812,12 +813,13 @@ public class OciHandler extends FormatHandler {
 		if (next == null) {
 			return false;
 		}
-		Set<String> layers = new HashSet<>();
+		// Json nodes compare deeply and objects ignore the order of their fields, digest, media type, size and annotations have to be kept
+		Set<JsonNode> layers = new HashSet<>();
 		for (JsonNode layer : next.path("layers")) {
-			layers.add(Json.text(layer, "digest", ""));
+			layers.add(layer);
 		}
 		for (JsonNode layer : previous.path("layers")) {
-			if (!layers.contains(Json.text(layer, "digest", ""))) {
+			if (!layers.contains(layer)) {
 				return false;
 			}
 		}

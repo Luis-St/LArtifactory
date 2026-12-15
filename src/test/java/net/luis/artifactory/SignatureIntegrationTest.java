@@ -12,6 +12,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -517,6 +518,24 @@ class SignatureIntegrationTest {
 		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + "/v2/sig-oci-bypass/team/app/manifests/" + cosignTag))
 			.PUT(HttpRequest.BodyPublishers.ofByteArray(replacement)).header("Authorization", this.admin).header("Content-Type", MANIFEST_TYPE).build();
 		this.expect(409, this.client.send(request, HttpResponse.BodyHandlers.ofString()));
+		assertEquals(200, this.pull("sig-oci-bypass", "team/app", "1.0"));
+
+		// Keeping every layer digest is not enough, the signature is the annotation of the layer descriptor and the layer blob is the unsigned payload
+		HttpResponse<String> current = this.send("GET", "/v2/sig-oci-bypass/team/app/manifests/" + cosignTag, this.admin, null);
+		assertEquals(200, current.statusCode());
+		ObjectNode stripped = (ObjectNode) Json.parse(current.body());
+		for (JsonNode descriptor : stripped.get("layers")) {
+			((ObjectNode) descriptor).remove("annotations");
+		}
+		request = HttpRequest.newBuilder(URI.create(this.base + "/v2/sig-oci-bypass/team/app/manifests/" + cosignTag))
+			.PUT(HttpRequest.BodyPublishers.ofByteArray(utf8(Json.write(stripped)))).header("Authorization", this.admin).header("Content-Type", MANIFEST_TYPE).build();
+		this.expect(409, this.client.send(request, HttpResponse.BodyHandlers.ofString()));
+		assertEquals(200, this.pull("sig-oci-bypass", "team/app", "1.0"));
+
+		// cosign adds another signature by appending a layer and keeping the current descriptors, which still moves the tag
+		this.cosignSign("sig-oci-bypass", "team/app", target, this.cosign);
+		HttpResponse<String> signed = this.send("GET", "/v2/sig-oci-bypass/team/app/manifests/" + cosignTag, this.admin, null);
+		assertEquals(2, Json.parse(signed.body()).get("layers").size());
 		assertEquals(200, this.pull("sig-oci-bypass", "team/app", "1.0"));
 	}
 	//endregion
