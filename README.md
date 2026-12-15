@@ -793,6 +793,9 @@ unless an administrator adds the public key of the server to the trusted keys.
 
 twine sends the signature of a PyPI distribution with the distribution in one request (`twine upload --sign`, the field `gpg_signature`),
 so it is verified before the distribution is stored, and a repository that requires signatures rejects an unsigned or invalid upload with `400`.
+A stored file without a valid signature is not served (`403`) and not listed while the repository requires signatures,
+because files stored before the policy was set to `require` or signed by a key that was removed since were never checked against the current keys.
+A promotion into such a repository needs a valid signature of every promoted file as well.
 The signature is kept with the file and served at `{base}/pypi/{repo}/packages/{file}.asc`, where PyPI served it.
 pip does not verify these signatures and pypi.org no longer accepts them, they are supported because they cost one field and protect internal indexes whose consumers verify them.
 
@@ -805,13 +808,20 @@ A Sigstore bundle of cosign 3 is verified in the same way, its DSSE envelope sig
 A signature made for another manifest is invalid, so a signature copied from another image does not make an image signed.
 Keyless signatures with a Fulcio certificate are reported as `unknown-key`, verifying them needs the trust root of Sigstore and the transparency log, which the server does not contact.
 A Notation signature in a JWS envelope is verified against the trusted certificates, the certificate chain of the envelope has to lead to a trusted certificate,
-every certificate of the chain has to be valid at the signing time, the signature has to verify with the leaf key and the payload has to name the manifest.
+every certificate that signs another one has to be a certificate authority with the key usage `keyCertSign`,
+and the leaf has to have the key usage `digitalSignature` and the extended key usage `codeSigning`,
+because a trusted authority that also issues TLS certificates would otherwise let the holder of any of them sign.
+Every certificate of the chain has to be valid now, because the signing time is chosen by the signer and only a timestamp countersignature, which is not verified, would make it trustworthy.
+The signature has to verify with the leaf key and the payload has to name the manifest.
 JWS is verified because it only needs json, base64 and the signature algorithms of the JDK, a COSE envelope needs a CBOR parser and is shown as signed with Notation but not verified (`unverified`).
 The trust policy of Notation (registry scopes, trusted identities, revocation) is not evaluated, a trusted certificate trusts every signature it anchors.
 
 An index has to be signed itself, and a platform manifest is pulled if it is signed itself or a valid signed index of the same image lists it,
 because cosign signs the digest the tag points to, which is the index of a multi-platform image, and docker pulls the platform manifest by digest after the index.
-Signatures, attestations, SBOMs and other referrers stay pullable, because the clients that verify an image pull them and they are not signed themselves.
+Signatures, attestations and SBOMs stay pullable, because the clients that verify an image pull them and they are not signed themselves.
+Only the content of a manifest decides whether it is one: its artifact type or config media type is a signature, attestation or SBOM type,
+or every layer is a signature, attestation or SBOM layer, and it has no filesystem layer.
+Neither a `subject` nor the tag it is pulled by exempts a manifest, because an ordinary image may carry a `subject` and may be pushed to any tag, and a runtime would run it.
 A caller that may push the image reads its unsigned manifests in a local repository, because cosign and Notation read the manifest they sign after it was pushed,
 and the caller could push the same content again anyway, so deployments should pull with credentials of the `READ` level.
 Blobs are served without a check, because a blob is useless without a manifest that references it and checking every layer request would verify the manifest again for each layer.
@@ -1006,8 +1016,12 @@ This is stricter than Docker Hub, but a moved tag silently changes what a deploy
 Floating tags like `latest` are meant to move, so a repository can list them in `mutableTags` instead of allowing every redeploy,
 e.g. `{"mutableTags": ["latest", "nightly", "*-dev"]}` lets these tags move while release tags like `1.2.3` stay immutable.
 `*` matches any characters and `?` one character, an empty list removes the patterns and only `oci` repositories accept them.
-The tags cosign stores signatures, attestations and SBOMs at (`sha256-<hex>.sig`, `.att`, `.sbom`) always move,
-because cosign adds a signature by pushing a new manifest to the same tag, and a second signature would otherwise fail in every repository without redeploys.
+The tags cosign stores signatures, attestations and SBOMs at (`sha256-<hex>.sig`, `.att`, `.sbom`) move to a manifest that keeps every layer of the current one,
+because cosign adds a signature by pushing a new manifest with one more layer to the same tag, and a second signature would otherwise fail in every repository without redeploys.
+A manifest that drops a layer is refused, so a caller that may push can not remove the valid signatures of a released image.
+A tag is checked and moved in the transaction that records the manifest, so two concurrent pushes of an immutable tag can not both succeed.
+A caller that may not read the whole repository may only reference the blobs it uploaded for the image or that an image it may read references,
+a digest from a build log of another image is answered like an unknown blob.
 Deleting a manifest removes its tags, its layers stay until the maintenance job removes blobs no manifest references once they are older than a day.
 The age protects a push in progress, which uploads all blobs before its manifest.
 Chunked uploads are kept in memory and in a temporary file, an upload interrupted by a restart of the server has to be started again.
@@ -1441,6 +1455,9 @@ A file the target stores with other content is a conflict (`409`) unless the tar
 and the storage quota of the target applies as well (`507`).
 The derived content of every format (Maven metadata and checksums, npm packuments, the PyPI simple index, NuGet registrations, Cargo index lines, OCI tags and catalogs,
 Debian indexes and Go version lists) is generated from the stored versions and files, so the target serves a promoted version right after the commit.
+
+A promotion runs the checks an upload into the target runs, such as a required signature, because it records the files without the upload path of the format.
+The source files are read again in the transaction of the promotion, a file that was deleted or replaced since the request started fails the promotion with `409`.
 
 - Maven promotes the files of the version folder with their uploaded `.asc` signatures, checksum sidecars and `maven-metadata.xml` are generated by the target.
 - npm copies the dist tags of the source that point to the version, `latest` only moves forward to a release above the current one,
