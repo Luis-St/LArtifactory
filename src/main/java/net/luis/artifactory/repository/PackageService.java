@@ -348,6 +348,28 @@ public class PackageService {
 		return work.sql().from(PACKAGE_VERSIONS).select().where(versionCondition(repository, packageName, version)).forUpdate().fetchOneOrNull();
 	}
 	
+	/**
+	 * Creates a tag that points to the version, or locks the existing tag until the transaction ends and returns the version it points to.<br>
+	 * A concurrent transaction that creates or claims the same tag waits for this one, so a check of the current version of a tag
+	 * and the move of the tag can not be overtaken by a concurrent move.<br>
+	 *
+	 * @return The version the tag pointed to, null if the tag was created by this call
+	 */
+	@Nullable
+	public String claimTag(@NonNull UnitOfWork work, @NonNull String repository, @NonNull String packageName, @NonNull String tag, @NonNull String version) throws SqlException {
+		SqlProvider sql = work.sql();
+		if (sql.from(DIST_TAGS).insert(new DistTagEntity(repository, packageName, tag, version), TAG_REPOSITORY, TAG_PACKAGE, TAG_NAME).execute() > 0) {
+			return null;
+		}
+		DistTagEntity current = sql.from(DIST_TAGS).select().where(tagCondition(repository, packageName, tag)).forUpdate().fetchOneOrNull();
+		if (current == null) {
+			// Deleted after the insert found it, the tag is free again
+			setTag(sql, repository, packageName, tag, version);
+			return null;
+		}
+		return current.version();
+	}
+	
 	public boolean deleteTag(@NonNull String repository, @NonNull String packageName, @NonNull String tag) throws SqlException {
 		return deleteTag(this.database, repository, packageName, tag);
 	}

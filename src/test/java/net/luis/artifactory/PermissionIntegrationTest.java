@@ -568,6 +568,20 @@ class PermissionIntegrationTest {
 		this.expect(201, this.sendBytes("POST", "/v2/oci-repo/team/bob/blobs/uploads/?digest=" + sha256(config), this.bob, null, config).statusCode());
 		this.expect(201, this.sendBytes("PUT", "/v2/oci-repo/team/bob/manifests/1.0", this.bob, MANIFEST_TYPE, this.manifest(layer, config)).statusCode());
 		this.expect(403, this.sendBytes("PUT", "/v2/oci-repo/secret/bob/manifests/1.0", this.bob, MANIFEST_TYPE, this.manifest(layer, config)).statusCode());
+
+		// A manifest can not reference a layer of an image bob may not read, a digest from a build log would otherwise give him the layer.
+		// The answer is the same as for a blob that does not exist, so the push tells nothing about the blobs of other images
+		byte[] secret = "secret-layer".getBytes(StandardCharsets.UTF_8);
+		HttpResponse<String> stolen = this.sendBytes("PUT", "/v2/oci-repo/team/thief/manifests/1.0", this.bob, MANIFEST_TYPE, this.manifest(secret, config));
+		this.expect(400, stolen.statusCode());
+		assertTrue(stolen.body().contains("MANIFEST_BLOB_UNKNOWN"), stolen.body());
+		HttpResponse<String> unknown = this.sendBytes("PUT", "/v2/oci-repo/team/thief/manifests/1.0", this.bob, MANIFEST_TYPE, this.manifest("no such layer".getBytes(StandardCharsets.UTF_8), config));
+		assertEquals(stolen.body().replace(sha256(secret), "<digest>"), unknown.body().replace(sha256("no such layer".getBytes(StandardCharsets.UTF_8)), "<digest>"));
+		this.expect(404, "GET", "/v2/oci-repo/team/thief/blobs/" + sha256(secret), this.bob, null);
+		// A layer of an image bob may read is referenced, and a layer bob uploads himself proves that he has its content
+		this.expect(201, this.sendBytes("PUT", "/v2/oci-repo/team/reuse/manifests/1.0", this.bob, MANIFEST_TYPE, this.manifest("team-layer".getBytes(StandardCharsets.UTF_8), config)).statusCode());
+		this.expect(201, this.sendBytes("POST", "/v2/oci-repo/team/owned/blobs/uploads/?digest=" + sha256(secret), this.bob, null, secret).statusCode());
+		this.expect(201, this.sendBytes("PUT", "/v2/oci-repo/team/owned/manifests/1.0", this.bob, MANIFEST_TYPE, this.manifest(secret, config)).statusCode());
 	}
 
 	@Test

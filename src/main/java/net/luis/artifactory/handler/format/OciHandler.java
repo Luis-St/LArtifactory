@@ -117,7 +117,19 @@ public class OciHandler extends FormatHandler {
 	public static final String DOCKER_MANIFEST_LIST = "application/vnd.docker.distribution.manifest.list.v2+json";
 	static final Set<String> INDEX_TYPES = Set.of(OCI_INDEX, DOCKER_MANIFEST_LIST);
 	private static final Set<String> MANIFEST_TYPES = Set.of(OCI_MANIFEST, OCI_INDEX, DOCKER_MANIFEST, DOCKER_MANIFEST_LIST);
+	private static final int MAX_UPLOAD_PROOFS = 100_000;
 	private final Map<String, UploadSession> uploads = new ConcurrentHashMap<>();
+	/**
+	 * The blobs a caller uploaded for an image, by repository, image, username and digest, to the time of the upload.<br>
+	 * A caller that may not read the whole repository may only reference a blob it uploaded for the image or one that an image it may read references,
+	 * the upload proves that it has the content, while a digest alone could come from a build log of another image.<br>
+	 */
+	private final Map<String, Instant> uploadProofs = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, Instant> eldest) {
+			return this.size() > MAX_UPLOAD_PROOFS;
+		}
+	});
 	private final OciSignatures signatures;
 	private final OciUpstream upstream;
 	
@@ -779,10 +791,80 @@ public class OciHandler extends FormatHandler {
 	/**
 	 * Whether an existing tag of the repository can be moved to another manifest, either because the repository allows redeploys
 	 * or because the tag matches one of its mutable tag patterns (e.g. {@code latest}).<br>
-	 * The tags cosign stores signatures, attestations and SBOMs at ({@code sha256-<hex>.sig}) always move, cosign adds a signature by replacing the manifest of the tag.<br>
+	 * The tags cosign stores signatures, attestations and SBOMs at ({@code sha256-<hex>.sig}) move if the new manifest keeps every layer of the current one,
+	 * which is how cosign adds a signature, so a caller that may push can not replace the signatures of a released image.<br>
+	 *
+	 * @param current The digest of the manifest the tag points to
+	 * @param digest The digest of the manifest the tag should point to, stored in the repository in the transaction
 	 */
-	private static boolean canMoveTag(@NonNull RepositoryEntity repository, @NonNull String tag) {
-		return repository.allowRedeploy() || OciSignatures.isSignatureTag(tag) || MutableTags.parse(repository.mutableTags()).matches(tag);
+	private boolean mayMoveTag(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String current, @NonNull String digest) throws SqlException {
+		if (repository.allowRedeploy() || MutableTags.parse(repository.mutableTags()).matches(tag)) {
+			return true;
+		}
+		if (!OciSignatures.isSignatureTag(tag)) {
+			return false;
+		}
+		JsonNode previous = this.storedManifest(work, repository, image, current);
+		JsonNode next = this.storedManifest(work, repository, image, digest);
+		if (previous == null) {
+			return true;
+		}
+		if (next == null) {
+			return false;
+		}
+		Set<String> layers = new HashSet<>();
+		for (JsonNode layer : next.path("layers")) {
+			layers.add(Json.text(layer, "digest", ""));
+		}
+		for (JsonNode layer : previous.path("layers")) {
+			if (!layers.contains(Json.text(layer, "digest", ""))) {
+				return false;
+			}
+		}
+		return true;
+	}
+	
+	/**
+	 * Reads a stored manifest of the repository in the transaction.<br>
+	 *
+	 * @return The manifest, null if it is not stored or is not a json object
+	 */
+	@Nullable
+	private JsonNode storedManifest(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws SqlException {
+		FileEntity file = this.services.artifacts().get(work, repository.name(), manifestPath(image, digest));
+		if (file == null) {
+			return null;
+		}
+		try {
+			JsonNode manifest = Json.parse(this.services.artifacts().blobStore().read(file.sha256()));
+			return manifest.isObject() ? manifest : null;
+		} catch (JacksonException e) {
+			return null;
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to read the manifest " + digest + " of " + image, e);
+		}
+	}
+	
+	/**
+	 * Points a tag to a manifest in the transaction that records the manifest, the tag is locked while it is checked and moved,
+	 * so two concurrent pushes of an immutable tag can not both see it as free.<br>
+	 *
+	 * @throws HttpError 409 if the tag points to another manifest and may not be moved
+	 */
+	private boolean pointTag(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest) throws SqlException {
+		String current = this.services.packages().claimTag(work, repository.name(), image, tag, digest);
+		if (current == null) {
+			return true;
+		}
+		if (current.equals(digest)) {
+			return false;
+		}
+		if (!this.mayMoveTag(work, repository, image, tag, current, digest)) {
+			throw error(409, "DENIED", "Tag " + tag + " of " + image + " already exists in repository " + repository.name() + ", the repository does not allow redeploys and the tag matches none of its mutable tag patterns"
+				+ (OciSignatures.isSignatureTag(tag) ? ", a signature tag only accepts a manifest that keeps the signatures of the current one" : ""));
+		}
+		this.services.packages().setTag(work, repository.name(), image, tag, digest);
+		return true;
 	}
 	
 	/**
@@ -795,40 +877,38 @@ public class OciHandler extends FormatHandler {
 	@NonNull
 	private ObjectNode recordManifest(@NonNull RepositoryEntity repository, @NonNull String image, @Nullable String tag, @Nullable Principal principal, byte @NonNull [] body, @NonNull String digest,
 									  @NonNull JsonNode manifest, @NonNull String mediaType) throws Exception {
-		ObjectNode metadata = this.validateReferences(repository, image, manifest, mediaType);
-		metadata.put("size", body.length);
-		
-		if (tag != null && !canMoveTag(repository, tag)) {
-			String current = this.services.packages().tags(repository.name(), image).get(tag);
-			if (current != null && !current.equals(digest)) {
-				throw error(409, "DENIED", "Tag " + tag + " already exists, the repository does not allow redeploys and the tag matches none of its mutable tag patterns");
-			}
-		}
-		
 		StoredBlob blob = this.services.artifacts().upload(body);
+		return this.services.artifacts().transaction(work -> this.recordManifest(work, repository, image, tag, principal, blob, digest, manifest, mediaType));
+	}
+	
+	@NonNull
+	private ObjectNode recordManifest(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @Nullable String tag, @Nullable Principal principal, @NonNull StoredBlob blob,
+									  @NonNull String digest, @NonNull JsonNode manifest, @NonNull String mediaType) throws SqlException {
+		ObjectNode metadata = this.validateReferences(work, repository, image, principal, manifest, mediaType);
+		metadata.put("size", blob.size());
 		String path = manifestPath(image, digest);
-		this.services.artifacts().transaction(work -> {
-			if (this.services.artifacts().get(work, repository.name(), path) == null) {
-				this.services.artifacts().put(work, repository.name(), path, blob, mediaType, image, digest, null, username(principal));
-			}
-			if (!this.services.packages().ensure(work, repository.name(), image, digest, Json.write(metadata), username(principal))) {
-				// A push of a stored manifest restarts its minimum age for the cleanup of untagged manifests, so an index pushed right after it can rely on it
-				metadata.put(PUSHED_AT, Instant.now().toString());
-				this.services.packages().updateMetadata(work, repository.name(), image, digest, Json.write(metadata));
-			}
-			if (tag != null) {
-				this.services.packages().setTag(work, repository.name(), image, tag, digest);
-			}
-			return null;
-		});
+		if (this.services.artifacts().get(work, repository.name(), path) == null) {
+			this.services.artifacts().put(work, repository.name(), path, blob, mediaType, image, digest, null, username(principal));
+		}
+		if (!this.services.packages().ensure(work, repository.name(), image, digest, Json.write(metadata), username(principal))) {
+			// A push of a stored manifest restarts its minimum age for the cleanup of untagged manifests, so an index pushed right after it can rely on it
+			metadata.put(PUSHED_AT, Instant.now().toString());
+			this.services.packages().updateMetadata(work, repository.name(), image, digest, Json.write(metadata));
+		}
+		if (tag != null) {
+			this.pointTag(work, repository, image, tag, digest);
+		}
 		return metadata;
 	}
 	
 	/**
 	 * Checks that the blobs (or for an index the manifests) referenced by the manifest exist and returns the metadata of the manifest.<br>
+	 * A caller that may not read the whole repository may only reference blobs it uploaded for the image or that an image it may read references,
+	 * a blob it can not prove to know is reported like a blob that does not exist, so the push tells nothing about the blobs of other images.<br>
 	 */
 	@NonNull
-	private ObjectNode validateReferences(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull JsonNode manifest, @NonNull String mediaType) throws SqlException {
+	private ObjectNode validateReferences(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @Nullable Principal principal, @NonNull JsonNode manifest,
+										  @NonNull String mediaType) throws SqlException {
 		if (INDEX_TYPES.contains(mediaType)) {
 			JsonNode manifests = manifest.path("manifests");
 			if (!manifests.isArray()) {
@@ -836,7 +916,7 @@ public class OciHandler extends FormatHandler {
 			}
 			for (JsonNode child : manifests) {
 				String digest = this.requireDigest(Json.text(child, "digest", ""));
-				if (this.services.artifacts().get(repository.name(), manifestPath(image, digest)) == null) {
+				if (this.services.artifacts().get(work, repository.name(), manifestPath(image, digest)) == null) {
 					throw error(400, "MANIFEST_BLOB_UNKNOWN", "Referenced manifest " + digest + " is unknown, push it first");
 				}
 			}
@@ -844,9 +924,15 @@ public class OciHandler extends FormatHandler {
 			if (!manifest.path("config").isObject() || !manifest.path("layers").isArray()) {
 				throw error(400, "MANIFEST_INVALID", "An image manifest needs a config and a layers list");
 			}
+			RepositoryAccess access = null;
 			for (String digest : referencedBlobs(manifest)) {
 				this.requireDigest(digest);
-				if (this.services.artifacts().get(repository.name(), blobPath(digest)) == null) {
+				boolean known = this.services.artifacts().get(work, repository.name(), blobPath(digest)) != null;
+				if (known) {
+					access = access == null ? this.services.auth().access(principal, repository) : access;
+					known = access.allows(AccessLevel.READ) || this.mayReference(access, image, digest);
+				}
+				if (!known) {
 					throw error(400, "MANIFEST_BLOB_UNKNOWN", "Referenced blob " + digest + " is unknown, push it first");
 				}
 			}
@@ -856,6 +942,29 @@ public class OciHandler extends FormatHandler {
 			this.requireDigest(subject);
 		}
 		return manifestMetadata(manifest, mediaType);
+	}
+	
+	/**
+	 * Whether a caller restricted to some images may reference a blob of the repository: it uploaded the blob for the image,
+	 * or a manifest of an image it may read references the blob.<br>
+	 */
+	private boolean mayReference(@NonNull RepositoryAccess access, @NonNull String image, @NonNull String digest) throws SqlException {
+		RepositoryEntity repository = access.repository();
+		Instant uploaded = this.uploadProofs.get(uploadProofKey(repository, image, access.principal(), digest));
+		if (uploaded != null && uploaded.isAfter(Instant.now().minus(UPLOAD_MAX_AGE))) {
+			return true;
+		}
+		for (String name : this.services.packages().packageNames(repository.name())) {
+			if (access.allows(AccessLevel.READ, name) && this.referencedBy(repository, name, digest)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	@NonNull
+	private static String uploadProofKey(@NonNull RepositoryEntity repository, @NonNull String image, @Nullable Principal principal, @NonNull String digest) {
+		return repository.name() + "\n" + image + "\n" + Objects.requireNonNullElse(username(principal), "") + "\n" + digest;
 	}
 	
 	private void deleteManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
@@ -1133,7 +1242,7 @@ public class OciHandler extends FormatHandler {
 			try (InputStream input = ctx.bodyInputStream()) {
 				blob = this.services.artifacts().upload(input);
 			}
-			this.commitBlob(repository, principal, blob, digest);
+			this.commitBlob(repository, principal, image, blob, digest);
 			this.created(ctx, blobUrl, digest);
 			return;
 		}
@@ -1192,7 +1301,7 @@ public class OciHandler extends FormatHandler {
 						blob = this.services.artifacts().upload(input);
 					}
 					this.closeUpload(id, session);
-					this.commitBlob(repository, principal, blob, digest);
+					this.commitBlob(repository, principal, image, blob, digest);
 					this.created(ctx, this.registryUrl(ctx, repository) + image + "/blobs/", digest);
 				}
 				case "DELETE" -> {
@@ -1221,19 +1330,12 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	/**
-	 * Records an uploaded blob in the repository after checking it has the digest the client announced.<br>
+	 * Records an uploaded blob of an image in the repository after checking it has the digest the client announced.<br>
 	 */
-	private void commitBlob(@NonNull RepositoryEntity repository, @Nullable Principal principal, @NonNull StoredBlob blob, @NonNull String digest) throws SqlException {
-		if (!digest.equals("sha256:" + blob.sha256())) {
-			// The stored blob is unreferenced and removed by the orphan sweep
-			throw error(400, "DIGEST_INVALID", "The uploaded content has the digest sha256:" + blob.sha256() + ", not " + digest);
-		}
-		String path = blobPath(digest);
+	private void commitBlob(@NonNull RepositoryEntity repository, @Nullable Principal principal, @NonNull String image, @NonNull StoredBlob blob, @NonNull String digest) throws SqlException {
 		try {
 			this.services.artifacts().transaction(work -> {
-				if (this.services.artifacts().get(work, repository.name(), path) == null) {
-					this.services.artifacts().put(work, repository.name(), path, blob, BLOB_CONTENT_TYPE, null, null, null, username(principal));
-				}
+				this.recordBlob(work, repository, principal, image, blob, digest);
 				return null;
 			});
 		} catch (SqlException e) {
@@ -1241,6 +1343,22 @@ public class OciHandler extends FormatHandler {
 			if (!SqlErrors.isUniqueViolation(e)) {
 				throw e;
 			}
+		}
+	}
+	
+	/**
+	 * Records an uploaded blob of an image in the transaction after checking it has the digest the client announced,
+	 * the caller may then reference it in a manifest of the image even if it may not read the whole repository.<br>
+	 */
+	private void recordBlob(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @Nullable Principal principal, @NonNull String image, @NonNull StoredBlob blob, @NonNull String digest) throws SqlException {
+		if (!digest.equals("sha256:" + blob.sha256())) {
+			// The stored blob is unreferenced and removed by the orphan sweep
+			throw error(400, "DIGEST_INVALID", "The uploaded content has the digest sha256:" + blob.sha256() + ", not " + digest);
+		}
+		this.uploadProofs.put(uploadProofKey(repository, image, principal, digest), Instant.now());
+		String path = blobPath(digest);
+		if (this.services.artifacts().get(work, repository.name(), path) == null) {
+			this.services.artifacts().put(work, repository.name(), path, blob, BLOB_CONTENT_TYPE, null, null, null, username(principal));
 		}
 	}
 	
@@ -1604,26 +1722,34 @@ public class OciHandler extends FormatHandler {
 			tags.add(tag);
 		}
 		
-		ImageArchive archive = this.readArchive(file);
+		ImageArchive archive = this.readArchive(repository, file);
 		if (tags.isEmpty()) {
 			tags.addAll(archive.tags());
 		}
 		Principal principal = upload.access().principal();
 		Map<String, String> before = this.services.packages().tags(repository.name(), image);
 		boolean existed = this.services.packages().get(repository.name(), image, archive.top()) != null;
+		Map<String, StoredBlob> bodies = new HashMap<>();
+		for (ImportedManifest manifest : archive.manifests()) {
+			bodies.put(manifest.digest(), this.services.artifacts().upload(manifest.body()));
+		}
 		Lock lock = REFERENCE_LOCKS.get(repository.name()).readLock();
 		lock.lock();
 		try {
-			for (Map.Entry<String, StoredBlob> blob : archive.blobs().entrySet()) {
-				this.commitBlob(repository, principal, blob.getValue(), blob.getKey());
-			}
-			for (ImportedManifest manifest : archive.manifests()) {
-				this.recordManifest(repository, image, null, principal, manifest.body(), manifest.digest(), manifest.manifest(), manifest.mediaType());
-			}
-			ImportedManifest top = archive.manifests().getLast();
-			for (String tag : tags) {
-				this.recordManifest(repository, image, tag, principal, top.body(), top.digest(), top.manifest(), top.mediaType());
-			}
+			// One transaction, a tarball that fails in the middle leaves no half imported image
+			this.services.artifacts().transaction(work -> {
+				for (Map.Entry<String, StoredBlob> blob : archive.blobs().entrySet()) {
+					this.recordBlob(work, repository, principal, image, blob.getValue(), blob.getKey());
+				}
+				for (ImportedManifest manifest : archive.manifests()) {
+					this.recordManifest(work, repository, image, null, principal, bodies.get(manifest.digest()), manifest.digest(), manifest.manifest(), manifest.mediaType());
+				}
+				ImportedManifest top = archive.manifests().getLast();
+				for (String tag : tags) {
+					this.pointTag(work, repository, image, tag, top.digest());
+				}
+				return null;
+			});
 		} catch (HttpError e) {
 			throw HttpError.of(e.status(), e.getMessage());
 		} finally {
@@ -1637,15 +1763,25 @@ public class OciHandler extends FormatHandler {
 	 * Reads an image tarball, every file of it is stored as a blob while the tarball is read once.<br>
 	 */
 	@NonNull
-	private ImageArchive readArchive(Upload.@NonNull Part file) throws Exception {
+	private ImageArchive readArchive(@NonNull RepositoryEntity repository, Upload.@NonNull Part file) throws Exception {
 		Map<String, StoredBlob> entries = new HashMap<>();
+		// A compressed tarball is limited by its decompressed size, a small gzip file can expand to fill the disk of the blob store otherwise
+		long limit = this.services.artifacts().blobStore().maxSize() * 2;
+		long[] added = new long[1];
 		try {
 			this.services.artifacts().blobStore().withLocalFile(file.blob().sha256(), path -> {
-				try (TarReader tar = new TarReader(PackageArchive.decompressed(path))) {
+				try (TarReader tar = new TarReader(PackageArchive.limited(PackageArchive.decompressed(path), limit,
+					() -> HttpError.of(413, file.fileName() + " is larger than " + limit + " bytes when decompressed")))) {
 					TarReader.Entry entry;
 					while ((entry = tar.next()) != null) {
 						if (entry.isFile()) {
-							entries.put(entry.name(), this.services.artifacts().upload(tar.content()));
+							StoredBlob blob = this.services.artifacts().upload(tar.content());
+							entries.put(entry.name(), blob);
+							if (this.services.artifacts().get(repository.name(), blobPath("sha256:" + blob.sha256())) == null) {
+								// The quota of the repository is checked against the running total, not only once every entry was stored
+								added[0] += blob.size();
+								this.services.artifacts().requireQuota(repository.name(), null, added[0]);
+							}
 						}
 					}
 				}
@@ -1909,18 +2045,13 @@ public class OciHandler extends FormatHandler {
 	protected boolean promoteTags(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
 		RepositoryEntity target = promotion.target().repository();
 		String image = Objects.requireNonNull(plan.packageName());
-		Map<String, String> current = this.services.packages().tags(work, target.name(), image);
 		boolean changed = false;
 		for (String tag : plan.tags().keySet()) {
-			String existing = current.get(tag);
-			if (Objects.equals(existing, plan.version())) {
-				continue;
+			try {
+				changed |= this.pointTag(work, target, image, tag, Objects.requireNonNull(plan.version()));
+			} catch (HttpError e) {
+				throw HttpError.conflict(e.getMessage());
 			}
-			if (existing != null && !canMoveTag(target, tag)) {
-				throw HttpError.conflict("Tag " + tag + " of " + image + " already exists in repository " + target.name() + ", the repository does not allow redeploys and the tag matches none of its mutable tag patterns");
-			}
-			this.services.packages().setTag(work, target.name(), image, tag, Objects.requireNonNull(plan.version()));
-			changed = true;
 		}
 		return changed;
 	}

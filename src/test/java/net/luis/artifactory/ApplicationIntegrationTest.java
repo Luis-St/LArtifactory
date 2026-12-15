@@ -549,6 +549,31 @@ class ApplicationIntegrationTest {
 	}
 	
 	@Test
+	void concurrentPushesOfAnImmutableTagConflict() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"oci-race\",\"type\":\"oci\"}").statusCode());
+		byte[] config = "{}".getBytes(StandardCharsets.UTF_8);
+		String configDigest = sha256(config);
+		assertEquals(201, this.sendBytes("POST", URI.create(this.base + "/v2/oci-race/app/blobs/uploads/?digest=" + configDigest), admin, null, config).statusCode());
+		String manifestType = "application/vnd.oci.image.manifest.v1+json";
+		List<Callable<Integer>> pushes = new ArrayList<>();
+		for (int i = 0; i < 6; i++) {
+			byte[] manifest = ("{\"schemaVersion\":2,\"mediaType\":\"" + manifestType + "\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"" + configDigest
+				+ "\",\"size\":" + config.length + "},\"annotations\":{\"build\":\"" + i + "\"},\"layers\":[]}").getBytes(StandardCharsets.UTF_8);
+			pushes.add(() -> this.sendBytes("PUT", URI.create(this.base + "/v2/oci-race/app/manifests/1.2.3"), admin, manifestType, manifest).statusCode());
+		}
+		List<Integer> statuses = new ArrayList<>();
+		try (ExecutorService executor = Executors.newFixedThreadPool(pushes.size())) {
+			for (Future<Integer> result : executor.invokeAll(pushes)) {
+				statuses.add(result.get());
+			}
+		}
+		// The tag is checked and moved in one transaction, only one push of the released tag wins
+		assertEquals(1, statuses.stream().filter(status -> status == 201).count(), statuses.toString());
+		assertTrue(statuses.stream().allMatch(status -> status == 201 || status == 409), statuses.toString());
+	}
+	
+	@Test
 	void ociTokenFlowAllowsAnonymousPullFromPublicRepositories() throws Exception {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"oci-public\",\"type\":\"oci\",\"publicRead\":true}").statusCode());

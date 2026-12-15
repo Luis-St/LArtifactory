@@ -210,19 +210,24 @@ public class ArtifactService {
 			return;
 		}
 		FileEntity replaced = path == null ? null : get(this.database, repository, path);
-		this.requireQuota(this.database, repository, size, replaced == null ? 0 : replaced.size());
+		this.requireQuota(this.database, repository, size, replaced == null ? 0 : replaced.size(), false);
 	}
 	
 	/**
 	 * Rejects a file that would make the files of the repository exceed its storage quota.<br>
 	 *
 	 * @param replaced The size of the file the new file replaces, 0 if it replaces none
+	 * @param lock Whether the row of the repository is locked until the transaction ends, so concurrent uploads into the repository are checked one after another
+	 *             and can not both see the same free space
 	 * @throws HttpError 507 if the quota would be exceeded
 	 */
-	private void requireQuota(@NonNull SqlProvider sql, @NonNull String repository, long size, long replaced) throws SqlException {
+	private void requireQuota(@NonNull SqlProvider sql, @NonNull String repository, long size, long replaced, boolean lock) throws SqlException {
 		Long maxSize = this.repositorySettings.get(repository, MAX_SIZE);
 		if (maxSize == null) {
 			return;
+		}
+		if (lock) {
+			sql.from(REPOSITORIES).select().where(Sql.equalTo(REPOSITORY_NAME, repository)).forUpdate().fetchOneOrNull();
 		}
 		long used = usedSize(sql, repository);
 		if (used - replaced + size > maxSize) {
@@ -452,7 +457,7 @@ public class ArtifactService {
 		}
 		FileEntity previous = replace ? get(work.sql(), repository, path) : null;
 		// Checked in the transaction of the insert with the real size, the size a client declares may be missing or wrong
-		this.requireQuota(work.sql(), repository, blob.size(), previous == null ? 0 : previous.size());
+		this.requireQuota(work.sql(), repository, blob.size(), previous == null ? 0 : previous.size(), true);
 		// Only the file read here is replaced: a file a concurrent upload committed after this read is not deleted,
 		// the insert then fails with a unique violation instead of silently overwriting an immutable path
 		if (previous != null) {

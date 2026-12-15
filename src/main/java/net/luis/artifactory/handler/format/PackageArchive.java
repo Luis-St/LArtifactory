@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -83,6 +84,43 @@ final class PackageArchive {
 			return new GZIPInputStream(input);
 		}
 		return input;
+	}
+
+	/**
+	 * Limits a stream to a number of bytes, reading past the limit fails with the exception of the supplier instead of ending the stream silently.<br>
+	 */
+	@NonNull
+	static InputStream limited(@NonNull InputStream input, long limit, @NonNull Supplier<? extends RuntimeException> exceeded) {
+		return new FilterInputStream(input) {
+			private long remaining = limit;
+			
+			@Override
+			public int read() throws IOException {
+				int value = super.read();
+				if (value >= 0 && --this.remaining < 0) {
+					throw exceeded.get();
+				}
+				return value;
+			}
+			
+			@Override
+			public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+				int read = super.read(buffer, offset, length);
+				if (read > 0 && (this.remaining -= read) < 0) {
+					throw exceeded.get();
+				}
+				return read;
+			}
+			
+			@Override
+			public long skip(long count) throws IOException {
+				long skipped = super.skip(count);
+				if ((this.remaining -= skipped) < 0) {
+					throw exceeded.get();
+				}
+				return skipped;
+			}
+		};
 	}
 
 	/**
