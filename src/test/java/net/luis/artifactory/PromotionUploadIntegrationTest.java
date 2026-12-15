@@ -159,7 +159,9 @@ class PromotionUploadIntegrationTest {
 			EnvKeys.PORT, String.valueOf(port),
 			EnvKeys.STORAGE_PATH, storage.toString(),
 			EnvKeys.ADMIN_PASSWORD, ADMIN_PASSWORD,
-			EnvKeys.REMOTE_METADATA_TTL, "0"
+			EnvKeys.REMOTE_METADATA_TTL, "0",
+			// Small, so the limits of image tarballs are reached with small test files
+			EnvKeys.MAX_UPLOAD_SIZE, "1"
 		)));
 		this.server = Application.start(config, new DatabaseConfig(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword(), 4), MailSender.disabled());
 		this.base = "http://localhost:" + this.server.port();
@@ -353,6 +355,49 @@ class PromotionUploadIntegrationTest {
 		this.expect(201, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "latest"), List.of(new Part("file", "demo.tar", tar(legacy)))));
 		this.expect(409, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "2.0"), List.of(new Part("file", "demo.tar", tar(legacy)))));
 		this.expect(400, this.upload("up-oci", this.admin, Map.of("image", "team/broken"), List.of(new Part("file", "broken.tar", tar(Map.of("readme.txt", utf8("no image")))))));
+
+		// One transaction: a tarball whose tag can not be moved leaves neither its manifest nor its version behind
+		byte[] otherConfig = utf8("{\"architecture\":\"amd64\",\"os\":\"linux\",\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[]},\"other\":true}");
+		Map<String, byte[]> other = new LinkedHashMap<>();
+		other.put("manifest.json", utf8("[{\"Config\":\"config.json\",\"Layers\":[\"layer.tar\"]}]"));
+		other.put("config.json", otherConfig);
+		other.put("layer.tar", tar(Map.of("other.txt", utf8("other"))));
+		HttpResponse<String> refused = this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "2.0"), List.of(new Part("file", "other.tar", tar(other))));
+		this.expect(409, refused);
+		JsonNode versions = Json.parse(this.expect(200, "GET", "/api/repositories/up-oci/packages/team/layout", this.admin, null).body()).get("versions");
+		assertEquals(2, versions.size(), "only the versions of the earlier imports: " + versions);
+		for (JsonNode version : versions) {
+			String recorded = version.get("version").asString();
+			assertEquals(200, this.sendBytes("GET", "/v2/up-oci/team/layout/manifests/" + recorded, Map.of("Authorization", this.admin, "Accept", OCI_MANIFEST)).statusCode());
+		}
+	}
+
+	@Test
+	void imageTarballsAreLimitedByTheirDecompressedSizeAndTheQuota() throws Exception {
+		this.repository("up-oci-limits", "oci");
+		// A gzip tarball of a few kilobytes that expands beyond twice the maximum upload size (1 MB in this test), every entry alone is below it
+		Map<String, byte[]> bomb = new LinkedHashMap<>();
+		for (int i = 0; i < 5; i++) {
+			bomb.put("zeros-" + i + ".bin", new byte[600 * 1024]);
+		}
+		byte[] compressed = gzip(tar(bomb));
+		assertTrue(compressed.length < 64 * 1024, compressed.length + " bytes");
+		HttpResponse<String> expanded = this.upload("up-oci-limits", this.admin, Map.of("image", "team/bomb"), List.of(new Part("file", "bomb.tar.gz", compressed)));
+		this.expect(413, expanded);
+		assertTrue(expanded.body().contains("decompressed"), expanded.body());
+
+		// The quota is checked against the running total while the tarball is read, not once every entry was stored.
+		// The compressed tarball itself fits the quota, its entries do not, and it is no image, so without the check it would fail as such
+		this.expect(200, "PATCH", "/api/repositories/up-oci-limits/settings", this.admin, "{\"storage.max-size\":10000}");
+		Map<String, byte[]> large = new LinkedHashMap<>();
+		for (int i = 0; i < 2; i++) {
+			byte[] content = new byte[6000];
+			Arrays.fill(content, (byte) (i + 1));
+			large.put("part-" + i + ".bin", content);
+		}
+		byte[] small = gzip(tar(large));
+		assertTrue(small.length < 10000, small.length + " bytes");
+		this.expect(507, this.upload("up-oci-limits", this.admin, Map.of("image", "team/large"), List.of(new Part("file", "large.tar.gz", small))));
 	}
 
 	@Test
