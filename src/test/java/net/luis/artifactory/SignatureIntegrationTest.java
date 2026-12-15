@@ -186,7 +186,9 @@ class SignatureIntegrationTest {
 		this.repository("{\"name\":\"sig-sign-target\",\"type\":\"maven\"}");
 		this.settings("sig-sign-target", "{\"signing.enabled\":true}");
 		this.expect(200, "POST", "/api/repositories/sig-sign/promote", this.admin, "{\"target\":\"sig-sign-target\",\"packageName\":\"net.example:lib\",\"version\":\"1.0.0\"}");
-		assertEquals(signature, this.expect(200, "GET", "/maven/sig-sign-target/" + JAR + ".asc", this.admin, null).body(), "the same key signs the same content at the same time");
+		// The promoted file is created anew, its signature is dated at the promotion and verifies with the same key
+		String promoted = this.expect(200, "GET", "/maven/sig-sign-target/" + JAR + ".asc", this.admin, null).body();
+		assertEquals(SignatureStatus.VALID, OpenPgpVerifier.verifyArtifact(new ByteArrayInputStream(jar), utf8(promoted), OpenPgpVerifier.publicKeys(publicKey)).statusValue());
 		assertArrayEquals(pomSignature, this.expect(200, "GET", "/maven/sig-sign-target/net/example/lib/1.0.0/lib-1.0.0.pom.asc", this.admin, null).body().getBytes(StandardCharsets.UTF_8));
 
 		// A repository that does not sign serves neither signatures nor the key
