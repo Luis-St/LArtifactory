@@ -517,12 +517,18 @@ The links may point to another host, pypi.org links files on `files.pythonhosted
 so links and redirects to other hosts are followed,
 but a host other than the upstream host may only resolve to an internal address (loopback, private, link local such as a cloud metadata service, unique local or carrier grade NAT) if the upstream host does as well.
 An upstream inside the network is trusted to link other internal hosts, a public upstream is not, which prevents server side request forgery through a public index.
+The connection to a host that passed the check for a public upstream uses the addresses of the check for a minute,
+because a host could otherwise answer the check with a public address and the connection with an internal one (DNS rebinding).
+Only such public addresses are pinned, a refused check pins nothing, so a parallel request can never connect to an address another check refused.
+The JVM therefore caches no DNS answers, a cached answer would take the place of the pinned addresses.
 Redirects from https to http are not followed.
 The upstream credentials are only sent to the scheme, host and port of the upstream url, because a file host or a redirect target must not learn them.
 An artifact has to match the checksum its metadata declares (the `integrity` or `shasum` of npm, the hash of a PyPI link, the `cksum` of a Cargo index line),
 otherwise it is rejected with `502 Bad Gateway` and not cached, because a changed artifact behind an unchanged checksum is either corrupt or tampered with.
 A package of a NuGet feed has to match the `packageHash` of its catalog entry, which is read from the registration or the catalog leaf it links, a feed without it is taken as it is.
+A package whose registration links a catalog leaf that can not be read is answered with `502 Bad Gateway` and not cached, because it would otherwise be cached unchecked and served from then on.
 A cached artifact is sent to the client while it is stored, so a large file does not wait for the whole download, and the last chunk is held back until the checksum matched.
+On a mismatch the connection is aborted, because an upstream without `Content-Length` would otherwise end in a complete looking `200` without its last chunk.
 A Go module proxy declares no checksum, the go command verifies every module against `go.sum` and the checksum database itself.
 A private module listed in `GONOSUMDB` or `GOPRIVATE` is therefore verified by nothing on its first download, a remote Go repository caches what its upstream sent,
 so such a module should come from an upstream that is trusted like the server itself.
@@ -1016,9 +1022,10 @@ This is stricter than Docker Hub, but a moved tag silently changes what a deploy
 Floating tags like `latest` are meant to move, so a repository can list them in `mutableTags` instead of allowing every redeploy,
 e.g. `{"mutableTags": ["latest", "nightly", "*-dev"]}` lets these tags move while release tags like `1.2.3` stay immutable.
 `*` matches any characters and `?` one character, an empty list removes the patterns and only `oci` repositories accept them.
-The tags cosign stores signatures, attestations and SBOMs at (`sha256-<hex>.sig`, `.att`, `.sbom`) move to a manifest that keeps every layer of the current one,
+The tags cosign stores signatures, attestations and SBOMs at (`sha256-<hex>.sig`, `.att`, `.sbom`) move to a manifest that keeps every layer descriptor of the current one unchanged,
 because cosign adds a signature by pushing a new manifest with one more layer to the same tag, and a second signature would otherwise fail in every repository without redeploys.
-A manifest that drops a layer is refused, so a caller that may push can not remove the valid signatures of a released image.
+A manifest that drops a layer or changes its descriptor is refused, so a caller that may push can not remove the valid signatures of a released image.
+The whole descriptor counts and not only its digest, because cosign keeps the signature in the annotations of the descriptor and the layer blob is the unsigned payload.
 A tag is checked and moved in the transaction that records the manifest, so two concurrent pushes of an immutable tag can not both succeed.
 A caller that may not read the whole repository may only reference the blobs it uploaded for the image or that an image it may read references,
 a digest from a build log of another image is answered like an unknown blob.
