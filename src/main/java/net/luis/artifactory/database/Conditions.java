@@ -22,6 +22,11 @@ public final class Conditions {
 	}
 	
 	@NonNull
+	public static SqlCondition contains(@NonNull SqlExpression<String> column, @NonNull String text) {
+		return Sql.contains(column, escapeLike(text));
+	}
+	
+	@NonNull
 	public static SqlCondition containsIgnoreCase(@NonNull SqlExpression<String> column, @NonNull String text) {
 		return Sql.contains(Sql.lower(column), escapeLike(text.toLowerCase(Locale.ROOT)));
 	}

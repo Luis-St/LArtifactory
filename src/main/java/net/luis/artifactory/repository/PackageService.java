@@ -161,6 +161,17 @@ public class PackageService {
 	}
 	
 	/**
+	 * Returns the versions of all packages of a repository whose metadata contains the text, with one query.<br>
+	 * The text is matched literally anywhere in the metadata, the caller checks where it occurs.<br>
+	 */
+	@NonNull
+	public List<PackageVersionEntity> versionsWithMetadataContaining(@NonNull String repository, @NonNull String text) throws SqlException {
+		return this.database.from(PACKAGE_VERSIONS).select()
+			.where(SqlCondition.allOf(Sql.equalTo(VERSION_REPOSITORY, repository), Conditions.contains(VERSION_METADATA, text)))
+			.fetch();
+	}
+	
+	/**
 	 * Returns the versions of several packages with one query, keyed by package name and each ordered by creation time.<br>
 	 * Packages without versions are missing from the result.<br>
 	 */

@@ -957,8 +957,9 @@ public class OciHandler extends FormatHandler {
 		if (uploaded != null && uploaded.isAfter(Instant.now().minus(UPLOAD_MAX_AGE))) {
 			return true;
 		}
-		for (String name : this.services.packages().packageNames(repository.name())) {
-			if (access.allows(AccessLevel.READ, name) && this.referencedBy(repository, name, digest)) {
+		// One query for the manifests whose metadata names the digest, instead of one per image of the repository
+		for (PackageVersionEntity version : this.services.packages().versionsWithMetadataContaining(repository.name(), "\"" + digest + "\"")) {
+			if (access.allows(AccessLevel.READ, version.packageName()) && references(version, digest)) {
 				return true;
 			}
 		}
@@ -1370,10 +1371,20 @@ public class OciHandler extends FormatHandler {
 	 */
 	private boolean referencedBy(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws SqlException {
 		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
-			for (JsonNode blob : Json.parseObject(version.metadata()).path("blobs")) {
-				if (digest.equals(blob.asString())) {
-					return true;
-				}
+			if (references(version, digest)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	/**
+	 * Whether the manifest of the version references the blob.<br>
+	 */
+	private static boolean references(@NonNull PackageVersionEntity version, @NonNull String digest) {
+		for (JsonNode blob : Json.parseObject(version.metadata()).path("blobs")) {
+			if (digest.equals(blob.asString())) {
+				return true;
 			}
 		}
 		return false;
