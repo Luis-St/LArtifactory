@@ -223,6 +223,9 @@ public class PypiHandler extends FormatHandler {
 			}
 			// Files of all projects share one directory, the project of the file decides
 			access.requireFound(AccessLevel.READ, file.packageName(), HttpError::notFound);
+			if (kind == RepositoryClass.LOCAL) {
+				this.requireServable(repository, file);
+			}
 			this.services.artifacts().serve(ctx, file, "application/octet-stream");
 		} else if ("packages".equals(segments.getFirst()) && segments.size() == 3) {
 			// The links of remote and virtual repositories name the project, it selects the project page the file is resolved from
@@ -294,7 +297,7 @@ public class PypiHandler extends FormatHandler {
 			versions.put(version.version(), version);
 		}
 		List<DistributionFile> files = new ArrayList<>();
-		for (FileEntity file : this.services.artifacts().listByPackage(repository.name(), normalized)) {
+		for (FileEntity file : this.servable(repository, this.services.artifacts().listByPackage(repository.name(), normalized))) {
 			String fileName = fileName(file);
 			String requiresPython = Json.text(Json.parseObject(file.metadata()), "requires_python");
 			PackageVersionEntity version = file.version() == null ? null : versions.get(file.version());
@@ -572,6 +575,7 @@ public class PypiHandler extends FormatHandler {
 				if (file == null || !normalized.equals(file.packageName())) {
 					return false;
 				}
+				this.requireServable(repository, file);
 				this.services.artifacts().serve(ctx, file, "application/octet-stream");
 				return true;
 			}
@@ -646,7 +650,7 @@ public class PypiHandler extends FormatHandler {
 		if (versions.isEmpty()) {
 			throw HttpError.notFound();
 		}
-		List<FileEntity> files = this.services.artifacts().listByPackage(repository.name(), normalized);
+		List<FileEntity> files = this.servable(repository, this.services.artifacts().listByPackage(repository.name(), normalized));
 		// The highest version, not the one uploaded last (e.g. a fix for an older release)
 		PackageVersionEntity latest = versions.stream().max(Comparator.comparing(PackageVersionEntity::version, Versions.PEP440)).orElseThrow();
 		ObjectNode latestMetadata = Json.parseObject(latest.metadata());
@@ -896,6 +900,52 @@ public class PypiHandler extends FormatHandler {
 		if (result.statusValue() != SignatureStatus.VALID) {
 			throw HttpError.badRequest(fileName + (result.statusValue() == SignatureStatus.UNKNOWN_KEY ? " is signed by a key the repository does not trust" + (result.keyFingerprint() == null ? "" : " (" + result.keyFingerprint() + ")")
 				: " has an invalid signature" + (result.detail() == null ? "" : ": " + result.detail())) + ", the repository requires a valid signature of a trusted key");
+		}
+	}
+	
+	/**
+	 * Refuses a stored file without a valid signature of a trusted key if the repository requires signatures.<br>
+	 * An upload is checked before it is stored, but a file that was stored before the policy was set to require, or whose key was removed since, is not.<br>
+	 *
+	 * @throws HttpError 403 if the repository requires signatures and the file has no valid one
+	 */
+	private void requireServable(@NonNull RepositoryEntity repository, @NonNull FileEntity file) throws SqlException {
+		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+			return;
+		}
+		SignatureCheck check = this.services.signatures().checkDetached(file, signature(file), null);
+		if (!check.valid()) {
+			throw HttpError.forbidden(fileName(file) + (check.statusValue() == SignatureStatus.UNSIGNED ? " has no signature" : check.statusValue() == SignatureStatus.UNKNOWN_KEY ? " is signed by a key the repository does not trust"
+				: " has an invalid signature") + ", the repository requires a valid signature of a trusted key");
+		}
+	}
+	
+	/**
+	 * The files that are served, all files unless the repository requires signatures, then those with a valid signature, so pip does not pick a file it can not download.<br>
+	 */
+	@NonNull
+	private List<FileEntity> servable(@NonNull RepositoryEntity repository, @NonNull List<FileEntity> files) throws SqlException {
+		if (files.isEmpty() || this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+			return files;
+		}
+		List<SignatureService.Detached> detached = new ArrayList<>();
+		for (FileEntity file : files) {
+			byte[] signature = signature(file);
+			detached.add(new SignatureService.Detached(file, signature == null ? null : TrustedKey.sha256Hex(signature), () -> signature, null));
+		}
+		Map<String, SignatureCheck> checks = this.services.signatures().checkAll(repository.name(), "packages/", detached);
+		return files.stream().filter(file -> checks.get(file.path()) != null && checks.get(file.path()).valid()).toList();
+	}
+	
+	/**
+	 * Requires a valid signature of every promoted file if the target requires signatures, the signature is promoted with the metadata of the file.<br>
+	 */
+	@Override
+	protected void validatePromoted(@NonNull Promotion promotion, @NonNull PromotedVersion plan) throws Exception {
+		RepositoryEntity target = promotion.target().repository();
+		for (PromotedFile file : plan.files()) {
+			byte[] signature = file.source() == null ? null : signature(file.source());
+			this.requireSignature(target, file.path().substring(file.path().lastIndexOf('/') + 1), file.blob(), signature);
 		}
 	}
 	

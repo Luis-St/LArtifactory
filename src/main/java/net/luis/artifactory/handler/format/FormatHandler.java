@@ -208,10 +208,14 @@ public abstract class FormatHandler {
 		for (PromotedVersion plan : plans) {
 			this.checkAccess(promotion, plan);
 		}
+		for (PromotedVersion plan : plans) {
+			this.validatePromoted(promotion, plan);
+		}
 		return this.services.artifacts().transaction(work -> {
 			boolean changed = false;
 			int files = 0;
 			for (PromotedVersion plan : plans) {
+				this.checkSources(work, promotion, plan);
 				this.checkPromotion(work, promotion, plan);
 				changed |= this.applyPromotion(work, promotion, plan);
 				files += plan.files().size();
@@ -285,6 +289,34 @@ public abstract class FormatHandler {
 			String subject = pathBased ? file.path() : file.packageName();
 			if (!target.allows(AccessLevel.WRITE, subject)) {
 				throw target.forbidden(AccessLevel.WRITE, subject);
+			}
+		}
+	}
+	
+	/**
+	 * Checks the files of a promoted version against the rules an upload into the target has to follow, before anything is recorded.<br>
+	 * A promotion records the files without the upload path of the format, so every rule a format checks on upload (e.g. a required signature)
+	 * has to be checked here as well, nothing by default.<br>
+	 *
+	 * @throws HttpError 400 if a file violates a rule of the target
+	 */
+	protected void validatePromoted(@NonNull Promotion promotion, @NonNull PromotedVersion plan) throws Exception {}
+	
+	/**
+	 * Reads the source files of a promoted version again inside the transaction of the promotion,
+	 * a file that was deleted or replaced since the plan would otherwise be recorded with a blob that may be released.<br>
+	 *
+	 * @throws HttpError 409 if a source file changed since the promotion was planned
+	 */
+	private void checkSources(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
+		for (PromotedFile file : plan.files()) {
+			FileEntity source = file.source();
+			if (source == null) {
+				continue;
+			}
+			FileEntity current = this.services.artifacts().get(work, source.repository(), source.path());
+			if (current == null || !current.sha256().equals(source.sha256())) {
+				throw HttpError.conflict(source.path() + " changed in repository " + source.repository() + " while it was promoted, promote it again");
 			}
 		}
 	}

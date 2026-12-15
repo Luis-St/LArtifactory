@@ -948,16 +948,10 @@ public class MavenHandler extends PathRepositoryHandler {
 	 * Requires a valid signature of every promoted artifact if the target requires signatures, the signatures are promoted with the artifacts.<br>
 	 */
 	@Override
-	public Promotion.@NonNull Result promote(@NonNull Promotion promotion) throws Exception {
-		RepositoryEntity target = promotion.target().repository();
-		if (this.services.signatures().policy(target.name()) == SignatureService.Policy.REQUIRE) {
-			for (PromotedVersion plan : this.plan(promotion)) {
-				Map<String, StoredBlob> files = new LinkedHashMap<>();
-				plan.files().forEach(file -> files.put(file.path(), file.blob()));
-				this.requireUploadSignatures(target, files);
-			}
-		}
-		return super.promote(promotion);
+	protected void validatePromoted(@NonNull Promotion promotion, @NonNull PromotedVersion plan) throws Exception {
+		Map<String, StoredBlob> files = new LinkedHashMap<>();
+		plan.files().forEach(file -> files.put(file.path(), file.blob()));
+		this.requireUploadSignatures(promotion.target().repository(), files);
 	}
 	//endregion
 	

@@ -296,6 +296,41 @@ class SignatureIntegrationTest {
 		assertEquals(this.alice.fingerprint(), status.get("check").get("signatures").get(0).get("keyFingerprint").asString());
 	}
 
+	@Test
+	void pypiRequiredSignaturesCoverPromotedAndExistingFiles() throws Exception {
+		this.repository("{\"name\":\"sig-pypi-release\",\"type\":\"pypi\"}");
+		this.repository("{\"name\":\"sig-pypi-staging\",\"type\":\"pypi\"}");
+
+		// A file stored before the policy was set to require is no longer served or listed
+		byte[] early = utf8("early sdist");
+		this.expect(200, this.twine("sig-pypi-release", "early", "1.0", early, null));
+		this.expect(200, "GET", "/pypi/sig-pypi-release/packages/early-1.0.tar.gz", this.reader, null);
+		this.settings("sig-pypi-release", "{\"signatures.policy\":\"require\"}");
+		this.trust("sig-pypi-release", this.alice.armoredPublicKey());
+		assertTrue(this.expect(403, "GET", "/pypi/sig-pypi-release/packages/early-1.0.tar.gz", this.reader, null).body().contains("has no signature"));
+		this.expect(403, "GET", "/pypi/sig-pypi-release/packages/early/early-1.0.tar.gz", this.reader, null);
+		this.expect(404, "GET", "/pypi/sig-pypi-release/simple/early/", this.reader, null);
+
+		// A promotion of an unsigned file from a repository without policy is refused, a signed one is promoted with its signature
+		byte[] unsigned = utf8("staged unsigned");
+		this.expect(200, this.twine("sig-pypi-staging", "staged", "1.0", unsigned, null));
+		HttpResponse<String> refused = this.expect(400, "POST", "/api/repositories/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"1.0\"}");
+		assertTrue(refused.body().contains("has no signature"), refused.body());
+		this.expect(404, "GET", "/pypi/sig-pypi-release/packages/staged-1.0.tar.gz", this.reader, null);
+		byte[] foreign = utf8("staged foreign");
+		this.expect(200, this.twine("sig-pypi-staging", "staged", "2.0", foreign, sign(this.mallory, foreign)));
+		this.expect(400, "POST", "/api/repositories/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"2.0\"}");
+		byte[] signed = utf8("staged signed");
+		this.expect(200, this.twine("sig-pypi-staging", "staged", "3.0", signed, sign(this.alice, signed)));
+		this.expect(200, "POST", "/api/repositories/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"3.0\"}");
+		assertEquals("staged signed", this.expect(200, "GET", "/pypi/sig-pypi-release/packages/staged-3.0.tar.gz", this.reader, null).body());
+		assertTrue(this.expect(200, "GET", "/pypi/sig-pypi-release/simple/staged/", this.reader, null).body().contains("staged-3.0.tar.gz"));
+
+		// A file whose key was removed is refused again
+		this.expect(204, "DELETE", "/api/repositories/sig-pypi-release/trusted-keys/" + this.alice.fingerprint(), this.admin, null);
+		this.expect(403, "GET", "/pypi/sig-pypi-release/packages/staged-3.0.tar.gz", this.reader, null);
+	}
+
 	//region OCI
 
 	private String pushBlob(String repository, String image, byte[] content) throws Exception {
@@ -333,10 +368,20 @@ class SignatureIntegrationTest {
 		byte[] config = utf8("{\"architecture\":\"\",\"os\":\"\",\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[]}}");
 		this.pushBlob(repository, image, payload);
 		this.pushBlob(repository, image, config);
+		// cosign adds a signature to the layers of the manifest at the tag, the earlier signatures are kept
+		String tag = digest.replace(':', '-') + ".sig";
+		StringBuilder layers = new StringBuilder();
+		HttpResponse<String> existing = this.send("GET", "/v2/" + repository + "/" + image + "/manifests/" + tag, this.admin, null);
+		if (existing.statusCode() == 200) {
+			for (JsonNode layer : Json.parse(existing.body()).get("layers")) {
+				layers.append(Json.write(layer)).append(',');
+			}
+		}
+		layers.append("{\"mediaType\":\"application/vnd.dev.cosign.simplesigning.v1+json\",\"digest\":\"").append(sha256(payload)).append("\",\"size\":").append(payload.length)
+			.append(",\"annotations\":{\"dev.cosignproject.cosign/signature\":\"").append(signature).append("\"}}");
 		byte[] manifest = utf8("{\"schemaVersion\":2,\"mediaType\":\"" + MANIFEST_TYPE + "\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"" + sha256(config)
-			+ "\",\"size\":" + config.length + "},\"layers\":[{\"mediaType\":\"application/vnd.dev.cosign.simplesigning.v1+json\",\"digest\":\"" + sha256(payload) + "\",\"size\":" + payload.length
-			+ ",\"annotations\":{\"dev.cosignproject.cosign/signature\":\"" + signature + "\"}}]}");
-		return this.pushManifest(repository, image, digest.replace(':', '-') + ".sig", MANIFEST_TYPE, manifest);
+			+ "\",\"size\":" + config.length + "},\"layers\":[" + layers + "]}");
+		return this.pushManifest(repository, image, tag, MANIFEST_TYPE, manifest);
 	}
 
 	private int pull(String repository, String image, String reference) throws Exception {
@@ -432,6 +477,46 @@ class SignatureIntegrationTest {
 		this.expect(200, "POST", "/api/repositories/sig-oci/promote", this.admin, "{\"target\":\"sig-oci-target\",\"packageName\":\"team/app\",\"version\":\"1.0\"}");
 		assertEquals(200, this.pull("sig-oci-target", "team/app", "1.0"));
 	}
+	@Test
+	void ociSignatureRequirementIsNotBypassedByTheShapeOfAnImage() throws Exception {
+		this.repository("{\"name\":\"sig-oci-bypass\",\"type\":\"oci\",\"publicRead\":true}");
+		this.settings("sig-oci-bypass", "{\"signatures.policy\":\"require\"}");
+		this.trust("sig-oci-bypass", this.cosignKey());
+		String target = this.pushImage("sig-oci-bypass", "team/app", "1.0", "base");
+
+		// An ordinary image with a subject is no referrer, OCI 1.1 allows a subject in any image manifest and runtimes run it
+		byte[] layer = utf8("unsigned layer");
+		byte[] config = utf8("{\"architecture\":\"amd64\",\"os\":\"linux\"}");
+		this.pushBlob("sig-oci-bypass", "team/app", layer);
+		this.pushBlob("sig-oci-bypass", "team/app", config);
+		String image = "{\"schemaVersion\":2,\"mediaType\":\"" + MANIFEST_TYPE + "\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"" + sha256(config)
+			+ "\",\"size\":" + config.length + "},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"digest\":\"" + sha256(layer) + "\",\"size\":" + layer.length + "}]";
+		this.pushManifest("sig-oci-bypass", "team/app", "latest", MANIFEST_TYPE, utf8(image + ",\"subject\":{\"mediaType\":\"" + MANIFEST_TYPE + "\",\"digest\":\"" + target + "\",\"size\":1}}"));
+		assertEquals(403, this.pull("sig-oci-bypass", "team/app", "latest"));
+
+		// The tag decides nothing, an image pushed to the always mutable signature tag of a digest is checked like any other image
+		String signatureTag = "sha256-" + "ab".repeat(32) + ".sig";
+		String tagged = this.pushManifest("sig-oci-bypass", "team/app", signatureTag, MANIFEST_TYPE, utf8(image + "}"));
+		assertEquals(403, this.pull("sig-oci-bypass", "team/app", signatureTag));
+		assertEquals(403, this.pull("sig-oci-bypass", "team/app", tagged));
+
+		// A manifest with a signature artifact type but a filesystem layer is no referrer either
+		this.pushManifest("sig-oci-bypass", "team/app", "typed", MANIFEST_TYPE, utf8(image + ",\"artifactType\":\"application/vnd.dev.cosign.artifact.sig.v1+json\"}"));
+		assertEquals(403, this.pull("sig-oci-bypass", "team/app", "typed"));
+
+		// A signature tag only accepts a manifest that keeps the current signatures, so a caller that may push can not drop a valid signature
+		this.cosignSign("sig-oci-bypass", "team/app", target, this.cosign);
+		assertEquals(200, this.pull("sig-oci-bypass", "team/app", "1.0"));
+		String cosignTag = target.replace(':', '-') + ".sig";
+		byte[] empty = utf8("{}");
+		this.pushBlob("sig-oci-bypass", "team/app", empty);
+		byte[] replacement = utf8("{\"schemaVersion\":2,\"mediaType\":\"" + MANIFEST_TYPE + "\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"" + sha256(empty)
+			+ "\",\"size\":2},\"layers\":[]}");
+		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + "/v2/sig-oci-bypass/team/app/manifests/" + cosignTag))
+			.PUT(HttpRequest.BodyPublishers.ofByteArray(replacement)).header("Authorization", this.admin).header("Content-Type", MANIFEST_TYPE).build();
+		this.expect(409, this.client.send(request, HttpResponse.BodyHandlers.ofString()));
+		assertEquals(200, this.pull("sig-oci-bypass", "team/app", "1.0"));
+	}
 	//endregion
 
 	//region Requests
@@ -460,11 +545,19 @@ class SignatureIntegrationTest {
 	}
 
 	private HttpResponse<String> twine(String fileName, byte[] content, byte[] signature) throws IOException, InterruptedException {
+		return this.twine("sig-pypi", fileName, "demo", "1.0", content, signature);
+	}
+
+	private HttpResponse<String> twine(String repository, String name, String version, byte[] content, byte[] signature) throws IOException, InterruptedException {
+		return this.twine(repository, name + "-" + version + ".tar.gz", name, version, content, signature);
+	}
+
+	private HttpResponse<String> twine(String repository, String fileName, String name, String version, byte[] content, byte[] signature) throws IOException, InterruptedException {
 		List<Part> files = new ArrayList<>(List.of(new Part("content", fileName, content)));
 		if (signature != null) {
 			files.add(new Part("gpg_signature", fileName + ".asc", signature));
 		}
-		return this.multipart("/pypi/sig-pypi/", Map.of(":action", "file_upload", "name", "demo", "version", "1.0", "filetype", "sdist"), files);
+		return this.multipart("/pypi/" + repository + "/", Map.of(":action", "file_upload", "name", name, "version", version, "filetype", "sdist"), files);
 	}
 
 	private HttpResponse<String> expect(int status, HttpResponse<String> response) {

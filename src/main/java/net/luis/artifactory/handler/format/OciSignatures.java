@@ -36,6 +36,11 @@ final class OciSignatures {
 	private static final Pattern SIGNATURE_TAG = Pattern.compile("sha256-[a-f0-9]{64}\\.(sig|att|sbom)");
 	private static final Set<String> SIGNATURE_LAYERS = Set.of(CosignVerifier.SIMPLE_SIGNING, "application/vnd.dsse.envelope.v1+json", NotationVerifier.JWS, NotationVerifier.COSE);
 	private static final Set<String> SIGNATURE_TYPES = Set.of(CosignVerifier.ARTIFACT_TYPE, NotationVerifier.ARTIFACT_TYPE);
+	/**
+	 * The artifact, config and layer types of attestations and SBOMs, which cosign and other tools attach to an image.<br>
+	 */
+	private static final Set<String> REFERRER_TYPES = Set.of("application/vnd.in-toto+json", "application/vnd.dev.cosign.attestation.v1+json", "application/spdx+json", "text/spdx",
+		"text/spdx+json", "application/vnd.cyclonedx+json", "application/vnd.cyclonedx+xml", "application/vnd.cyclonedx", "application/vnd.syft+json");
 	private final Services services;
 	private final OciHandler handler;
 	/**
@@ -62,29 +67,45 @@ final class OciSignatures {
 	}
 	
 	/**
-	 * Whether a manifest is itself a signature, an attestation or another artifact that refers to a manifest, such artifacts are not signed themselves
+	 * Whether a manifest is itself a signature, an attestation or an SBOM of another manifest, such artifacts are not signed themselves
 	 * and stay pullable if the repository requires signatures, the clients that verify signatures pull them.<br>
-	 *
-	 * @param reference The tag or digest the manifest was requested with
+	 * Only the content of the manifest decides, never the tag it is pulled by or a {@code subject}, both of which an ordinary image can carry:
+	 * its artifact type or config media type is a known signature, attestation or SBOM type, or every layer is a signature, attestation or SBOM layer
+	 * (the manifests cosign stores at {@code sha256-<hex>.sig}). A manifest with a filesystem layer is never exempt, a runtime could run it.<br>
 	 */
-	static boolean isReferrer(@NonNull JsonNode manifest, @Nullable String reference) {
-		if (reference != null && isSignatureTag(reference)) {
-			return true;
-		}
-		if (manifest.path("subject").isObject()) {
-			return true;
-		}
-		String artifactType = Json.text(manifest, "artifactType");
-		if (artifactType != null && (SIGNATURE_TYPES.contains(artifactType) || artifactType.startsWith(CosignVerifier.BUNDLE_PREFIX))) {
-			return true;
-		}
-		for (JsonNode layer : manifest.path("layers")) {
-			String mediaType = Json.text(layer, "mediaType", "");
-			if (SIGNATURE_LAYERS.contains(mediaType) || mediaType.startsWith(CosignVerifier.BUNDLE_PREFIX)) {
-				return true;
+	static boolean isReferrer(@NonNull JsonNode manifest) {
+		JsonNode layers = manifest.path("layers");
+		for (JsonNode layer : layers) {
+			if (isFilesystemLayer(Json.text(layer, "mediaType", ""))) {
+				return false;
 			}
 		}
-		return false;
+		if (isReferrerType(Json.text(manifest, "artifactType", "")) || isReferrerType(Json.text(manifest.path("config"), "mediaType", ""))) {
+			return true;
+		}
+		if (!layers.isArray() || layers.isEmpty()) {
+			return false;
+		}
+		for (JsonNode layer : layers) {
+			if (!isReferrerType(Json.text(layer, "mediaType", ""))) {
+				return false;
+			}
+		}
+		return true;
+	}
+	
+	/**
+	 * Whether a media type is the type of a signature, an attestation or an SBOM.<br>
+	 */
+	private static boolean isReferrerType(@NonNull String mediaType) {
+		return SIGNATURE_TYPES.contains(mediaType) || SIGNATURE_LAYERS.contains(mediaType) || REFERRER_TYPES.contains(mediaType) || mediaType.startsWith(CosignVerifier.BUNDLE_PREFIX);
+	}
+	
+	/**
+	 * Whether a layer media type is a filesystem layer a container runtime unpacks, a tar archive in any compression.<br>
+	 */
+	private static boolean isFilesystemLayer(@NonNull String mediaType) {
+		return mediaType.startsWith("application/vnd.oci.image.layer.") || mediaType.startsWith("application/vnd.docker.image.rootfs.");
 	}
 
 	@Nullable
@@ -198,7 +219,7 @@ final class OciSignatures {
 				 OciHandler.@NonNull ResolvedManifest resolved) throws Exception {
 		byte[] content = this.content(resolved);
 		JsonNode manifest = parse(content);
-		if (manifest == null || isReferrer(manifest, reference)) {
+		if (manifest == null || isReferrer(manifest)) {
 			return;
 		}
 		String digest = resolved.digest();
@@ -275,7 +296,7 @@ final class OciSignatures {
 		RepositoryClass kind = this.handler.classOf(repository);
 		OciHandler.ResolvedManifest resolved = this.handler.resolveManifest(repository, kind, access.principal(), image, digest, null);
 		JsonNode manifest = resolved == null ? null : parse(this.content(resolved));
-		if (manifest == null || isReferrer(manifest, null)) {
+		if (manifest == null || isReferrer(manifest)) {
 			return List.of();
 		}
 		return List.of(new FileSignature(digest, this.verify(repository, kind, access.principal(), image, digest), false));
@@ -291,7 +312,7 @@ final class OciSignatures {
 			for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
 				FileEntity file = this.services.artifacts().get(repository.name(), OciHandler.manifestPath(image, version.version()));
 				JsonNode manifest = file == null ? null : parse(this.services.artifacts().blobStore().read(file.sha256()));
-				if (manifest == null || isReferrer(manifest, null)) {
+				if (manifest == null || isReferrer(manifest)) {
 					continue;
 				}
 				files++;
