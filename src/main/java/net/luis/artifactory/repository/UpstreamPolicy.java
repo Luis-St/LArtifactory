@@ -4,7 +4,12 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.net.*;
+import java.net.spi.InetAddressResolver;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Decides which urls a remote repository may request besides its upstream and where the upstream credentials may be sent.<br>
@@ -13,11 +18,48 @@ import java.util.Locale;
  *     so a remote repository follows links and redirects to other hosts. A public upstream must not be able to make the server request an internal address
  *     (server side request forgery), so a host other than the upstream host may only resolve to an internal address if the upstream host does as well.
  *     An upstream inside the network is trusted to link other internal hosts, a public one is not.
+ *     The checked addresses of a host are pinned for a minute, the {@link PinningResolverProvider} resolves the host of the connection to them,
+ *     so a host can not answer the check with a public address and the connection with an internal one.
  * </p>
  */
 public final class UpstreamPolicy {
 
+	/**
+	 * How long the checked addresses of a host are used for its connections, longer than a request takes to connect after its check.<br>
+	 */
+	private static final Duration PIN_DURATION = Duration.ofMinutes(1);
+	private static final Map<String, Pin> PINS = new ConcurrentHashMap<>();
+	/**
+	 * Resolves a host for the check, the resolver of the JVM without the pins, replaceable by tests that simulate a DNS server.<br>
+	 */
+	static volatile Lookup lookup = UpstreamPolicy::lookup;
+
 	private UpstreamPolicy() {}
+
+	/**
+	 * The addresses a host was checked with, null if it was not checked within {@link #PIN_DURATION}.<br>
+	 */
+	static InetAddress @Nullable [] pinned(@NonNull String host) {
+		Pin pin = PINS.get(host.toLowerCase(Locale.ROOT));
+		return pin == null || pin.until().isBefore(Instant.now()) ? null : pin.addresses().clone();
+	}
+
+	/**
+	 * Pins the checked addresses of a host for its connections.<br>
+	 */
+	static void pin(@NonNull String host, InetAddress @NonNull [] addresses) {
+		Instant now = Instant.now();
+		PINS.values().removeIf(pin -> pin.until().isBefore(now));
+		PINS.put(host.toLowerCase(Locale.ROOT), new Pin(addresses.clone(), now.plus(PIN_DURATION)));
+	}
+
+	private static InetAddress @NonNull [] lookup(@NonNull String host) throws UnknownHostException {
+		InetAddressResolver builtin = PinningResolverProvider.builtin();
+		if (builtin == null) {
+			return InetAddress.getAllByName(host);
+		}
+		return builtin.lookupByName(host, InetAddressResolver.LookupPolicy.of(InetAddressResolver.LookupPolicy.IPV4 | InetAddressResolver.LookupPolicy.IPV6)).toArray(InetAddress[]::new);
+	}
 
 	/**
 	 * Whether the url is an http or https url.<br>
@@ -102,11 +144,33 @@ public final class UpstreamPolicy {
 		return ((bytes[0] & 0xFF) == 100 && (bytes[1] & 0xC0) == 64) || bytes[0] == 0;
 	}
 
+	/**
+	 * Resolves a host for the check and pins the addresses for its connections, an address literal is not resolved.<br>
+	 */
 	private static InetAddress @Nullable [] resolve(@NonNull String host) {
+		String name = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
 		try {
-			return InetAddress.getAllByName(host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host);
+			if (name.indexOf(':') >= 0 || name.chars().allMatch(c -> c == '.' || Character.isDigit(c))) {
+				return new InetAddress[] { InetAddress.getByName(name) };
+			}
+			InetAddress[] addresses = lookup.resolve(name);
+			if (addresses.length > 0) {
+				pin(name, addresses);
+			}
+			return addresses;
 		} catch (UnknownHostException e) {
 			return null;
 		}
 	}
+
+	/**
+	 * Resolves a host name to its addresses.<br>
+	 */
+	@FunctionalInterface
+	interface Lookup {
+
+		InetAddress @NonNull [] resolve(@NonNull String host) throws UnknownHostException;
+	}
+
+	private record Pin(InetAddress @NonNull [] addresses, @NonNull Instant until) {}
 }

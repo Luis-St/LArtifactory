@@ -29,7 +29,15 @@ public class ProxyService {
 	private static final Duration BODY_IDLE_TIMEOUT = Duration.ofSeconds(60);
 	private static final int MAX_REDIRECTS = 5;
 	private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
-	private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("upstream-watchdog").daemon().factory());
+	/**
+	 * Every read of an upstream body schedules a task that is cancelled once the read returned, a cancelled task is removed right away,
+	 * the queue would otherwise keep the tasks of every read of the last minute.<br>
+	 */
+	private static final ScheduledThreadPoolExecutor WATCHDOG = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().name("upstream-watchdog").daemon().factory());
+	
+	static {
+		WATCHDOG.setRemoveOnCancelPolicy(true);
+	}
 	
 	private final HttpClient httpClient;
 	private final long maxBytes;
