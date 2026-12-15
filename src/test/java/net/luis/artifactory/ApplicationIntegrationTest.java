@@ -406,7 +406,10 @@ class ApplicationIntegrationTest {
 		CountDownLatch release = new CountDownLatch(1);
 		CountDownLatch quick = new CountDownLatch(1);
 		CountDownLatch internal = new CountDownLatch(2);
-		var scheduler = this.server.services().scheduler();
+		// A scheduler of its own, so the test jobs, their settings and the internal task end with the test and do not stay in the server for the other tests
+		var services = this.server.services();
+		var scheduler = new net.luis.artifactory.scheduler.JobScheduler(services.database(), new net.luis.artifactory.settings.SettingsService(services.database()),
+			new net.luis.artifactory.settings.RepositorySettingsService(services.database()), services.repositories());
 		for (String name : List.of("test-long-1", "test-long-2")) {
 			scheduler.register(net.luis.artifactory.scheduler.JobDefinition.builder(name, name, _ -> {
 				release.await();
@@ -426,6 +429,7 @@ class ApplicationIntegrationTest {
 			assertTrue(internal.await(10, TimeUnit.SECONDS), "an internal task runs while two long jobs run");
 		} finally {
 			release.countDown();
+			scheduler.close();
 		}
 	}
 	
