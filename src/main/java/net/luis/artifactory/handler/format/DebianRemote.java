@@ -47,9 +47,11 @@ final class DebianRemote {
 	private static final Logger LOGGER = LoggerFactory.getLogger(DebianRemote.class);
 	private static final int MAX_RELEASE_SIZE = 16 * 1024 * 1024;
 	/**
-	 * The number of parsed {@code Packages} indexes whose file hashes are kept to verify pool downloads, a Debian index lists about 60000 files.<br>
+	 * The number of files of the parsed {@code Packages} indexes whose hashes are kept to verify pool downloads, about 75 MB.<br>
+	 * A distribution of Ubuntu has one index per component and architecture, and an install from {@code noble}, {@code noble-updates} and {@code noble-security}
+	 * reads about a dozen of them, the indexes of {@code universe} list about 60000 files each.<br>
 	 */
-	private static final int MAX_POOL_INDEXES = 4;
+	private static final int MAX_POOL_ENTRIES = 300_000;
 	private static final int MAX_SIGNED_RELEASES = 1024;
 	private final Services services;
 	private final RemoteContent remoteContent;
@@ -57,12 +59,11 @@ final class DebianRemote {
 	private final Map<String, Signed> signed = new ConcurrentHashMap<>();
 	private final Map<String, Seen> seen = new ConcurrentHashMap<>();
 	private final Map<String, PGPPublicKeyRingCollection> keys = new ConcurrentHashMap<>();
-	private final Map<String, Map<String, PoolHash>> poolIndexes = Collections.synchronizedMap(new LinkedHashMap<>(8, 0.75f, true) {
-		@Override
-		protected boolean removeEldestEntry(Map.Entry<String, Map<String, PoolHash>> eldest) {
-			return this.size() > MAX_POOL_INDEXES;
-		}
-	});
+	/**
+	 * The parsed indexes by repository and sha256 of the uncompressed index, the least recently used first.<br>
+	 */
+	private final LinkedHashMap<String, Map<String, PoolHash>> poolIndexes = new LinkedHashMap<>(16, 0.75f, true);
+	private long poolEntries;
 
 	DebianRemote(@NonNull Services services, @NonNull RemoteContent remoteContent, @NonNull Supplier<SigningKey> signingKey) {
 		this.services = Objects.requireNonNull(services, "Services must not be null");
@@ -427,6 +428,8 @@ final class DebianRemote {
 				continue;
 			}
 			String component = segments.size() > 2 && release.components().contains(segments.get(1)) ? segments.get(1) : null;
+			// The compressions of an index list the same files, only one of them is read, keyed by the uncompressed index so every compression finds it
+			Map<String, List<DebianIndex.Entry>> variants = new LinkedHashMap<>();
 			for (DebianIndex.Entry entry : release.entries().values()) {
 				String[] parts = entry.path().split("/");
 				if (parts.length != 3 || !parts[1].startsWith("binary-") || !parts[2].startsWith("Packages") || entry.sha256() == null) {
@@ -436,13 +439,22 @@ final class DebianRemote {
 				if ((component != null && !component.equals(parts[0])) || (architecture != null && !"all".equals(architecture) && !architecture.equals(indexArchitecture) && !"all".equals(indexArchitecture))) {
 					continue;
 				}
-				FileEntity cached = this.services.artifacts().get(repository.name(), "dists/" + distribution + "/" + entry.directory() + "/by-hash/SHA256/" + entry.sha256());
-				if (cached == null) {
-					continue;
+				variants.computeIfAbsent(parts[0] + "/" + parts[1], _ -> new ArrayList<>()).add(entry);
+			}
+			for (Map.Entry<String, List<DebianIndex.Entry>> index : variants.entrySet()) {
+				String key = index.getValue().stream().filter(entry -> entry.path().endsWith("/Packages")).map(DebianIndex.Entry::sha256).findFirst()
+					.orElse(index.getValue().getFirst().sha256());
+				Map<String, PoolHash> hashes = this.cachedPoolIndex(repository, key);
+				for (int i = 0; hashes == null && i < index.getValue().size(); i++) {
+					DebianIndex.Entry entry = index.getValue().get(i);
+					FileEntity cached = this.services.artifacts().get(repository.name(), "dists/" + distribution + "/" + entry.directory() + "/by-hash/SHA256/" + entry.sha256());
+					if (cached != null) {
+						hashes = this.poolIndex(repository, key, entry, cached);
+					}
 				}
-				PoolHash hash = this.poolIndex(repository, entry, cached).get(path);
+				PoolHash hash = hashes == null ? null : hashes.get(path);
 				if (hash != null) {
-					return new PoolHash(hash.sha256(), hash.size(), parts[0]);
+					return new PoolHash(hash.sha256(), hash.size(), index.getKey().substring(0, index.getKey().indexOf('/')));
 				}
 			}
 		}
@@ -465,14 +477,11 @@ final class DebianRemote {
 
 	/**
 	 * Returns the hashes of the files a cached {@code Packages} index lists by their pool path, parsed once and kept for the next downloads.<br>
+	 *
+	 * @param key The sha256 of the uncompressed index, the same for every compression of it
 	 */
 	@NonNull
-	private Map<String, PoolHash> poolIndex(@NonNull RepositoryEntity repository, DebianIndex.@NonNull Entry entry, @NonNull FileEntity file) throws IOException {
-		String key = repository.name() + "\0" + file.sha256();
-		Map<String, PoolHash> index = this.poolIndexes.get(key);
-		if (index != null) {
-			return index;
-		}
+	private Map<String, PoolHash> poolIndex(@NonNull RepositoryEntity repository, @NonNull String key, DebianIndex.@NonNull Entry entry, @NonNull FileEntity file) throws IOException {
 		Map<String, PoolHash> parsed = new HashMap<>();
 		try (InputStream input = DebianIndex.decompress(entry.path(), this.services.artifacts().blobStore().open(file.sha256()))) {
 			DebianIndex.paragraphs(input, paragraph -> {
@@ -486,8 +495,26 @@ final class DebianRemote {
 				}
 			});
 		}
-		this.poolIndexes.put(key, parsed);
+		synchronized (this.poolIndexes) {
+			Map<String, PoolHash> previous = this.poolIndexes.put(repository.name() + "\0" + key, parsed);
+			this.poolEntries += parsed.size() - (previous == null ? 0 : previous.size());
+			// The least recently used indexes are dropped until the kept files fit, the index just parsed is always kept
+			Iterator<Map.Entry<String, Map<String, PoolHash>>> eldest = this.poolIndexes.entrySet().iterator();
+			while (this.poolEntries > MAX_POOL_ENTRIES && this.poolIndexes.size() > 1) {
+				this.poolEntries -= eldest.next().getValue().size();
+				eldest.remove();
+			}
+		}
 		return parsed;
+	}
+	
+	/**
+	 * The parsed index of the repository with the sha256 of the uncompressed index, null if it is not kept.<br>
+	 */
+	private Map<String, PoolHash> cachedPoolIndex(@NonNull RepositoryEntity repository, @NonNull String sha256) {
+		synchronized (this.poolIndexes) {
+			return this.poolIndexes.get(repository.name() + "\0" + sha256);
+		}
 	}
 
 	/**
