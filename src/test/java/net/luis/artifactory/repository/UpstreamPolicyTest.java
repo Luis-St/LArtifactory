@@ -9,8 +9,10 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.net.spi.InetAddressResolver;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -105,7 +107,67 @@ class UpstreamPolicyTest {
 		// The http client resolves the host again for the connection, the resolver of the JVM answers with the checked address
 		assertArrayEquals(addresses("151.101.64.223"), InetAddress.getAllByName("rebind.test"));
 		assertFalse(UpstreamPolicy.allows(URI.create("https://151.101.0.223/simple"), URI.create("https://rebind.test/file.whl")), "the next check sees the new answer");
-		assertArrayEquals(addresses("169.254.169.254"), UpstreamPolicy.pinned("rebind.test"));
+		assertArrayEquals(addresses("151.101.64.223"), UpstreamPolicy.pinned("rebind.test"), "a refused check pins nothing");
+	}
+	
+	@Test
+	void aRefusedCheckBetweenACheckAndItsConnectionDoesNotChangeTheConnection() throws Exception {
+		// Parallel requests: A passes its check with the public answer, B is refused with the metadata address before A connects
+		dns(Map.of("race.test", List.of("151.101.64.223", "169.254.169.254")));
+		assertTrue(UpstreamPolicy.allows(URI.create("https://151.101.0.223/simple"), URI.create("https://race.test/file.whl")), "check of request A");
+		assertFalse(UpstreamPolicy.allows(URI.create("https://151.101.0.223/simple"), URI.create("https://race.test/file.whl")), "check of request B");
+		assertArrayEquals(addresses("151.101.64.223"), InetAddress.getAllByName("race.test"), "the connection of request A");
+		// A repository with an internal upstream may request the internal address, but its check must not hand it to other connections either
+		assertTrue(UpstreamPolicy.allows(URI.create("https://10.0.0.2/simple"), URI.create("https://race.test/file.whl")));
+		assertArrayEquals(addresses("151.101.64.223"), InetAddress.getAllByName("race.test"), "the connection after the check of an internal upstream");
+	}
+	
+	@Test
+	void aRefusedCheckPinsNothing() {
+		dns(Map.of("refused.test", List.of("169.254.169.254")));
+		assertFalse(UpstreamPolicy.allows(URI.create("https://151.101.0.223/simple"), URI.create("https://refused.test/file.whl")));
+		assertNull(UpstreamPolicy.pinned("refused.test"));
+		assertTrue(UpstreamPolicy.allows(URI.create("https://10.0.0.2/simple"), URI.create("https://refused.test/file.whl")), "an internal upstream may link it");
+		assertNull(UpstreamPolicy.pinned("refused.test"), "the check of an internal upstream pins nothing");
+	}
+	
+	@Test
+	void theAddressCacheOfTheJvmDoesNotOutliveAPin() throws Exception {
+		// The JVM caches answers in front of the resolver, a cached answer of an earlier connection must not replace the pin of a newer check
+		dns(Map.of("cached.test", List.of("151.101.64.223", "151.101.64.224")));
+		assertTrue(UpstreamPolicy.allows(URI.create("https://151.101.0.223/simple"), URI.create("https://cached.test/file.whl")));
+		assertArrayEquals(addresses("151.101.64.223"), InetAddress.getAllByName("cached.test"));
+		assertTrue(UpstreamPolicy.allows(URI.create("https://151.101.0.223/simple"), URI.create("https://cached.test/file.whl")));
+		assertArrayEquals(addresses("151.101.64.224"), InetAddress.getAllByName("cached.test"));
+	}
+	
+	@Test
+	void aPinnedHostIsNeverResolvedByTheDns() throws Exception {
+		List<String> asked = Collections.synchronizedList(new ArrayList<>());
+		InetAddressResolver dns = new InetAddressResolver() {
+			@Override
+			public Stream<InetAddress> lookupByName(String host, LookupPolicy policy) {
+				asked.add(host);
+				try {
+					return Stream.of(InetAddress.getByName("169.254.169.254"));
+				} catch (UnknownHostException e) {
+					throw new IllegalStateException(e);
+				}
+			}
+			
+			@Override
+			public String lookupByAddress(byte[] address) {
+				throw new UnsupportedOperationException();
+			}
+		};
+		InetAddressResolver resolver = PinningResolverProvider.pinning(dns);
+		UpstreamPolicy.pin("ipv6-only.test", addresses("2a04:4e42::223"));
+		// The pinned addresses do not match an IPv4 only lookup, e.g. with -Djava.net.preferIPv4Stack=true
+		assertThrows(UnknownHostException.class, () -> resolver.lookupByName("ipv6-only.test", InetAddressResolver.LookupPolicy.of(InetAddressResolver.LookupPolicy.IPV4)));
+		assertArrayEquals(addresses("2a04:4e42::223"), resolver.lookupByName("ipv6-only.test", InetAddressResolver.LookupPolicy.of(InetAddressResolver.LookupPolicy.IPV6)).toArray());
+		assertEquals(List.of(), asked);
+		assertArrayEquals(addresses("169.254.169.254"), resolver.lookupByName("unpinned.test", InetAddressResolver.LookupPolicy.of(InetAddressResolver.LookupPolicy.IPV4)).toArray());
+		assertEquals(List.of("unpinned.test"), asked);
 	}
 	
 	@Test

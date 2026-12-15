@@ -18,8 +18,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *     so a remote repository follows links and redirects to other hosts. A public upstream must not be able to make the server request an internal address
  *     (server side request forgery), so a host other than the upstream host may only resolve to an internal address if the upstream host does as well.
  *     An upstream inside the network is trusted to link other internal hosts, a public one is not.
- *     The checked addresses of a host are pinned for a minute, the {@link PinningResolverProvider} resolves the host of the connection to them,
- *     so a host can not answer the check with a public address and the connection with an internal one.
+ *     The addresses of a host that passed the check for a public upstream are pinned for a minute, the {@link PinningResolverProvider} resolves the host
+ *     of the connection to them, so a host can not answer the check with a public address and the connection with an internal one.
+ *     Only such addresses are pinned, every pin therefore holds public addresses only: a refused check pins nothing,
+ *     and the check of an internal upstream pins nothing because it allows every target, so no pin can hand an internal address to another request.
  * </p>
  */
 public final class UpstreamPolicy {
@@ -46,6 +48,7 @@ public final class UpstreamPolicy {
 
 	/**
 	 * Pins the checked addresses of a host for its connections.<br>
+	 * Only called with the public addresses of a passed check, tests also pin a host to reach a local server.<br>
 	 */
 	static void pin(@NonNull String host, InetAddress @NonNull [] addresses) {
 		Instant now = Instant.now();
@@ -97,14 +100,25 @@ public final class UpstreamPolicy {
 		if (isHttp(upstream) && upstream.getHost().equalsIgnoreCase(target.getHost())) {
 			return true;
 		}
-		InetAddress[] targetAddresses = resolve(target.getHost());
+		String host = unbracket(target.getHost());
+		InetAddress[] targetAddresses = resolve(host);
 		if (targetAddresses == null) {
 			return false;
 		}
-		InetAddress[] upstreamAddresses = isHttp(upstream) ? resolve(upstream.getHost()) : null;
-		return allows(upstreamAddresses == null ? new InetAddress[0] : upstreamAddresses, targetAddresses);
+		InetAddress[] upstreamAddresses = isHttp(upstream) ? resolve(unbracket(upstream.getHost())) : null;
+		upstreamAddresses = upstreamAddresses == null ? new InetAddress[0] : upstreamAddresses;
+		if (!allows(upstreamAddresses, targetAddresses)) {
+			// A refused check pins nothing, its addresses must never reach a connection
+			return false;
+		}
+		// An internal upstream may request every target, the connection then does not depend on the answer of the check.
+		// The target of a public upstream passed with public addresses only, the connection has to use exactly these.
+		if (!anyInternal(upstreamAddresses) && !isLiteral(host)) {
+			pin(host, targetAddresses);
+		}
+		return true;
 	}
-
+	
 	/**
 	 * Whether a target with the addresses may be requested for an upstream with the addresses.<br>
 	 *
@@ -112,14 +126,14 @@ public final class UpstreamPolicy {
 	 * @param target The addresses of the target host
 	 */
 	static boolean allows(@NonNull InetAddress[] upstream, @NonNull InetAddress[] target) {
-		boolean internalTarget = false;
-		for (InetAddress address : target) {
-			internalTarget |= isInternal(address);
-		}
-		if (!internalTarget) {
+		if (!anyInternal(target)) {
 			return target.length > 0;
 		}
-		for (InetAddress address : upstream) {
+		return anyInternal(upstream);
+	}
+	
+	private static boolean anyInternal(@NonNull InetAddress[] addresses) {
+		for (InetAddress address : addresses) {
 			if (isInternal(address)) {
 				return true;
 			}
@@ -144,25 +158,30 @@ public final class UpstreamPolicy {
 		return ((bytes[0] & 0xFF) == 100 && (bytes[1] & 0xC0) == 64) || bytes[0] == 0;
 	}
 
+	@NonNull
+	private static String unbracket(@NonNull String host) {
+		return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+	}
+	
+	private static boolean isLiteral(@NonNull String host) {
+		return host.indexOf(':') >= 0 || host.chars().allMatch(c -> c == '.' || Character.isDigit(c));
+	}
+	
 	/**
-	 * Resolves a host for the check and pins the addresses for its connections, an address literal is not resolved.<br>
+	 * Resolves a host for the check without the pins and without the address cache of the JVM, an address literal is not resolved.<br>
+	 * Nothing is pinned here, {@link #allows(URI, URI)} pins the addresses once the check passed.<br>
 	 */
 	private static InetAddress @Nullable [] resolve(@NonNull String host) {
-		String name = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
 		try {
-			if (name.indexOf(':') >= 0 || name.chars().allMatch(c -> c == '.' || Character.isDigit(c))) {
-				return new InetAddress[] { InetAddress.getByName(name) };
+			if (isLiteral(host)) {
+				return new InetAddress[] { InetAddress.getByName(host) };
 			}
-			InetAddress[] addresses = lookup.resolve(name);
-			if (addresses.length > 0) {
-				pin(name, addresses);
-			}
-			return addresses;
+			return lookup.resolve(host);
 		} catch (UnknownHostException e) {
 			return null;
 		}
 	}
-
+	
 	/**
 	 * Resolves a host name to its addresses.<br>
 	 */

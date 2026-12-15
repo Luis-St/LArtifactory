@@ -82,6 +82,8 @@ public class Application {
 	public static final String VERSION = "2.2.0";
 	
 	static void main() throws SqlException {
+		// Before the first lookup, a connection to an upstream must use the addresses of its check and not a cached answer
+		PinningResolverProvider.disableAddressCache();
 		Env env = Env.ofSystem();
 		MailConfig mailConfig = MailConfig.from(env);
 		MailSender mail = mailConfig.enabled() ? new SmtpMailSender(mailConfig) : MailSender.disabled();
