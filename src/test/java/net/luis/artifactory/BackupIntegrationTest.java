@@ -12,6 +12,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -21,8 +22,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
@@ -415,6 +418,77 @@ class BackupIntegrationTest {
 		JsonNode report = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\"}");
 		assertEquals("failed", report.get("status").asString(), report.toString());
 		assertEquals(repositories, Json.parse(this.expect(200, this.source, "GET", "/api/repositories", this.admin, null).body()).size(), "a failed import changes nothing");
+	}
+
+	@Test
+	void importsRestoreDamagedBlobsAndExportsWarnAboutThem() throws Exception {
+		this.expect(201, this.source, "POST", "/api/repositories", this.admin, "{\"name\":\"heal\",\"type\":\"generic\"}");
+		String content = "content that the disk damages later";
+		this.expect(201, this.source, "PUT", "/generic/heal/heal.txt", this.admin, content);
+		String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)));
+		JsonNode archive = this.export("{\"kind\":\"repositories\",\"repositories\":[\"heal\"]}");
+		assertFalse(archive.get("warnings").toString().contains("integrity check"), archive.toString());
+
+		// The disk damages the blob and the integrity check reports it
+		Path blob = sourceStorage.resolve("blobs").resolve(sha256.substring(0, 2)).resolve(sha256.substring(2, 4)).resolve(sha256);
+		byte[] damaged = content.toUpperCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+		Files.write(blob, damaged);
+		String damagedSha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(damaged));
+		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+			 PreparedStatement statement = connection.prepareStatement("INSERT INTO integrity_problems (repository, path, sha256, kind, expected_size, actual_size, actual_sha256, detected_at, checked_at) "
+				 + "VALUES ('heal', 'heal.txt', ?, 'digest', ?, ?, ?, now(), now())")) {
+			statement.setString(1, sha256);
+			statement.setLong(2, damaged.length);
+			statement.setLong(3, damaged.length);
+			statement.setString(4, damagedSha256);
+			statement.executeUpdate();
+		}
+		try {
+			// An export carries the damaged content as it is stored and says so
+			JsonNode warned = this.export("{\"kind\":\"repositories\",\"repositories\":[\"heal\"]}");
+			assertTrue(warned.get("warnings").toString().contains("reports the file heal.txt of heal as digest"), warned.toString());
+			this.expect(204, this.source, "DELETE", "/api/backups/" + warned.get("id").asString(), this.admin, null);
+
+			// An import of the earlier archive replaces the damaged blob with its verified copy, even if the repository itself is skipped
+			JsonNode report = this.importArchive(this.source, this.admin, archive.get("id").asString(), "{\"conflict\":\"skip\"}");
+			assertEquals("completed", report.get("status").asString(), report.toString());
+			assertTrue(report.get("warnings").toString().contains("replaced with the verified copy"), report.toString());
+			assertArrayEquals(content.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(blob));
+			assertEquals(content, this.expect(200, this.source, "GET", "/generic/heal/heal.txt", this.admin, null).body());
+		} finally {
+			try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()); Statement statement = connection.createStatement()) {
+				statement.executeUpdate("DELETE FROM integrity_problems WHERE repository = 'heal'");
+			}
+			this.expect(204, this.source, "DELETE", "/api/backups/" + archive.get("id").asString(), this.admin, null);
+		}
+	}
+
+	@Test
+	void importsWarnAboutRepositoriesOverTheirQuota() throws Exception {
+		this.expect(201, this.source, "POST", "/api/repositories", this.admin, "{\"name\":\"quota-src\",\"type\":\"generic\"}");
+		this.expect(201, this.source, "PUT", "/generic/quota-src/big.bin", this.admin, "x".repeat(5000));
+		// The quota is lowered below the stored files, an import writes its rows without the checks of an upload
+		this.expect(200, this.source, "PATCH", "/api/repositories/quota-src/settings", this.admin, "{\"storage.max-size\":1000}");
+		JsonNode archive = this.export("{\"kind\":\"repositories\",\"repositories\":[\"quota-src\"]}");
+		JsonNode report = this.importArchive(this.source, this.admin, archive.get("id").asString(), "{\"conflict\":\"rename\"}");
+		assertEquals("completed", report.get("status").asString(), report.toString());
+		String target = actions(report).get("quota-src").substring("renamed:".length());
+		assertTrue(report.get("warnings").toString().contains("The repository " + target + " holds 5000 bytes after the import, more than its storage quota of 1000 bytes"), report.toString());
+		this.expect(204, this.source, "DELETE", "/api/backups/" + archive.get("id").asString(), this.admin, null);
+	}
+
+	@Test
+	void anArchiveIsUploadedWithoutALength() throws Exception {
+		// A chunked upload declares no length, it is copied up to the free space of the disk and accepted as any other upload
+		JsonNode archive = this.export("{\"kind\":\"repositories\",\"repositories\":[\"files\"]}");
+		byte[] bytes = this.download(this.source, "/api/backups/" + archive.get("id").asString() + "/download", this.admin);
+		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base(this.source) + "/api/backups/upload"))
+			.POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bytes))).header("Authorization", this.admin).header("Content-Type", "application/octet-stream").build();
+		JsonNode uploaded = Json.parse(this.expect(201, this.client.send(request, HttpResponse.BodyHandlers.ofString())).body());
+		assertEquals(bytes.length, uploaded.get("size").asLong());
+		assertEquals("repositories", uploaded.get("kind").asString());
+		this.expect(204, this.source, "DELETE", "/api/backups/" + uploaded.get("id").asString(), this.admin, null);
+		this.expect(204, this.source, "DELETE", "/api/backups/" + archive.get("id").asString(), this.admin, null);
 	}
 
 	@Test
