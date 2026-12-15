@@ -15,8 +15,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
-import java.io.InputStream;
+import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -169,14 +168,139 @@ final class RemoteContent {
 		if (!remote.cacheEnabled()) {
 			return this.stream(ctx, remote, path, uri, "application/octet-stream");
 		}
-		RemoteFile file = this.fetch(repository, remote, path, uri, null, version, digests, "application/octet-stream");
-		if (file == null) {
+		if (Requests.isHead(ctx) || ctx.header("Range") != null) {
+			RemoteFile file = this.fetch(repository, remote, path, uri, null, version, digests, "application/octet-stream");
+			if (file == null) {
+				return false;
+			}
+			this.serve(ctx, file, "application/octet-stream");
+			return true;
+		}
+		return this.teeArtifact(ctx, repository, remote, path, uri, version, digests);
+	}
+	
+	/**
+	 * Sends an upstream artifact to the client while it is stored, and records the stored file once it matched the digests of the metadata.<br>
+	 * A large artifact would otherwise be sent only once it was downloaded completely, a client such as pip gives up when no byte arrives for 15 seconds.
+	 * The client receives the bytes before they are checked, it checks the digests of the same metadata itself, and a file that does not match is not cached.
+	 * A client that disconnects does not stop the download, so the artifact is cached all the same.<br>
+	 *
+	 * @return false if the upstream does not have the artifact
+	 */
+	private boolean teeArtifact(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri,
+								@Nullable CachedVersion version, @NonNull Map<String, String> digests) throws Exception {
+		ProxyService.Response response = this.services.proxy().open(remote, uri, Map.of());
+		if (response == null) {
 			return false;
 		}
-		this.serve(ctx, file, "application/octet-stream");
+		ctx.status(200).contentType("application/octet-stream");
+		ctx.header("X-Content-Type-Options", "nosniff");
+		ctx.header("Content-Disposition", "attachment; filename=\"" + PathRepositoryHandler.fileName(path).replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
+		if (response.contentLength() >= 0) {
+			ctx.header("Content-Length", String.valueOf(response.contentLength()));
+		}
+		StoredBlob blob;
+		TeeInputStream tee = new TeeInputStream(response.body(), ctx.res().getOutputStream());
+		try (response) {
+			blob = this.services.artifacts().upload(tee);
+		} catch (IOException | HttpError e) {
+			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			throw abort(ctx, "The upstream artifact " + path + " could not be fetched");
+		}
+		for (Map.Entry<String, String> digest : digests.entrySet()) {
+			if (!blob.digest(digest.getKey()).equalsIgnoreCase(digest.getValue())) {
+				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
+				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata, it was not cached", uri, repository.name(), digest.getKey());
+				// The last chunk is held back, the client receives an incomplete response instead of an artifact that does not match
+				throw abort(ctx, "Upstream artifact " + path + " does not match the checksum of its metadata");
+			}
+		}
+		tee.finish();
+		RemoteFile file = this.store(repository, path, blob, "application/octet-stream", version);
+		if (file.cached()) {
+			this.services.downloads().record(file.file());
+		}
 		return true;
 	}
-
+	
+	/**
+	 * Fails a response whose body was partly sent: an error if nothing reached the client yet, otherwise the connection is aborted,
+	 * because the body has to stay incomplete.<br>
+	 */
+	@NonNull
+	private static HttpError abort(@NonNull Context ctx, @NonNull String message) {
+		if (!ctx.res().isCommitted()) {
+			ctx.res().reset();
+			return HttpError.of(502, message);
+		}
+		throw new UncheckedIOException(new IOException(message));
+	}
+	
+	/**
+	 * Copies everything that is read to an output, the last chunk only once {@link #finish()} confirmed the content,
+	 * the reading goes on if the output fails, e.g. because the client disconnected.<br>
+	 */
+	private static final class TeeInputStream extends FilterInputStream {
+		
+		private final OutputStream output;
+		private byte @Nullable [] pending;
+		private boolean failed;
+		
+		private TeeInputStream(@NonNull InputStream input, @NonNull OutputStream output) {
+			super(input);
+			this.output = output;
+		}
+		
+		private void write(byte @Nullable [] chunk) {
+			if (this.failed || chunk == null) {
+				return;
+			}
+			try {
+				this.output.write(chunk);
+			} catch (IOException e) {
+				this.failed = true;
+			}
+		}
+		
+		private void copy(byte @NonNull [] buffer, int offset, int length) {
+			if (length > 0) {
+				this.write(this.pending);
+				this.pending = Arrays.copyOfRange(buffer, offset, offset + length);
+			}
+		}
+		
+		@Override
+		public int read() throws IOException {
+			int value = super.read();
+			if (value >= 0) {
+				this.copy(new byte[] { (byte) value }, 0, 1);
+			}
+			return value;
+		}
+		
+		@Override
+		public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+			int read = super.read(buffer, offset, length);
+			this.copy(buffer, offset, read);
+			return read;
+		}
+		
+		/**
+		 * Writes the held back chunk once the content was checked.<br>
+		 */
+		private void finish() {
+			this.write(this.pending);
+			this.pending = null;
+			if (!this.failed) {
+				try {
+					this.output.flush();
+				} catch (IOException e) {
+					this.failed = true;
+				}
+			}
+		}
+	}
+	
 	/**
 	 * Serves an artifact of a remote repository like {@link #serveArtifact}, but tells an artifact the upstream does not have apart from an upstream that does not answer.<br>
 	 * No digest is checked, the format has to declare none or the client verifies the artifact itself.<br>
