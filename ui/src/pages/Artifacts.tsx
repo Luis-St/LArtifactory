@@ -28,12 +28,16 @@ function useDebounced(value: string, delay = 250): string {
 	return debounced;
 }
 
+/** The tags cosign stores the signatures, attestations and SBOMs of a manifest at, they are no release tags. */
+const SIGNATURE_TAG = /^sha256-[a-f0-9]{64}\.(sig|att|sbom)$/;
+
 /**
  * Tags of an image, latest first and then the most recently pushed, matching the order of {@link latestLabel}.
+ * The tags of cosign signatures, attestations and SBOMs are left out, they would hide the real tags behind the "+n" badge.
  */
 function ociTags(entry: { tags: Record<string, string>; versions: { version: string; createdAt?: string | null }[] }): string[] {
 	const created = new Map(entry.versions.map(version => [version.version, version.createdAt ?? '']));
-	return Object.keys(entry.tags).sort((a, b) => (a === 'latest' ? -1 : b === 'latest' ? 1 : 0)
+	return Object.keys(entry.tags).filter(tag => !SIGNATURE_TAG.test(tag)).sort((a, b) => (a === 'latest' ? -1 : b === 'latest' ? 1 : 0)
 		|| (created.get(entry.tags[b]) ?? '').localeCompare(created.get(entry.tags[a]) ?? '') || compareVersions(b, a));
 }
 
@@ -45,6 +49,8 @@ function FittingTags({tags}: { tags: string[] }) {
 	const container = useRef<HTMLDivElement>(null);
 	const measure = useRef<HTMLDivElement>(null);
 	const [visible, setVisible] = useState(tags.length);
+	// The tags are a new array on every render, the observer is only created again when they change
+	const key = tags.join(',');
 	useLayoutEffect(() => {
 		const element = container.current;
 		const hidden = measure.current;
@@ -73,7 +79,7 @@ function FittingTags({tags}: { tags: string[] }) {
 		const observer = new ResizeObserver(fit);
 		observer.observe(element);
 		return () => observer.disconnect();
-	}, [tags]);
+	}, [key]);
 	const hiddenCount = tags.length - visible;
 	return (
 		<div className="fitting-tags" ref={container} title={tags.join(', ')}>
