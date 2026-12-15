@@ -427,6 +427,9 @@ class ProxyIntegrationTest {
 		JsonNode page = Json.parse(this.expect(200, "GET", pageUrl.substring(this.base.length()), this.admin, null).body());
 		assertEquals(feed + "/v3-flatcontainer/demo.lib/1.0.0/demo.lib.1.0.0.nupkg", page.get("items").get(0).get("packageContent").asString());
 		assertTrue(this.expect(200, "GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/1.0.0/demo.lib.nuspec", this.admin, null).body().contains("<id>Demo.Lib</id>"));
+		// A package whose linked catalog leaf can not be read is not fetched, it would be cached without a hash check otherwise
+		assertEquals(502, this.send("GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/1.0.0/demo.lib.1.0.0.nupkg", this.admin, null).statusCode(), "the catalog leaf is missing");
+		assertTrue(this.requestsTo("/flat/demo.lib/1.0.0/demo.lib.1.0.0.nupkg").isEmpty(), "the package is not requested");
 		// The catalog leaves the registration links declare the hash of each package, a package that does not match it is not cached
 		this.serve("/catalog/demo.lib.1.0.0.json", "application/json", "{\"packageHash\":\"" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-512").digest(package1))
 			+ "\",\"packageHashAlgorithm\":\"SHA512\"}");

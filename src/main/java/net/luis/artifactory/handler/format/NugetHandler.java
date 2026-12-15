@@ -20,6 +20,8 @@ import net.luis.artifactory.util.Versions;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.w3c.dom.*;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -42,6 +44,7 @@ import java.util.zip.ZipFile;
  */
 public class NugetHandler extends FormatHandler {
 	
+	private static final Logger LOGGER = LoggerFactory.getLogger(NugetHandler.class);
 	private static final int MAX_NUSPEC_SIZE = 8 * 1024 * 1024;
 	private static final int MAX_DOCUMENT_SIZE = 32 * 1024 * 1024;
 	private static final int MAX_TAKE = 1000;
@@ -897,15 +900,19 @@ public class NugetHandler extends FormatHandler {
 		metadata.put("version", lowerVersion);
 		metadata.put("listed", true);
 		RemoteContent.CachedVersion version = new RemoteContent.CachedVersion(lowerId, lowerVersion, Json.write(metadata), null);
+		// The digests are only needed for a package that is fetched to be cached, a cached package is served even if the catalog is unreachable
+		boolean fetched = upstream.remote().cacheEnabled() && this.services.artifacts().get(repository.name(), path) == null;
 		return this.remoteContent.serveArtifact(ctx, repository, upstream.remote(), path, URI.create(folder + ProxyService.encodeSegment(file)), version,
-			this.packageDigests(repository, upstream, lowerId, lowerVersion));
+			fetched ? this.packageDigests(repository, upstream, lowerId, lowerVersion) : Map.of());
 	}
 	
 	/**
 	 * The digest the registration of a remote feed declares for a package, the {@code packageHash} of its catalog entry,
 	 * which is read from the catalog leaf if the registration only links it, so a package is only cached if it matches.<br>
+	 * A package whose registration links a catalog leaf that can not be read is not fetched, it would otherwise be cached unchecked and served from then on.<br>
 	 *
 	 * @return The hex digest by algorithm, empty if the upstream declares none
+	 * @throws HttpError 502 if the registration links a catalog leaf that can not be read
 	 */
 	@NonNull
 	private Map<String, String> packageDigests(@NonNull RepositoryEntity repository, @NonNull Upstream upstream, @NonNull String lowerId, @NonNull String lowerVersion) throws Exception {
@@ -926,18 +933,28 @@ public class NugetHandler extends FormatHandler {
 				} catch (IllegalArgumentException e) {
 					uri = null;
 				}
-				RemoteContent.Document catalog = uri == null || !UpstreamPolicy.isHttp(uri) ? null
-					: this.remoteContent.document(repository, upstream.remote(), "catalog/" + lowerId + "/" + lowerVersion, uri, Map.of("Accept", "application/json"), MAX_DOCUMENT_SIZE);
-				entry = catalog == null ? Json.object() : Json.parseObject(catalog.content());
+				if (uri != null && UpstreamPolicy.isHttp(uri)) {
+					RemoteContent.Document catalog = this.remoteContent.document(repository, upstream.remote(), "catalog/" + lowerId + "/" + lowerVersion, uri, Map.of("Accept", "application/json"), MAX_DOCUMENT_SIZE);
+					// A document that is no json object is parsed as an empty one
+					entry = catalog == null ? null : Json.parseObject(catalog.content());
+					if (entry == null || entry.isEmpty()) {
+						LOGGER.warn("The catalog entry {} of {} {} in the upstream of {} can not be read, the package is not fetched", uri, lowerId, lowerVersion, repository.name());
+						throw HttpError.of(502, "The catalog entry of " + lowerId + " " + lowerVersion + " can not be read from the upstream, the package can not be checked");
+					}
+				} else if (url != null) {
+					LOGGER.info("The catalog entry of {} {} in the upstream of {} has no http url ({}), the package is cached without a hash check", lowerId, lowerVersion, repository.name(), url);
+				}
 			}
 			String hash = Json.text(entry, "packageHash");
 			String algorithm = Json.text(entry, "packageHashAlgorithm", "SHA512").toLowerCase(Locale.ROOT).replace("-", "");
 			if (hash == null || !List.of("sha512", "sha256", "sha1").contains(algorithm)) {
+				LOGGER.info("The upstream of {} declares no usable package hash for {} {}, the package is cached without a hash check", repository.name(), lowerId, lowerVersion);
 				return Map.of();
 			}
 			try {
 				return Map.of(algorithm, HexFormat.of().formatHex(Base64.getDecoder().decode(hash)));
 			} catch (IllegalArgumentException e) {
+				LOGGER.info("The package hash of {} {} in the upstream of {} is not base64, the package is cached without a hash check", lowerId, lowerVersion, repository.name());
 				return Map.of();
 			}
 		}
