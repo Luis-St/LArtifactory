@@ -430,6 +430,17 @@ class ApplicationIntegrationTest {
 	}
 	
 	@Test
+	void upstreamCredentialsDoNotFollowAnotherOrigin() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin,
+			"{\"name\":\"moving-proxy\",\"type\":\"maven\",\"remote\":{\"url\":\"https://nexus.example.com/maven2\",\"username\":\"corp\",\"password\":\"corp-secret\"}}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/moving-proxy", admin, "{\"remote\":{\"url\":\"https://nexus.example.com/repository/maven2\"}}").statusCode());
+		assertTrue(Json.parse(this.send("GET", "/api/repositories/moving-proxy", admin, null).body()).get("remote").get("hasPassword").asBoolean(), "the same origin keeps the credentials");
+		assertEquals(200, this.send("PATCH", "/api/repositories/moving-proxy", admin, "{\"remote\":{\"url\":\"https://mirror.example.org/maven2\"}}").statusCode());
+		assertFalse(Json.parse(this.send("GET", "/api/repositories/moving-proxy", admin, null).body()).get("remote").get("hasPassword").asBoolean(), "another origin drops the credentials");
+	}
+	
+	@Test
 	void ownPasswordChangeRequiresCurrentPassword() throws Exception {
 		this.send("POST", "/api/users", basic("admin", ADMIN_PASSWORD), "{\"username\":\"changer\",\"password\":\"changer-password-1\"}");
 		String session = "Bearer " + Json.parse(this.send("POST", "/api/session", basic("changer", "changer-password-1"), "{}").body()).get("token").asString();

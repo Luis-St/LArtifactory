@@ -18,6 +18,7 @@ import net.luis.artifactory.vulnerability.VulnerabilityService;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
+import java.net.URI;
 import java.util.*;
 
 public class RepositoryAdminHandler {
@@ -286,6 +287,23 @@ public class RepositoryAdminHandler {
 		ctx.status(201).json(this.response(ctx, principal, repository));
 	}
 	
+	/**
+	 * Whether two urls have the same scheme, host and port.<br>
+	 */
+	static boolean sameOrigin(@NonNull String first, @NonNull String second) {
+		try {
+			URI a = URI.create(first);
+			URI b = URI.create(second);
+			return a.getScheme() != null && a.getHost() != null && a.getScheme().equalsIgnoreCase(b.getScheme()) && a.getHost().equalsIgnoreCase(b.getHost()) && port(a) == port(b);
+		} catch (IllegalArgumentException e) {
+			return false;
+		}
+	}
+	
+	private static int port(@NonNull URI uri) {
+		return uri.getPort() >= 0 ? uri.getPort() : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : "http".equalsIgnoreCase(uri.getScheme()) ? 80 : -1;
+	}
+	
 	@OpenApi(
 		summary = "Update a repository",
 		operationId = "updateRepository",
@@ -316,8 +334,10 @@ public class RepositoryAdminHandler {
 			RemoteConfigEntity stored = this.services.repositories().remoteConfig(repository.name());
 			CreateRepositoryRequest.Remote changes = request.remote();
 			boolean cacheEnabled = changes.cacheEnabled() != null ? changes.cacheEnabled() : stored != null && stored.cacheEnabled();
-			String username = changes.username() != null ? blankToNull(changes.username()) : stored == null ? null : stored.username();
-			String password = username == null ? null : changes.password() != null ? blankToNull(changes.password()) : stored == null ? null : stored.password();
+			// Stored credentials only follow a url of the same origin, they would otherwise be sent to another host, e.g. a public mirror
+			RemoteConfigEntity kept = stored != null && sameOrigin(stored.url(), url) ? stored : null;
+			String username = changes.username() != null ? blankToNull(changes.username()) : kept == null ? null : kept.username();
+			String password = username == null ? null : changes.password() != null ? blankToNull(changes.password()) : kept == null ? null : kept.password();
 			String key = validateUpstreamKey(changes, type);
 			String upstreamKey = key != null ? blankToNull(key) : stored == null ? null : stored.upstreamKey();
 			remote = new RemoteConfigEntity(repository.name(), url, cacheEnabled, username, password, upstreamKey);
