@@ -29,6 +29,11 @@ import java.util.*;
  */
 public final class NotationVerifier {
 	
+	/**
+	 * The object identifier of the extended key usage code signing.<br>
+	 */
+	private static final String CODE_SIGNING = "1.3.6.1.5.5.7.3.3";
+	
 	public static final String FORMAT = "notation";
 	public static final String ARTIFACT_TYPE = "application/vnd.cncf.notary.signature";
 	public static final String JWS = "application/jose+json";
@@ -94,9 +99,8 @@ public final class NotationVerifier {
 		if (!digest.equals(target)) {
 			return invalid(null, signer, "The signature was made for another manifest (" + target + ")");
 		}
-		Instant signingTime;
 		try {
-			signingTime = OffsetDateTime.parse(Json.text(header, "io.cncf.notary.signingTime", "")).toInstant();
+			OffsetDateTime.parse(Json.text(header, "io.cncf.notary.signingTime", ""));
 		} catch (DateTimeParseException e) {
 			return invalid(null, signer, "The signature has no valid signing time");
 		}
@@ -115,12 +119,18 @@ public final class NotationVerifier {
 			return SignatureCheck.Signature.of(FORMAT, SignatureStatus.UNKNOWN_KEY, TrustedKey.sha256Hex(encoded(chain.getLast())), signer,
 				trusted.isEmpty() ? "The repository trusts no certificate" : "The certificate chain does not lead to a trusted certificate");
 		}
+		// The signing time is chosen by the signer, the Notary Project only trusts it with a timestamp countersignature, which is not verified here,
+		// so the certificates have to be valid now, an expired or revoked certificate could sign with a time of last year otherwise
+		Instant now = Instant.now();
 		for (X509Certificate certificate : chain) {
 			try {
-				certificate.checkValidity(Date.from(signingTime));
+				certificate.checkValidity(Date.from(now));
 			} catch (GeneralSecurityException e) {
-				return invalid(anchor, signer, "A certificate of the chain was not valid at the signing time " + signingTime);
+				return invalid(anchor, signer, "A certificate of the chain is not valid now (" + now + "), signatures are checked against the current time without a timestamp");
 			}
+		}
+		if (!isCodeSigning(leaf)) {
+			return invalid(anchor, signer, "The signing certificate is no code signing certificate, it needs the key usage digitalSignature and the extended key usage codeSigning");
 		}
 		byte[] input = (Json.text(document, "protected", "") + "." + Json.text(document, "payload", "")).getBytes(StandardCharsets.US_ASCII);
 		if (!verify(Json.text(header, "alg", ""), leaf, input, signature)) {
@@ -143,19 +153,41 @@ public final class NotationVerifier {
 				return fingerprint;
 			}
 			if (i + 1 < chain.size()) {
-				if (!signedBy(certificate, chain.get(i + 1))) {
+				// Only a certificate authority may sign a certificate, any leaf of a trusted authority could issue certificates of its own otherwise
+				if (!isAuthority(chain.get(i + 1)) || !signedBy(certificate, chain.get(i + 1))) {
 					return null;
 				}
 				continue;
 			}
 			// The chain may end below the trusted root, which then signed its last certificate
 			for (Map.Entry<String, X509Certificate> root : trusted.entrySet()) {
-				if (root.getValue().getSubjectX500Principal().equals(certificate.getIssuerX500Principal()) && signedBy(certificate, root.getValue())) {
+				if (root.getValue().getSubjectX500Principal().equals(certificate.getIssuerX500Principal()) && isAuthority(root.getValue()) && signedBy(certificate, root.getValue())) {
 					return root.getKey();
 				}
 			}
 		}
 		return null;
+	}
+	
+	/**
+	 * Whether a certificate may sign certificates: it is a certificate authority ({@code cA=true}) with the key usage {@code keyCertSign}.<br>
+	 */
+	private static boolean isAuthority(@NonNull X509Certificate certificate) {
+		boolean[] usage = certificate.getKeyUsage();
+		return certificate.getBasicConstraints() >= 0 && usage != null && usage.length > 5 && usage[5];
+	}
+	
+	/**
+	 * Whether a certificate may sign artifacts: the key usage {@code digitalSignature} and the extended key usage {@code codeSigning}, as the Notary Project requires.<br>
+	 */
+	private static boolean isCodeSigning(@NonNull X509Certificate certificate) {
+		boolean[] usage = certificate.getKeyUsage();
+		try {
+			List<String> extended = certificate.getExtendedKeyUsage();
+			return usage != null && usage.length > 0 && usage[0] && extended != null && extended.contains(CODE_SIGNING);
+		} catch (GeneralSecurityException e) {
+			return false;
+		}
 	}
 	
 	private static boolean signedBy(@NonNull X509Certificate certificate, @NonNull X509Certificate issuer) {

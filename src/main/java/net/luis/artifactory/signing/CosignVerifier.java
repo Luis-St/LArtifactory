@@ -31,6 +31,10 @@ public final class CosignVerifier {
 	public static final String SIMPLE_SIGNING = "application/vnd.dev.cosign.simplesigning.v1+json";
 	public static final String SIGNATURE_ANNOTATION = "dev.cosignproject.cosign/signature";
 	public static final String ARTIFACT_TYPE = "application/vnd.dev.cosign.artifact.sig.v1+json";
+	/**
+	 * The payload type of a DSSE envelope with an in-toto statement, the only type a cosign signature bundle has.<br>
+	 */
+	private static final String IN_TOTO = "application/vnd.in-toto+json";
 	public static final String BUNDLE_PREFIX = "application/vnd.dev.sigstore.bundle";
 	public static final String SIGN_PREDICATE = "https://sigstore.dev/cosign/sign/v1";
 	private static final String DSSE_PREFIX = "DSSEv1";
@@ -90,6 +94,10 @@ public final class CosignVerifier {
 			return SignatureCheck.Signature.of(FORMAT, SignatureStatus.UNVERIFIED, null, null, "Sigstore bundles without a DSSE envelope are not verified");
 		}
 		String payloadType = Json.text(envelope, "payloadType", "");
+		// Only an in-toto statement is read as one, an envelope of another type with a statement shaped payload is signed data of another meaning
+		if (!IN_TOTO.equals(payloadType)) {
+			return invalid(null, "The DSSE envelope has the payload type " + payloadType + ", not " + IN_TOTO);
+		}
 		byte[] payload;
 		try {
 			payload = Base64.getDecoder().decode(Json.text(envelope, "payload", ""));

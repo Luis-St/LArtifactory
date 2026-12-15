@@ -61,5 +61,10 @@ class CosignVerifierTest {
 		assertEquals(key.fingerprint(), valid.keyFingerprint());
 		assertEquals(SignatureStatus.INVALID, CosignVerifier.bundle(bundle, V2_DIGEST, keys).statusValue());
 		assertEquals(SignatureStatus.UNKNOWN_KEY, CosignVerifier.bundle(bundle, V3_DIGEST, trust(keyPair())).statusValue());
+		// An envelope of another payload type is not read as a statement, even if its payload looks like one
+		byte[] otherType = new String(bundle, StandardCharsets.UTF_8).replace("application/vnd.in-toto+json", "application/vnd.example+json").getBytes(StandardCharsets.UTF_8);
+		SignatureCheck.Signature refused = CosignVerifier.bundle(otherType, V3_DIGEST, keys);
+		assertNotNull(refused);
+		assertEquals(SignatureStatus.INVALID, refused.statusValue());
 	}
 }
