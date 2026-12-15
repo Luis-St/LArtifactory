@@ -303,6 +303,13 @@ function Archives({list}: { list: Async<BackupList> }) {
 	);
 }
 
+/**
+ * The subjects typed for an archive without a list of subjects, separated by commas or whitespace.
+ */
+function parseSubjects(text: string): string[] {
+	return [...new Set(text.split(/[\s,]+/).map(subject => subject.trim()).filter(subject => subject !== ''))];
+}
+
 function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive; onClose: () => void; onStarted: () => void }) {
 	const {notify} = useSession();
 	const [archive, setArchive] = useState(initial);
@@ -313,6 +320,9 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 	const [conflict, setConflict] = useState<Conflict>('skip');
 	const [includeGrants, setIncludeGrants] = useState(true);
 	const [grantSubjects, setGrantSubjects] = useState<string[]>([]);
+	// An archive of an older server lists no subjects, they are typed by hand as user:<name> or group:<name>
+	const [typedSubjects, setTypedSubjects] = useState('');
+	const listedSubjects = manifest?.grantSubjects ?? [];
 	const [confirm, setConfirm] = useState(false);
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string>();
@@ -338,7 +348,8 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 		try {
 			await api.importBackup(archive.id, mode === 'full'
 				? {mode, confirm, passphrase: passphrase || undefined}
-				: {mode, repositories: selected, conflict, includeGrants, grantSubjects: includeGrants ? grantSubjects : [], passphrase: passphrase || undefined});
+				: {mode, repositories: selected, conflict, includeGrants, grantSubjects: !includeGrants ? [] : listedSubjects.length > 0 ? grantSubjects : parseSubjects(typedSubjects),
+					passphrase: passphrase || undefined});
 			notify(mode === 'full' ? 'Restore started' : 'Import started');
 			onStarted();
 			onClose();
@@ -406,10 +417,15 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 									<Select<Conflict> label="Existing names" value={conflict} onChange={setConflict} options={CONFLICTS.map(option => ({value: option.value, label: option.label, hint: option.hint}))}/>
 								</Field>
 								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Only for the users and groups selected below, a name of another server may belong to someone else here"/>
-								{includeGrants && (manifest.grantSubjects ?? []).length > 0 && (
+								{includeGrants && listedSubjects.length === 0 && (
+									<Field label="Grant to" hint="The archive lists no users and groups, an archive of an older server. Enter them as user:<name> or group:<name>, separated by commas or spaces, the import report names the skipped ones">
+										<input type="text" value={typedSubjects} onChange={event => setTypedSubjects(event.target.value)} placeholder="user:alice, group:developers" autoComplete="off"/>
+									</Field>
+								)}
+								{includeGrants && listedSubjects.length > 0 && (
 									<Field group label="Grant to">
 										<div className="checkbox-list">
-											{(manifest.grantSubjects ?? []).map(subject => (
+											{listedSubjects.map(subject => (
 												<label key={subject}>
 													<input type="checkbox" checked={grantSubjects.includes(subject)}
 														onChange={() => setGrantSubjects(current => current.includes(subject) ? current.filter(other => other !== subject) : [...current, subject])}/>
