@@ -7,6 +7,7 @@ import net.luis.artifactory.auth.*;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
+import net.luis.artifactory.http.AbortedResponse;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.ArtifactService;
@@ -1562,7 +1563,8 @@ public class OciHandler extends FormatHandler {
 			if (head) {
 				response.closeQuietly();
 			} else {
-				ctx.result(new DigestCheckingInputStream(response.body(), digest));
+				// A blob that does not match its digest aborts the response, ending it normally would look complete without Content-Length
+				ctx.result(AbortedResponse.guard(ctx, new DigestCheckingInputStream(response.body(), digest)));
 			}
 			return true;
 		}
@@ -2093,7 +2095,7 @@ public class OciHandler extends FormatHandler {
 	
 	/**
 	 * Passes an upstream blob through and checks it against its digest, the last chunk is only released once the digest matched,
-	 * so a client never receives a complete blob with another content, the response is cut off instead.<br>
+	 * so a client never receives a complete blob with another content, the response is aborted instead, see {@link AbortedResponse#guard}.<br>
 	 */
 	private static final class DigestCheckingInputStream extends InputStream {
 		

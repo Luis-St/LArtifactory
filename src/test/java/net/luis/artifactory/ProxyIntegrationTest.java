@@ -14,6 +14,8 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -26,6 +28,8 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -54,6 +58,7 @@ class ProxyIntegrationTest {
 
 	private final HttpClient client = HttpClient.newHttpClient();
 	private final Map<String, Answer> answers = new ConcurrentHashMap<>();
+	private final Map<String, Streamed> streamed = new ConcurrentHashMap<>();
 	private final List<Request> requests = new CopyOnWriteArrayList<>();
 	private Application.Server server;
 	private HttpServer upstream;
@@ -136,6 +141,11 @@ class ProxyIntegrationTest {
 		String path = exchange.getRequestURI().getRawPath();
 		String host = exchange.getRequestHeaders().getFirst("Host");
 		this.requests.add(new Request(host, path, exchange.getRequestHeaders().getFirst("Authorization"), exchange.getRequestHeaders().getFirst("If-None-Match")));
+		Streamed stream = this.streamed.get(path);
+		if (stream != null) {
+			this.stream(exchange, stream);
+			return;
+		}
 		Answer answer = this.answers.get(path);
 		if (answer == null) {
 			exchange.sendResponseHeaders(404, -1);
@@ -162,6 +172,24 @@ class ProxyIntegrationTest {
 		exchange.sendResponseHeaders(200, answer.body().length);
 		exchange.getResponseBody().write(answer.body());
 		exchange.close();
+	}
+
+	/**
+	 * Sends a body in chunks with a pause after each, without {@code Content-Length}, so the response is chunked like the one of many upstreams.<br>
+	 */
+	private void stream(HttpExchange exchange, Streamed stream) throws IOException {
+		exchange.getResponseHeaders().add("Content-Type", "application/octet-stream");
+		exchange.sendResponseHeaders(200, 0);
+		try (OutputStream output = exchange.getResponseBody()) {
+			for (int offset = 0; offset < stream.body().length; offset += stream.chunk()) {
+				output.write(stream.body(), offset, Math.min(stream.chunk(), stream.body().length - offset));
+				output.flush();
+				Thread.sleep(stream.pauseMillis());
+			}
+			stream.sent().countDown();
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 	private void serve(String path, String contentType, byte[] body) {
@@ -295,6 +323,72 @@ class ProxyIntegrationTest {
 		virtual.get("files").forEach(file -> assertTrue(file.get("url").asString().startsWith("../../packages/demo-pkg/"), file.toString()));
 		assertEquals(200, this.sendBytes("GET", "/pypi/pypi-all/packages/demo-pkg/demo_pkg-2.0.tar.gz", this.admin).statusCode(), "the file of the local member");
 		assertArrayEquals(wheel, this.sendBytes("GET", "/pypi/pypi-all/packages/demo-pkg/demo_pkg-1.0-py3-none-any.whl", this.admin).body(), "the file of the remote member");
+	}
+
+	@Test
+	void pypiRemoteStreamsArtifactsWhileTheyAreStoredAndAbortsAMismatch() throws Exception {
+		// Larger than the response buffer of the server, so its response is committed long before the upstream body ended
+		byte[] wheel = new byte[1024 * 1024];
+		new Random(7).nextBytes(wheel);
+		Streamed good = new Streamed(wheel, 64 * 1024, 100);
+		Streamed tampered = new Streamed(wheel, 64 * 1024, 20);
+		Streamed left = new Streamed(wheel, 64 * 1024, 20);
+		this.streamed.put("/stream-files/good-1.0-py3-none-any.whl", good);
+		this.streamed.put("/stream-files/tampered-1.0-py3-none-any.whl", tampered);
+		this.streamed.put("/stream-files/left-1.0-py3-none-any.whl", left);
+		StringBuilder page = new StringBuilder("<!DOCTYPE html><html><body>");
+		for (String name : List.of("good", "tampered", "left")) {
+			String hash = "tampered".equals(name) ? "0".repeat(64) : hex("SHA-256", wheel);
+			page.append("<a href=\"").append(this.fileHostUrl).append("/stream-files/").append(name).append("-1.0-py3-none-any.whl#sha256=").append(hash).append("\">")
+				.append(name).append("-1.0-py3-none-any.whl</a><br/>");
+		}
+		this.serve("/simple/stream-pkg/", "text/html", page.append("</body></html>").toString());
+		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"pypi-stream\",\"type\":\"pypi\",\"remote\":{\"url\":\"" + this.upstreamUrl + "\",\"cacheEnabled\":true}}");
+		this.expect(200, "GET", "/pypi/pypi-stream/simple/stream-pkg/", this.admin, null);
+		
+		// The first bytes reach the client while the upstream still sends, the whole file arrives and is cached
+		HttpResponse<InputStream> download = this.sendStream("/pypi/pypi-stream/packages/stream-pkg/good-1.0-py3-none-any.whl");
+		assertEquals(200, download.statusCode());
+		try (InputStream body = download.body()) {
+			assertTrue(body.read() >= 0);
+			assertEquals(1, good.sent().getCount(), "the first byte arrived before the upstream sent the whole file");
+			byte[] received = new byte[wheel.length];
+			received[0] = wheel[0];
+			assertEquals(wheel.length - 1, body.readNBytes(received, 1, wheel.length - 1));
+			assertEquals(-1, body.read());
+			assertArrayEquals(wheel, received);
+		}
+		assertArrayEquals(wheel, this.sendBytes("GET", "/pypi/pypi-stream/packages/stream-pkg/good-1.0-py3-none-any.whl", this.admin).body());
+		assertEquals(1, this.requestsTo("/stream-files/good-1.0-py3-none-any.whl").size(), "the second download is served from the cache");
+		
+		// A mismatch after the response started aborts the transfer, without Content-Length the client must not see a complete body
+		HttpResponse<InputStream> mismatch = this.sendStream("/pypi/pypi-stream/packages/stream-pkg/tampered-1.0-py3-none-any.whl");
+		assertEquals(200, mismatch.statusCode(), "the response was committed before the mismatch was known");
+		assertTrue(mismatch.headers().firstValue("Content-Length").isEmpty());
+		ByteArrayOutputStream partial = new ByteArrayOutputStream();
+		assertThrows(IOException.class, () -> {
+			try (InputStream body = mismatch.body()) {
+				body.transferTo(partial);
+			}
+		}, "the transfer fails instead of ending normally");
+		assertTrue(partial.size() < wheel.length, "the last chunk is held back, " + partial.size() + " bytes");
+		assertFalse(partial.toString(StandardCharsets.ISO_8859_1).contains("Internal server error"), "no error body is appended");
+		assertEquals(200, this.sendStream("/pypi/pypi-stream/packages/stream-pkg/tampered-1.0-py3-none-any.whl").statusCode());
+		assertEquals(2, this.requestsTo("/stream-files/tampered-1.0-py3-none-any.whl").size(), "the file that did not match was not cached");
+		
+		// A client that goes away does not stop the download, the file is cached all the same
+		HttpResponse<InputStream> abandoned = this.sendStream("/pypi/pypi-stream/packages/stream-pkg/left-1.0-py3-none-any.whl");
+		assertEquals(200, abandoned.statusCode());
+		try (InputStream body = abandoned.body()) {
+			assertTrue(body.read() >= 0);
+		}
+		assertTrue(left.sent().await(20, TimeUnit.SECONDS));
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (!this.expect(200, "GET", "/api/repositories/pypi-stream/files", this.admin, null).body().contains("left-1.0-py3-none-any.whl") && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertArrayEquals(wheel, this.sendBytes("GET", "/pypi/pypi-stream/packages/stream-pkg/left-1.0-py3-none-any.whl", this.admin).body());
+		assertEquals(1, this.requestsTo("/stream-files/left-1.0-py3-none-any.whl").size(), "the file of the client that went away was cached");
 	}
 
 	@Test
@@ -434,6 +528,11 @@ class ProxyIntegrationTest {
 		return this.client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
 	}
 
+	private HttpResponse<InputStream> sendStream(String path) throws IOException, InterruptedException {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + path)).GET().header("Authorization", this.admin).build();
+		return this.client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+	}
+
 	private HttpResponse<byte[]> sendBytes(String method, String path, String authorization) throws IOException, InterruptedException {
 		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + path)).method(method, HttpRequest.BodyPublishers.noBody()).header("Authorization", authorization).build();
 		return this.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
@@ -463,6 +562,18 @@ class ProxyIntegrationTest {
 	 * @param etag The entity tag, a request with it in {@code If-None-Match} is answered with 304
 	 */
 	private record Answer(int status, String contentType, byte[] body, boolean gzip, String etag) {}
+
+	/**
+	 * A body the fake upstream streams slowly and without length.<br>
+	 *
+	 * @param sent Counted down once the whole body was sent
+	 */
+	private record Streamed(byte[] body, int chunk, long pauseMillis, CountDownLatch sent) {
+
+		private Streamed(byte[] body, int chunk, long pauseMillis) {
+			this(body, chunk, pauseMillis, new CountDownLatch(1));
+		}
+	}
 
 	/**
 	 * A request the fake upstream received.<br>

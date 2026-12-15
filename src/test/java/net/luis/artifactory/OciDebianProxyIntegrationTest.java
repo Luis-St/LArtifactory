@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -59,6 +60,10 @@ class OciDebianProxyIntegrationTest {
 	private final HttpClient client = HttpClient.newHttpClient();
 	private final Map<String, byte[]> registryManifests = new ConcurrentHashMap<>();
 	private final Map<String, byte[]> registryBlobs = new ConcurrentHashMap<>();
+	/**
+	 * The digests of the blobs the blob storage sends without {@code Content-Length}, chunked.<br>
+	 */
+	private final Set<String> chunkedBlobs = ConcurrentHashMap.newKeySet();
 	private final Map<String, String> registryTags = new ConcurrentHashMap<>();
 	private final Map<String, byte[]> files = new ConcurrentHashMap<>();
 	private final List<Request> requests = new CopyOnWriteArrayList<>();
@@ -195,6 +200,10 @@ class OciDebianProxyIntegrationTest {
 				this.tokenRequests.incrementAndGet();
 				boolean valid = "service=fake&scope=repository:team/app:pull".equals(exchange.getRequestURI().getQuery()) && basic("up", "secret").equals(authorization);
 				this.respond(exchange, valid ? 200 : 401, "application/json", valid ? ("{\"token\":\"" + TOKEN + "\",\"expires_in\":300}").getBytes(StandardCharsets.UTF_8) : null);
+			} else if (path.startsWith("/cdn/") && this.chunkedBlobs.contains(path.substring("/cdn/".length()))) {
+				exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+				exchange.sendResponseHeaders(200, 0);
+				exchange.getResponseBody().write(this.registryBlobs.get(path.substring("/cdn/".length())));
 			} else if (path.startsWith("/cdn/")) {
 				this.respond(exchange, 200, "application/octet-stream", this.registryBlobs.get(path.substring("/cdn/".length())));
 			} else if (path.startsWith("/v2/")) {
@@ -333,6 +342,24 @@ class OciDebianProxyIntegrationTest {
 		assertArrayEquals(manifest2, this.sendBytes("GET", "/v2/oci-stream/team/app/manifests/2.0", Map.of("Authorization", this.admin)).body());
 		assertArrayEquals(layer2, this.sendBytes("GET", "/v2/oci-stream/team/app/blobs/" + sha256(layer2), Map.of("Authorization", this.admin)).body());
 		assertEquals("[]", this.expect(200, "GET", "/api/repositories/oci-stream/packages", this.admin, null).body());
+
+		// A passed through blob that does not match its digest aborts the transfer, a chunked response must not end as if it were complete
+		byte[] large = new byte[1024 * 1024];
+		new Random(11).nextBytes(large);
+		String claimed = sha256("claimed".getBytes(StandardCharsets.UTF_8));
+		this.registryBlobs.put(claimed, large);
+		this.chunkedBlobs.add(claimed);
+		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + "/v2/oci-stream/team/app/blobs/" + claimed)).header("Authorization", this.admin).GET().build();
+		HttpResponse<InputStream> mismatch = this.client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+		assertEquals(200, mismatch.statusCode(), "the response was committed before the mismatch was known");
+		assertTrue(mismatch.headers().firstValue("Content-Length").isEmpty());
+		ByteArrayOutputStream partial = new ByteArrayOutputStream();
+		assertThrows(IOException.class, () -> {
+			try (InputStream body = mismatch.body()) {
+				body.transferTo(partial);
+			}
+		}, "the transfer fails instead of ending normally");
+		assertTrue(partial.size() < large.length, "the last chunk is held back, " + partial.size() + " bytes");
 	}
 
 	@Test

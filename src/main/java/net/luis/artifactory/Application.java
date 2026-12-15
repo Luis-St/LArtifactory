@@ -363,6 +363,10 @@ public class Application {
 					ctx.result("");
 				}
 			});
+			config.routes.exception(AbortedResponse.class, (e, ctx) -> {
+				// The response was aborted after its body started, an error body would be appended to it, so nothing is written
+				LOGGER.warn("Aborted the response of {} {}: {}", ctx.method(), Requests.sanitizePath(ctx.path()), e.getMessage());
+			});
 			config.routes.exception(JacksonException.class, (e, ctx) -> {
 				ctx.status(400).json(new ErrorResponse("Invalid json", e.getOriginalMessage()));
 			});

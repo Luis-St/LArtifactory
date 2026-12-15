@@ -4,6 +4,7 @@ import io.javalin.http.Context;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.database.SqlErrors;
 import net.luis.artifactory.database.entity.*;
+import net.luis.artifactory.http.AbortedResponse;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.ArtifactService;
@@ -205,14 +206,14 @@ final class RemoteContent {
 			blob = this.services.artifacts().upload(tee);
 		} catch (IOException | HttpError e) {
 			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
-			throw abort(ctx, "The upstream artifact " + path + " could not be fetched");
+			throw AbortedResponse.fail(ctx, 502, "The upstream artifact " + path + " could not be fetched");
 		}
 		for (Map.Entry<String, String> digest : digests.entrySet()) {
 			if (!blob.digest(digest.getKey()).equalsIgnoreCase(digest.getValue())) {
 				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
 				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata, it was not cached", uri, repository.name(), digest.getKey());
-				// The last chunk is held back, the client receives an incomplete response instead of an artifact that does not match
-				throw abort(ctx, "Upstream artifact " + path + " does not match the checksum of its metadata");
+				// The last chunk is held back and the response is aborted, the client receives a failed transfer instead of an artifact that does not match
+				throw AbortedResponse.fail(ctx, 502, "Upstream artifact " + path + " does not match the checksum of its metadata");
 			}
 		}
 		tee.finish();
@@ -221,19 +222,6 @@ final class RemoteContent {
 			this.services.downloads().record(file.file());
 		}
 		return true;
-	}
-	
-	/**
-	 * Fails a response whose body was partly sent: an error if nothing reached the client yet, otherwise the connection is aborted,
-	 * because the body has to stay incomplete.<br>
-	 */
-	@NonNull
-	private static HttpError abort(@NonNull Context ctx, @NonNull String message) {
-		if (!ctx.res().isCommitted()) {
-			ctx.res().reset();
-			return HttpError.of(502, message);
-		}
-		throw new UncheckedIOException(new IOException(message));
 	}
 	
 	/**
@@ -478,7 +466,8 @@ final class RemoteContent {
 			response.closeQuietly();
 			return;
 		}
-		ctx.result(response.body());
+		// An upstream body that fails while it is sent (too large, stalled, cut off) aborts the response instead of ending it as if it were complete
+		ctx.result(AbortedResponse.guard(ctx, response.body()));
 	}
 
 	/**
