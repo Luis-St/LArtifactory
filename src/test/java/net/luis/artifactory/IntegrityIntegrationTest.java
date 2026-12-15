@@ -243,6 +243,18 @@ class IntegrityIntegrationTest {
 	}
 
 	@Test
+	void deletingTheLastFileOfAVersionDeletesTheVersion() throws Exception {
+		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"int-versions\",\"type\":\"maven\"}");
+		this.expect(201, "PUT", "/maven/int-versions/net/example/lib/1.0/lib-1.0.jar", this.admin, "jar");
+		this.expect(201, "PUT", "/maven/int-versions/net/example/lib/1.0/lib-1.0.pom", this.admin, "<project/>");
+		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/repositories/int-versions/packages", this.admin, null).body()).size());
+		this.expect(200, "POST", "/api/repositories/int-versions/integrity/repair", this.admin, "{\"path\":\"net/example/lib/1.0/lib-1.0.jar\",\"action\":\"delete\"}");
+		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/repositories/int-versions/packages", this.admin, null).body()).size(), "the version keeps its other file");
+		this.expect(200, "POST", "/api/repositories/int-versions/integrity/repair", this.admin, "{\"path\":\"net/example/lib/1.0/lib-1.0.pom\",\"action\":\"delete\"}");
+		assertEquals(0, Json.parse(this.expect(200, "GET", "/api/repositories/int-versions/packages", this.admin, null).body()).size(), "a version without files is deleted");
+	}
+
+	@Test
 	void cachedFilesOfRemoteRepositoriesAreFetchedAgain() throws Exception {
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"int-remote\",\"type\":\"maven\",\"remote\":{\"url\":\"" + this.upstreamUrl + "/maven\",\"cacheEnabled\":true}}");
 		this.expect(200, "PATCH", "/api/settings", this.admin, "{\"jobs.integrity.enabled\":true}");

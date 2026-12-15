@@ -137,7 +137,7 @@ public class Application {
 		PackageService packageService = new PackageService(database);
 		ProxyService proxyService = new ProxyService(serverConfig.maxUploadSize());
 		JobScheduler scheduler = new JobScheduler(database, settings, repositorySettings, repositoryService);
-		IntegrityService integrity = new IntegrityService(database, artifactService, repositoryService, proxyService, auditService, webhookService, settings, repositorySettings);
+		IntegrityService integrity = new IntegrityService(database, artifactService, packageService, repositoryService, proxyService, auditService, webhookService, settings, repositorySettings);
 		VulnerabilityService vulnerabilities = new VulnerabilityService(database, settings, repositorySettings, packageService, artifactService, repositoryService, webhookService, scheduler);
 		SigningKeys signingKeys = new SigningKeys(serverConfig);
 		BackupService backups = new BackupService(serverConfig, database, artifactService, repositoryService, pepper, signingKeys, settings, authService, auditService);

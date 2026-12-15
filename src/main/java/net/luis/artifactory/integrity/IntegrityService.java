@@ -1,5 +1,6 @@
 package net.luis.artifactory.integrity;
 
+import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.*;
@@ -80,6 +81,7 @@ public class IntegrityService {
 	private static final int BATCH = 200;
 	private static final int BUFFER = 1024 * 1024;
 	private final SqlDatabase database;
+	private final PackageService packages;
 	private final ArtifactService artifacts;
 	private final RepositoryService repositories;
 	private final ProxyService proxy;
@@ -87,10 +89,11 @@ public class IntegrityService {
 	private final WebhookService webhooks;
 	private final RepositorySettingsService repositorySettings;
 
-	public IntegrityService(@NonNull SqlDatabase database, @NonNull ArtifactService artifacts, @NonNull RepositoryService repositories, @NonNull ProxyService proxy,
+	public IntegrityService(@NonNull SqlDatabase database, @NonNull ArtifactService artifacts, @NonNull PackageService packages, @NonNull RepositoryService repositories, @NonNull ProxyService proxy,
 							@NonNull AuditService audit, @NonNull WebhookService webhooks, @NonNull SettingsService settings, @NonNull RepositorySettingsService repositorySettings) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.artifacts = Objects.requireNonNull(artifacts, "Artifact service must not be null");
+		this.packages = Objects.requireNonNull(packages, "Package service must not be null");
 		this.repositories = Objects.requireNonNull(repositories, "Repository service must not be null");
 		this.proxy = Objects.requireNonNull(proxy, "Proxy service must not be null");
 		this.audit = Objects.requireNonNull(audit, "Audit service must not be null");
@@ -444,13 +447,16 @@ public class IntegrityService {
 				result = this.refetch(file);
 			}
 			default -> {
-				if (kind == RepositoryClass.REMOTE) {
-					this.artifacts.deleteCached(repository.name(), path);
-				} else {
-					this.artifacts.delete(repository.name(), path);
-				}
+				boolean versionDeleted = this.artifacts.transaction(work -> {
+					if (kind == RepositoryClass.REMOTE) {
+						this.artifacts.deleteCached(work, repository.name(), path);
+					} else {
+						this.artifacts.delete(work, repository.name(), path);
+					}
+					return this.deleteEmptyVersion(work, file);
+				});
 				this.database.from(INTEGRITY_PROBLEMS).delete().where(problemCondition(repository.name(), path)).execute();
-				result = "deleted";
+				result = versionDeleted ? "deleted with its version " + file.packageName() + " " + file.version() : "deleted";
 			}
 		}
 		this.audit.record(actor, AuditService.INTEGRITY_REPAIR, repository.name(), path, ip, action + ": " + result);
@@ -461,6 +467,25 @@ public class IntegrityService {
 		return this.problem(repository.name(), path);
 	}
 
+	/**
+	 * Deletes the version of a deleted file with the tags that point to it once the version has no file left,
+	 * an npm or NuGet version would otherwise keep its metadata and the clients would resolve a file that answers {@code 404}.<br>
+	 *
+	 * @return Whether the version was deleted
+	 */
+	private boolean deleteEmptyVersion(@NonNull UnitOfWork work, @NonNull FileEntity file) throws SqlException {
+		if (file.packageName() == null || file.version() == null || !this.artifacts.listByVersion(work, file.repository(), file.packageName(), file.version()).isEmpty()) {
+			return false;
+		}
+		boolean deleted = this.packages.delete(work, file.repository(), file.packageName(), file.version());
+		for (Map.Entry<String, String> tag : this.packages.tags(work, file.repository(), file.packageName()).entrySet()) {
+			if (tag.getValue().equals(file.version())) {
+				this.packages.deleteTag(work, file.repository(), file.packageName(), tag.getKey());
+			}
+		}
+		return deleted;
+	}
+	
 	@Nullable
 	public IntegrityProblemEntity problem(@NonNull String repository, @NonNull String path) throws SqlException {
 		return this.database.from(INTEGRITY_PROBLEMS).select().where(problemCondition(repository, path)).fetchOneOrNull();
