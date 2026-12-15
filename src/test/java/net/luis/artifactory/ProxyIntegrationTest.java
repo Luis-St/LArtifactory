@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -332,7 +333,14 @@ class ProxyIntegrationTest {
 		JsonNode page = Json.parse(this.expect(200, "GET", pageUrl.substring(this.base.length()), this.admin, null).body());
 		assertEquals(feed + "/v3-flatcontainer/demo.lib/1.0.0/demo.lib.1.0.0.nupkg", page.get("items").get(0).get("packageContent").asString());
 		assertTrue(this.expect(200, "GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/1.0.0/demo.lib.nuspec", this.admin, null).body().contains("<id>Demo.Lib</id>"));
+		// The catalog leaves the registration links declare the hash of each package, a package that does not match it is not cached
+		this.serve("/catalog/demo.lib.1.0.0.json", "application/json", "{\"packageHash\":\"" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-512").digest(package1))
+			+ "\",\"packageHashAlgorithm\":\"SHA512\"}");
+		this.serve("/flat/demo.lib/2.0.0/demo.lib.2.0.0.nupkg", "application/octet-stream", nupkg("Demo.Lib", "2.0.0", "tampered package"));
+		this.serve("/catalog/demo.lib.2.0.0.json", "application/json", "{\"packageHash\":\"" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-512").digest(package1))
+			+ "\",\"packageHashAlgorithm\":\"SHA512\"}");
 		assertArrayEquals(package1, this.sendBytes("GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/1.0.0/demo.lib.1.0.0.nupkg", this.admin).body());
+		assertEquals(502, this.send("GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/2.0.0/demo.lib.2.0.0.nupkg", this.admin, null).statusCode(), "a package that does not match its hash");
 		assertEquals(404, this.send("GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/3.0.0/demo.lib.3.0.0.nupkg", this.admin, null).statusCode(), "a version the flat container does not list");
 		JsonNode search = Json.parse(this.expect(200, "GET", "/nuget/nuget-remote/v3/query?q=demo", this.admin, null).body());
 		assertEquals(feed + "/v3/registration/demo.lib/index.json", search.get("data").get(0).get("registration").asString());

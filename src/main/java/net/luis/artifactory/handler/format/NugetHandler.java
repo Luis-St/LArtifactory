@@ -11,6 +11,7 @@ import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.ProxyService;
+import net.luis.artifactory.repository.UpstreamPolicy;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
 import net.luis.artifactory.storage.StoredBlob;
@@ -896,7 +897,51 @@ public class NugetHandler extends FormatHandler {
 		metadata.put("version", lowerVersion);
 		metadata.put("listed", true);
 		RemoteContent.CachedVersion version = new RemoteContent.CachedVersion(lowerId, lowerVersion, Json.write(metadata), null);
-		return this.remoteContent.serveArtifact(ctx, repository, upstream.remote(), path, URI.create(folder + ProxyService.encodeSegment(file)), version, Map.of());
+		return this.remoteContent.serveArtifact(ctx, repository, upstream.remote(), path, URI.create(folder + ProxyService.encodeSegment(file)), version,
+			this.packageDigests(repository, upstream, lowerId, lowerVersion));
+	}
+	
+	/**
+	 * The digest the registration of a remote feed declares for a package, the {@code packageHash} of its catalog entry,
+	 * which is read from the catalog leaf if the registration only links it, so a package is only cached if it matches.<br>
+	 *
+	 * @return The hex digest by algorithm, empty if the upstream declares none
+	 */
+	@NonNull
+	private Map<String, String> packageDigests(@NonNull RepositoryEntity repository, @NonNull Upstream upstream, @NonNull String lowerId, @NonNull String lowerVersion) throws Exception {
+		boolean semVer2 = upstream.registrationsSemVer2() != null;
+		if (!semVer2 && upstream.registrations() == null) {
+			return Map.of();
+		}
+		for (ObjectNode leaf : this.remoteLeaves(repository, lowerId, semVer2, "")) {
+			if (!versionKey(leafVersion(leaf)).equals(versionKey(lowerVersion))) {
+				continue;
+			}
+			JsonNode entry = leaf.path("catalogEntry");
+			if (!entry.has("packageHash")) {
+				String url = entry.isString() ? entry.asString() : Json.text(entry, "@id");
+				URI uri;
+				try {
+					uri = url == null ? null : URI.create(url);
+				} catch (IllegalArgumentException e) {
+					uri = null;
+				}
+				RemoteContent.Document catalog = uri == null || !UpstreamPolicy.isHttp(uri) ? null
+					: this.remoteContent.document(repository, upstream.remote(), "catalog/" + lowerId + "/" + lowerVersion, uri, Map.of("Accept", "application/json"), MAX_DOCUMENT_SIZE);
+				entry = catalog == null ? Json.object() : Json.parseObject(catalog.content());
+			}
+			String hash = Json.text(entry, "packageHash");
+			String algorithm = Json.text(entry, "packageHashAlgorithm", "SHA512").toLowerCase(Locale.ROOT).replace("-", "");
+			if (hash == null || !List.of("sha512", "sha256", "sha1").contains(algorithm)) {
+				return Map.of();
+			}
+			try {
+				return Map.of(algorithm, HexFormat.of().formatHex(Base64.getDecoder().decode(hash)));
+			} catch (IllegalArgumentException e) {
+				return Map.of();
+			}
+		}
+		return Map.of();
 	}
 	
 	/**
