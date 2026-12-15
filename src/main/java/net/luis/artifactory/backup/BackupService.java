@@ -2,6 +2,7 @@ package net.luis.artifactory.backup;
 
 import net.luis.artifactory.auth.AuthService;
 import net.luis.artifactory.auth.Pepper;
+import net.luis.artifactory.config.EnvKeys;
 import net.luis.artifactory.config.ServerConfig;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.*;
@@ -80,7 +81,8 @@ public class BackupService implements AutoCloseable {
 		settings.register(STATISTICS);
 		settings.register(CACHE);
 		try {
-			Files.createDirectories(this.directory);
+			// The archives carry the content and the secrets of the instance, a new backup directory is only readable by the server
+			BackupExporter.createPrivateDirectory(this.directory);
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed to create the backup directory " + this.directory, e);
 		}
@@ -282,6 +284,9 @@ public class BackupService implements AutoCloseable {
 		if (request.passphrase() != null && request.passphrase().length() < ServerConfig.MIN_BACKUP_PASSPHRASE_LENGTH) {
 			throw HttpError.badRequest("The passphrase must have at least " + ServerConfig.MIN_BACKUP_PASSPHRASE_LENGTH + " characters");
 		}
+		if (request.full() && request.passphrase() == null && !request.confirmUnencrypted()) {
+			throw HttpError.badRequest("A full backup carries the password pepper, the signing keys and the upstream passwords, encrypt it with a passphrase or confirm that it is written unencrypted");
+		}
 		if (this.closed) {
 			throw HttpError.of(503, "The server is stopping");
 		}
@@ -346,8 +351,19 @@ public class BackupService implements AutoCloseable {
 		String id = newId();
 		Path part = this.partFile(id);
 		try {
-			try (OutputStream output = Files.newOutputStream(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-				input.transferTo(output);
+			// The declared length may be missing (a chunked upload), the copy stops once the reserve of the disk is reached
+			long available = usable - UPLOAD_RESERVE;
+			try (OutputStream output = BackupExporter.createPrivateFile(part)) {
+				byte[] buffer = new byte[64 * 1024];
+				long written = 0;
+				int read;
+				while ((read = input.read(buffer)) != -1) {
+					written += read;
+					if (written > available) {
+						throw HttpError.of(507, "The archive does not fit on the disk of the backup directory, " + Math.max(0, available) + " bytes are available");
+					}
+					output.write(buffer, 0, read);
+				}
 			}
 			boolean encrypted = BackupCipher.isEncrypted(part.toFile());
 			BackupManifest manifest = null;
@@ -375,7 +391,8 @@ public class BackupService implements AutoCloseable {
 	 * @throws HttpError 400 if the passphrase is missing or wrong or the archive can not be read
 	 */
 	@NonNull
-	public synchronized BackupArchive inspect(@NonNull String id, @Nullable String passphrase) {
+	public BackupArchive inspect(@NonNull String id, @Nullable String passphrase) {
+		// The key derivation of an encrypted archive may take seconds, it runs outside the monitor that orders the changes of the archives
 		Path file = this.file(id);
 		BackupManifest manifest;
 		try {
@@ -477,7 +494,8 @@ public class BackupService implements AutoCloseable {
 	private String scheduled(@NonNull JobContext context) throws Exception {
 		List<String> repositories = parseRepositories(context.setting(REPOSITORIES));
 		BackupOptions options = new BackupOptions(Boolean.TRUE.equals(context.setting(AUDIT)), Boolean.TRUE.equals(context.setting(STATISTICS)), Boolean.TRUE.equals(context.setting(CACHE)), true);
-		ExportRequest request = new ExportRequest(repositories.isEmpty() ? BackupManifest.FULL : BackupManifest.REPOSITORIES, repositories, options, this.config.backupPassphrase());
+		// The schedule was enabled by an administrator, an unencrypted full backup is written then but reported in the summary of every run
+		ExportRequest request = new ExportRequest(repositories.isEmpty() ? BackupManifest.FULL : BackupManifest.REPOSITORIES, repositories, options, this.config.backupPassphrase(), true);
 		CompletableFuture<BackupArchive> done = new CompletableFuture<>();
 		// A run started by hand is recorded with its administrator, a run of the schedule as schedule
 		String actor = JobScheduler.SCHEDULE_TRIGGER.equals(context.trigger()) ? BackupArchive.SCHEDULE : context.trigger();
@@ -494,7 +512,9 @@ public class BackupService implements AutoCloseable {
 		}
 		int deleted = this.prune(Objects.requireNonNullElse(context.setting(KEEP), 7L));
 		return "Wrote the " + (request.full() ? "full backup" : "backup of " + String.join(", ", repositories)) + " " + archive.id() + " of " + archive.size() + " bytes"
-			+ (archive.encrypted() ? ", encrypted" : "") + (deleted > 0 ? ", deleted " + deleted + " older scheduled backups" : "");
+			+ (archive.encrypted() ? ", encrypted" : ", WARNING: not encrypted, it carries " + (request.full() ? "every secret of the instance" : "the content of the repositories")
+				+ ", set " + EnvKeys.BACKUP_PASSPHRASE + " to encrypt the scheduled backups")
+			+ (deleted > 0 ? ", deleted " + deleted + " older scheduled backups" : "");
 	}
 
 	/**

@@ -18,7 +18,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
@@ -68,7 +67,11 @@ public class BlobStore implements LocalBlobs {
 	 * The uploads of migrations that are copied or verified right now, by location and digest, with their count.<br>
 	 */
 	private final Map<String, Integer> activeParts = new ConcurrentHashMap<>();
-	private final AtomicInteger holds = new AtomicInteger();
+	/**
+	 * How long a hold lasts at most if its owner names no deadline.<br>
+	 */
+	public static final Duration DEFAULT_HOLD_DEADLINE = Duration.ofDays(2);
+	private final Set<Hold> holds = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * @param tempRoot The local directory of temporary files
@@ -180,6 +183,18 @@ public class BlobStore implements LocalBlobs {
 	}
 	
 	/**
+	 * Replaces a stored blob with content of an imported archive that has to have the given digest, e.g. a blob the integrity check found damaged.<br>
+	 * The maximum upload size does not apply, as for {@link #storeVerified}.<br>
+	 *
+	 * @return The stored blob, null if the content has another digest, the stored blob is kept then
+	 */
+	@Nullable
+	public StoredBlob restoreVerified(@NonNull InputStream input, @NonNull String expected) throws IOException {
+		Objects.requireNonNull(expected, "Expected digest must not be null");
+		return this.store(input, expected, expected, Long.MAX_VALUE);
+	}
+	
+	/**
 	 * Stores content of an imported archive that has to have the given digest, content with another digest is discarded instead of stored.<br>
 	 * The maximum upload size does not apply, the content was accepted by the server it was exported from.<br>
 	 * The caller {@linkplain #hold() holds} the deletion of blobs, so the blob survives until the import committed the rows that reference it.<br>
@@ -195,11 +210,44 @@ public class BlobStore implements LocalBlobs {
 	/**
 	 * Holds the deletion of every blob until the returned hold is closed, unreferenced blobs are kept meanwhile and removed by a later sweep.<br>
 	 * A hold is cheap and per store, not per blob, so a backup of millions of blobs needs no memory for them.<br>
+	 * The hold ends at {@link #DEFAULT_HOLD_DEADLINE} even if it is never closed.<br>
 	 */
 	@NonNull
 	public Hold hold() {
-		this.holds.incrementAndGet();
-		return new Hold(this.holds);
+		return this.hold("hold", DEFAULT_HOLD_DEADLINE);
+	}
+	
+	/**
+	 * Holds the deletion of every blob until the returned hold is closed or its deadline passed.<br>
+	 * A hold that is never closed, e.g. of a hung export, would keep every unreferenced blob until the server restarts,
+	 * so a hold past its deadline is logged once and no longer holds anything.<br>
+	 *
+	 * @param purpose What holds the blobs, for the log
+	 * @param deadline How long the hold lasts at most, longer than the operation is expected to take
+	 */
+	@NonNull
+	public Hold hold(@NonNull String purpose, @NonNull Duration deadline) {
+		Hold hold = new Hold(this.holds, purpose, Instant.now().plus(deadline));
+		this.holds.add(hold);
+		return hold;
+	}
+	
+	/**
+	 * Whether a hold is open, holds past their deadline are logged and dropped.<br>
+	 */
+	private boolean held() {
+		Instant now = Instant.now();
+		boolean held = false;
+		for (Hold hold : this.holds) {
+			if (hold.deadline.isBefore(now)) {
+				if (this.holds.remove(hold)) {
+					LOGGER.warn("The blob hold of {} was not closed before its deadline {}, the deletion of unreferenced blobs continues", hold.purpose, hold.deadline);
+				}
+			} else {
+				held = true;
+			}
+		}
+		return held;
 	}
 	
 	@NonNull
@@ -423,7 +471,7 @@ public class BlobStore implements LocalBlobs {
 		lock.lock();
 		try {
 			BlobEntity blob = this.index.find(sha256);
-			if (blob == null || this.holds.get() > 0 || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+			if (blob == null || this.held() || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 				return false;
 			}
 			this.locations.backend(blob.location()).delete(sha256);
@@ -496,7 +544,7 @@ public class BlobStore implements LocalBlobs {
 		try {
 			BlobEntity blob = this.index.find(sha256);
 			// Stored again, moved or referenced since the query, each of them keeps the blob
-			if (blob == null || !blob.location().equals(location) || this.holds.get() > 0 || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+			if (blob == null || !blob.location().equals(location) || this.held() || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 				return false;
 			}
 			this.locations.backend(location).delete(sha256);
@@ -615,7 +663,7 @@ public class BlobStore implements LocalBlobs {
 		try {
 			BlobEntity blob = this.index.find(sha256);
 			if (blob != null && blob.location().equals(location)) {
-				if (this.holds.get() > 0 || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
+				if (this.held() || this.withinGracePeriod(blob.storedAt()) || check.isReferenced(sha256)) {
 					return false;
 				}
 				this.locations.backend(location).delete(sha256);
@@ -870,19 +918,19 @@ public class BlobStore implements LocalBlobs {
 	 */
 	public static final class Hold implements AutoCloseable {
 		
-		private final AtomicInteger holds;
-		private boolean closed;
+		private final Set<Hold> holds;
+		private final String purpose;
+		private final Instant deadline;
 		
-		private Hold(@NonNull AtomicInteger holds) {
+		private Hold(@NonNull Set<Hold> holds, @NonNull String purpose, @NonNull Instant deadline) {
 			this.holds = holds;
+			this.purpose = purpose;
+			this.deadline = deadline;
 		}
 		
 		@Override
-		public synchronized void close() {
-			if (!this.closed) {
-				this.closed = true;
-				this.holds.decrementAndGet();
-			}
+		public void close() {
+			this.holds.remove(this);
 		}
 	}
 	

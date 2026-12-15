@@ -56,6 +56,10 @@ final class BackupImporter {
 	private static final int MAX_MANIFEST = 16 * 1024 * 1024;
 	private static final int MAX_SECRET = 1024 * 1024;
 	private static final int BATCH = 500;
+	/**
+	 * How long an import holds the deletion of blobs at most, longer than any import is expected to take.<br>
+	 */
+	private static final java.time.Duration HOLD_DEADLINE = java.time.Duration.ofDays(2);
 	private final ServerConfig config;
 	private final SqlDatabase database;
 	private final ArtifactService artifacts;
@@ -192,10 +196,11 @@ final class BackupImporter {
 		boolean full = BackupManifest.FULL.equals(request.mode());
 		progress.total(Files.size(archive));
 		progress.phase("blobs");
-		try (TarReader tar = new TarReader(open(archive, request.passphrase(), progress)); BlobStore.Hold _ = this.artifacts.blobStore().hold()) {
+		try (TarReader tar = new TarReader(open(archive, request.passphrase(), progress)); BlobStore.Hold _ = this.artifacts.blobStore().hold("backup import", HOLD_DEADLINE)) {
 			BackupManifest manifest = readManifest(tar);
 			check(manifest);
 			Plan plan = full ? this.planRestore(manifest, request, actor) : this.planImport(manifest, request, warnings);
+			Set<String> damaged = this.damagedBlobs();
 			Map<String, byte[]> secrets = new HashMap<>();
 			long stored = 0;
 			long present = 0;
@@ -220,7 +225,7 @@ final class BackupImporter {
 				}
 				var blob = BLOB_ENTRY.matcher(entry.name());
 				if (blob.matches()) {
-					switch (this.storeBlob(blob.group(1), tar.content(), warnings)) {
+					switch (this.storeBlob(blob.group(1), tar.content(), damaged.contains(blob.group(1)), warnings)) {
 						case STORED -> stored++;
 						case PRESENT -> present++;
 						case SKIPPED -> {}
@@ -251,13 +256,35 @@ final class BackupImporter {
 	}
 
 	/**
+	 * The blobs the integrity check found missing or damaged, an import replaces them with the verified copy of the archive.<br>
+	 */
+	@NonNull
+	private Set<String> damagedBlobs() throws SqlException {
+		Set<String> damaged = new HashSet<>();
+		for (var problem : this.database.from(Tables.INTEGRITY_PROBLEMS).select().fetch()) {
+			damaged.add(problem.sha256());
+		}
+		return damaged;
+	}
+
+	/**
 	 * Stores a blob of the archive, or only verifies it if it is already stored.<br>
+	 * A stored blob the integrity check reports as damaged is replaced with the copy of the archive if that copy matches its digest.<br>
 	 *
+	 * @param damaged Whether the integrity check has an open problem for the blob
 	 * @return Whether the blob was stored, was already stored or was skipped because it is damaged
 	 */
 	@NonNull
-	private BlobResult storeBlob(@NonNull String sha256, @NonNull InputStream content, @NonNull Warnings warnings) throws IOException {
+	private BlobResult storeBlob(@NonNull String sha256, @NonNull InputStream content, boolean damaged, @NonNull Warnings warnings) throws IOException {
 		BlobStore blobs = this.artifacts.blobStore();
+		if (damaged && blobs.exists(sha256)) {
+			if (blobs.restoreVerified(content, sha256) == null) {
+				warnings.add("The blob " + sha256 + " is damaged both on this server and in the archive, it was kept as it is");
+				return BlobResult.PRESENT;
+			}
+			warnings.add("The blob " + sha256 + " the integrity check reports as damaged was replaced with the verified copy of the archive, run the integrity check again");
+			return BlobResult.STORED;
+		}
 		if (blobs.exists(sha256)) {
 			MessageDigest digest = sha256();
 			byte[] buffer = new byte[64 * 1024];
@@ -423,8 +450,9 @@ final class BackupImporter {
 				}
 			}
 		} else {
+			// What refers to a replaced repository from outside the archive is kept: its grants, its scoped webhooks and its membership in other virtual repositories
 			for (String name : plan.replaced()) {
-				this.repositories.delete(work, name);
+				this.repositories.deleteReplaced(work, name, plan.targets().values(), true);
 			}
 		}
 		Map<String, Long> imported = new LinkedHashMap<>();
@@ -455,7 +483,37 @@ final class BackupImporter {
 				throw new IOException("The archive is incomplete, the table " + table.getKey() + " has " + read.getOrDefault(table.getKey(), 0L) + " of its " + table.getValue() + " rows");
 			}
 		}
+		this.warnQuotas(connection, plan.full() ? null : new HashSet<>(plan.targets().values()), warnings);
 		return imported;
+	}
+
+	/**
+	 * Warns about imported repositories whose files exceed their storage quota, the rows of an import are written without the checks of an upload,
+	 * so a repository of a server without quota exceeds the quota of this one, further uploads into it are refused until files are deleted.<br>
+	 *
+	 * @param repositories The imported repositories, null for all
+	 */
+	private void warnQuotas(@NonNull Connection connection, @Nullable Set<String> repositories, @NonNull Warnings warnings) throws SQLException {
+		String sql = "SELECT s.repository, s.setting_value, coalesce((SELECT sum(f.size) FROM files f WHERE f.repository = s.repository), 0) FROM repository_settings s WHERE s.setting_key = ?";
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
+			statement.setString(1, ArtifactService.MAX_SIZE.key());
+			try (ResultSet result = statement.executeQuery()) {
+				while (result.next()) {
+					String repository = result.getString(1);
+					long used = result.getLong(3);
+					Long maxSize;
+					try {
+						maxSize = Long.parseLong(result.getString(2).strip());
+					} catch (NumberFormatException e) {
+						continue;
+					}
+					if ((repositories == null || repositories.contains(repository)) && used > maxSize) {
+						warnings.add("The repository " + repository + " holds " + used + " bytes after the import, more than its storage quota of " + maxSize + " bytes, "
+							+ "uploads into it are refused until files are deleted or the quota is raised");
+					}
+				}
+			}
+		}
 	}
 
 	/**
@@ -472,6 +530,7 @@ final class BackupImporter {
 		Set<String> unknown = new TreeSet<>();
 		long read = 0;
 		long imported = 0;
+		Set<String> unconfirmed = new TreeSet<>();
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(content, StandardCharsets.UTF_8))) {
 			String line;
 			while ((line = reader.readLine()) != null) {
@@ -491,7 +550,7 @@ final class BackupImporter {
 				if (!(parsed instanceof ObjectNode row)) {
 					throw new IOException("The archive has an invalid row in " + table.name());
 				}
-				if (!this.accept(connection, table, row, plan, warnings)) {
+				if (!this.accept(connection, table, row, plan, request, unconfirmed, warnings)) {
 					continue;
 				}
 				List<String> names = new ArrayList<>();
@@ -537,13 +596,18 @@ final class BackupImporter {
 		if (!unknown.isEmpty()) {
 			warnings.add("The columns " + String.join(", ", unknown) + " of " + table.name() + " are unknown to this server and were left out");
 		}
+		if (!unconfirmed.isEmpty()) {
+			warnings.add("The grants of " + String.join(", ", unconfirmed) + " were skipped, a user or group of the archive is matched by name only and may be someone else on this server, "
+				+ "import again with the subjects to grant in grantSubjects");
+		}
 		return new long[] { read, imported };
 	}
 
 	/**
 	 * Whether a row is imported, maps the repository of the row to its target name.<br>
 	 */
-	private boolean accept(@NonNull Connection connection, @NonNull BackupTable table, @NonNull ObjectNode row, @NonNull Plan plan, @NonNull Warnings warnings) throws SQLException, IOException {
+	private boolean accept(@NonNull Connection connection, @NonNull BackupTable table, @NonNull ObjectNode row, @NonNull Plan plan, @NonNull ImportRequest request, @NonNull Set<String> unconfirmed,
+						   @NonNull Warnings warnings) throws SQLException, IOException {
 		String column = table.repositoryColumn();
 		String repository = column == null || !row.hasNonNull(column) ? null : row.get(column).asString();
 		if (!plan.full() && column != null) {
@@ -568,6 +632,14 @@ final class BackupImporter {
 				if (!plan.full() && !"*".equals(repository)) {
 					String type = row.path("subject_type").asString("");
 					String subject = row.path("subject").asString("");
+					if (!request.grantSubjects().contains(type + ":" + subject)) {
+						unconfirmed.add(type + ":" + subject);
+						return false;
+					}
+					// The grants of a replaced repository are kept, a grant of the archive for the same subject and pattern does not replace it
+					if (exists(connection, "SELECT 1 FROM access_grants WHERE repository = ? AND subject_type = ? AND subject = ? AND pattern = ?", repository, type, subject, row.path("pattern").asString(""))) {
+						return false;
+					}
 					String sql = "group".equals(type) ? "SELECT 1 FROM user_groups WHERE name = ?" : "SELECT 1 FROM users WHERE username = ?";
 					if (!exists(connection, sql, subject)) {
 						warnings.add("The grant of the " + type + " " + subject + " on " + repository + " was skipped, the " + type + " does not exist");
@@ -587,9 +659,11 @@ final class BackupImporter {
 		return true;
 	}
 
-	private static boolean exists(@NonNull Connection connection, @NonNull String sql, @NonNull String value) throws SQLException {
+	private static boolean exists(@NonNull Connection connection, @NonNull String sql, @NonNull String @NonNull ... values) throws SQLException {
 		try (PreparedStatement statement = connection.prepareStatement(sql)) {
-			statement.setString(1, value);
+			for (int i = 0; i < values.length; i++) {
+				statement.setString(i + 1, values[i]);
+			}
 			try (ResultSet result = statement.executeQuery()) {
 				return result.next();
 			}

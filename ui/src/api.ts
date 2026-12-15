@@ -303,11 +303,11 @@ export const api = {
 	
 	// Backups are written and imported in the background, the list reports their progress
 	backups: () => request<BackupList>('GET', '/api/backups'),
-	createBackup: (body: { kind: BackupKind; repositories?: string[]; includeAudit: boolean; includeStatistics: boolean; includeCache: boolean; includeGrants: boolean; passphrase?: string }) =>
+	createBackup: (body: { kind: BackupKind; repositories?: string[]; includeAudit: boolean; includeStatistics: boolean; includeCache: boolean; includeGrants: boolean; passphrase?: string; confirmUnencrypted?: boolean }) =>
 		request<Backup>('POST', '/api/backups', body),
 	deleteBackup: (id: string) => request<void>('DELETE', `/api/backups/${enc(id)}`),
 	inspectBackup: (id: string, passphrase: string) => request<Backup>('POST', `/api/backups/${enc(id)}/inspect`, {passphrase}),
-	importBackup: (id: string, body: { mode: BackupKind; repositories?: string[]; conflict?: 'skip' | 'rename' | 'replace'; includeGrants?: boolean; confirm?: boolean; passphrase?: string }) =>
+	importBackup: (id: string, body: { mode: BackupKind; repositories?: string[]; conflict?: 'skip' | 'rename' | 'replace'; includeGrants?: boolean; grantSubjects?: string[]; confirm?: boolean; passphrase?: string }) =>
 		request<Backup>('POST', `/api/backups/${enc(id)}/import`, body),
 };
 

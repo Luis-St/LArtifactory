@@ -99,11 +99,13 @@ function CreateBackup({onCreated}: { onCreated: () => void }) {
 	const [includeGrants, setIncludeGrants] = useState(true);
 	const [passphrase, setPassphrase] = useState('');
 	const [repeated, setRepeated] = useState('');
+	const [unencrypted, setUnencrypted] = useState(false);
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string>();
 	const toggle = (name: string) => setSelected(current => current.includes(name) ? current.filter(other => other !== name) : [...current, name]);
 	const problem = passphrase !== '' && passphrase.length < MIN_PASSPHRASE ? `The passphrase needs at least ${MIN_PASSPHRASE} characters`
-		: passphrase !== repeated ? 'The passphrases differ' : kind === 'repositories' && selected.length === 0 ? 'Select at least one repository' : undefined;
+		: passphrase !== repeated ? 'The passphrases differ' : kind === 'repositories' && selected.length === 0 ? 'Select at least one repository'
+			: kind === 'full' && passphrase === '' && !unencrypted ? 'Enter a passphrase or confirm a full backup without encryption' : undefined;
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
@@ -114,7 +116,8 @@ function CreateBackup({onCreated}: { onCreated: () => void }) {
 		setWorking(true);
 		setError(undefined);
 		try {
-			await api.createBackup({kind, repositories: kind === 'repositories' ? selected : undefined, includeAudit, includeStatistics, includeCache, includeGrants, passphrase: passphrase || undefined});
+			await api.createBackup({kind, repositories: kind === 'repositories' ? selected : undefined, includeAudit, includeStatistics, includeCache, includeGrants, passphrase: passphrase || undefined,
+				confirmUnencrypted: kind === 'full' && passphrase === '' ? unencrypted : undefined});
 			notify('Backup started');
 			setPassphrase('');
 			setRepeated('');
@@ -167,7 +170,13 @@ function CreateBackup({onCreated}: { onCreated: () => void }) {
 					</Field>
 				</div>
 				{kind === 'full' && passphrase === '' && (
-					<p className="warning-text small">A full backup holds every secret of the instance, including the password pepper and the upstream passwords. Without a passphrase, protect the archive like the server itself.</p>
+					<>
+						<p className="warning-text small">A full backup holds every secret of the instance, including the password pepper and the upstream passwords. Without a passphrase, protect the archive like the server itself.</p>
+						<label className="checkbox-inline">
+							<input type="checkbox" checked={unencrypted} onChange={event => setUnencrypted(event.target.checked)}/>
+							<span>Write the full backup without encryption</span>
+						</label>
+					</>
 				)}
 				{error && <ErrorBox error={error}/>}
 				<div><Button variant="primary" type="submit" disabled={working}><Icon name="backup" size={16}/>{working ? 'Starting…' : 'Start backup'}</Button></div>
@@ -303,6 +312,7 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 	const [selected, setSelected] = useState<string[]>(() => manifest?.repositories.map(repository => repository.name) ?? []);
 	const [conflict, setConflict] = useState<Conflict>('skip');
 	const [includeGrants, setIncludeGrants] = useState(true);
+	const [grantSubjects, setGrantSubjects] = useState<string[]>([]);
 	const [confirm, setConfirm] = useState(false);
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string>();
@@ -328,7 +338,7 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 		try {
 			await api.importBackup(archive.id, mode === 'full'
 				? {mode, confirm, passphrase: passphrase || undefined}
-				: {mode, repositories: selected, conflict, includeGrants, passphrase: passphrase || undefined});
+				: {mode, repositories: selected, conflict, includeGrants, grantSubjects: includeGrants ? grantSubjects : [], passphrase: passphrase || undefined});
 			notify(mode === 'full' ? 'Restore started' : 'Import started');
 			onStarted();
 			onClose();
@@ -395,7 +405,20 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 								<Field group label="Existing names" hint={CONFLICTS.find(option => option.value === conflict)?.hint}>
 									<Select<Conflict> label="Existing names" value={conflict} onChange={setConflict} options={CONFLICTS.map(option => ({value: option.value, label: option.label, hint: option.hint}))}/>
 								</Field>
-								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Grants of users and groups that do not exist here are skipped"/>
+								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Only for the users and groups selected below, a name of another server may belong to someone else here"/>
+								{includeGrants && (manifest.grantSubjects ?? []).length > 0 && (
+									<Field group label="Grant to">
+										<div className="checkbox-list">
+											{(manifest.grantSubjects ?? []).map(subject => (
+												<label key={subject}>
+													<input type="checkbox" checked={grantSubjects.includes(subject)}
+														onChange={() => setGrantSubjects(current => current.includes(subject) ? current.filter(other => other !== subject) : [...current, subject])}/>
+													<span className="ellipsis">{subject}</span>
+												</label>
+											))}
+										</div>
+									</Field>
+								)}
 							</>
 						)}
 					</>

@@ -431,7 +431,7 @@
       "post" : {
         "tags" : [ "Backup" ],
         "summary" : "Export the instance or repositories into the backup directory (admin)",
-        "description" : "The archive is written in the background, the response is the queued archive, poll GET /api/backups/{id} until its status is completed or failed. A full backup holds every user, token hash, secret and the password pepper, encrypt it with a passphrase unless the backup directory is protected otherwise. Recorded in the audit log",
+        "description" : "The archive is written in the background, the response is the queued archive, poll GET /api/backups/{id} until its status is completed or failed. A full backup holds every user, token hash, secret and the password pepper, it needs a passphrase or confirmUnencrypted. Recorded in the audit log",
         "operationId" : "createBackup",
         "requestBody" : {
           "content" : {
@@ -634,7 +634,7 @@
       "post" : {
         "tags" : [ "Backup" ],
         "summary" : "Import an archive of the backup directory (admin)",
-        "description" : "mode full restores the whole instance from a full backup, it is meant for an empty instance and replaces a non empty one only with confirm. mode repositories imports repositories of any archive, conflict decides about existing names: skip, rename (suffix -imported) or replace (same type and class only). The import runs in the background, poll GET /api/backups/{id} for its report in lastImport. Recorded in the audit log",
+        "description" : "mode full restores the whole instance from a full backup, it is meant for an empty instance and replaces a non empty one only with confirm. mode repositories imports repositories of any archive, conflict decides about existing names: skip, rename (suffix -imported) or replace (same type and class only), grants are only imported for the users and groups of grantSubjects. The import runs in the background, poll GET /api/backups/{id} for its report in lastImport. Recorded in the audit log",
         "operationId" : "importBackup",
         "parameters" : [ {
           "name" : "id",
@@ -4489,6 +4489,12 @@
             "items" : {
               "type" : "string"
             }
+          },
+          "grantSubjects" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           }
         },
         "required" : [ "full", "format", "blobs", "blobBytes" ]
@@ -4647,6 +4653,9 @@
           },
           "passphrase" : {
             "type" : "string"
+          },
+          "confirmUnencrypted" : {
+            "type" : "boolean"
           }
         }
       },
@@ -4667,6 +4676,12 @@
           },
           "includeGrants" : {
             "type" : "boolean"
+          },
+          "grantSubjects" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           },
           "confirm" : {
             "type" : "boolean"

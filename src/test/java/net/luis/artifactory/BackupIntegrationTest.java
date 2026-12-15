@@ -20,6 +20,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
@@ -249,9 +250,16 @@ class BackupIntegrationTest {
 
 	@Test
 	void fullBackupRestoresAnEmptyInstance() throws Exception {
+		// A full backup carries every secret of the instance, without a passphrase it has to be confirmed
+		HttpResponse<String> unconfirmed = this.expect(400, this.source, "POST", "/api/backups", this.admin, "{\"kind\":\"full\"}");
+		assertTrue(unconfirmed.body().contains("passphrase"), unconfirmed.body());
 		JsonNode archive = this.export("{\"kind\":\"full\",\"passphrase\":\"" + PASSPHRASE + "\"}");
 		String id = archive.get("id").asString();
 		assertTrue(archive.get("encrypted").asBoolean());
+		Path file = sourceStorage.resolve("backups").resolve(id + ".archive");
+		if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(file), "an archive is only readable by the server");
+		}
 		JsonNode manifest = archive.get("manifest");
 		assertEquals(1, manifest.get("format").asInt());
 		assertTrue(manifest.get("secrets").toString().contains("pepper"), manifest.toString());
@@ -327,22 +335,37 @@ class BackupIntegrationTest {
 		assertEquals("completed", skipped.get("status").asString(), skipped.toString());
 		assertEquals(Map.of("files", "skipped", "releases", "skipped", "swap", "skipped"), actions(skipped));
 
-		JsonNode renamed = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\",\"repositories\":[\"files\",\"releases\"]}");
+		assertEquals(List.of("group:team"), archive.get("manifest").get("grantSubjects").valueStream().map(JsonNode::asString).toList());
+		JsonNode renamed = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\",\"repositories\":[\"files\",\"releases\"],\"grantSubjects\":[\"group:team\"]}");
 		assertEquals("completed", renamed.get("status").asString(), renamed.toString());
 		String renamedFiles = actions(renamed).get("files");
 		assertTrue(renamedFiles.startsWith("renamed:files-imported"), renamedFiles);
 		assertTrue(actions(renamed).get("releases").startsWith("renamed:releases-imported"), renamed.toString());
 		assertEquals(CONTENT, this.expect(200, this.source, "GET", "/generic/" + renamedFiles.substring("renamed:".length()) + "/docs/a.txt", this.admin, null).body());
 		assertTrue(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("releases-imported"), "the grants are imported with the new name");
+		// A grant names a user or group by name only, it is only imported for the subjects the administrator confirms
+		JsonNode unconfirmed = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\",\"repositories\":[\"releases\"]}");
+		String unconfirmedTarget = actions(unconfirmed).get("releases").substring("renamed:".length());
+		assertFalse(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("\"" + unconfirmedTarget + "\""), unconfirmed.toString());
+		assertTrue(unconfirmed.get("warnings").toString().contains("group:team"), unconfirmed.toString());
 
 		// Replace deletes what was added after the export
 		this.expect(201, this.source, "PUT", "/generic/files/later.txt", this.admin, "later");
+		// but keeps what refers to the repository from outside the archive: the membership in a virtual repository, the scoped webhooks and the grants
+		String webhook = Json.parse(this.expect(201, this.source, "POST", "/api/webhooks", this.admin,
+			"{\"repository\":\"releases\",\"url\":\"https://hooks.example.com/releases\",\"events\":[\"artifact.published\"],\"active\":false}").body()).get("id").asString();
 		// A repository of another type is not replaced
 		this.expect(204, this.source, "DELETE", "/api/repositories/swap", this.admin, null);
 		this.expect(201, this.source, "POST", "/api/repositories", this.admin, "{\"name\":\"swap\",\"type\":\"npm\"}");
-		JsonNode replaced = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"replace\",\"repositories\":[\"files\",\"swap\"]}");
+		JsonNode replaced = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"replace\",\"repositories\":[\"files\",\"swap\",\"releases\"]}");
 		assertEquals("completed", replaced.get("status").asString(), replaced.toString());
 		assertEquals("replaced:files", actions(replaced).get("files"));
+		assertEquals("replaced:releases", actions(replaced).get("releases"));
+		assertTrue(Json.parse(this.expect(200, this.source, "GET", "/api/repositories/all", this.admin, null).body()).get("members").toString().contains("\"releases\""), "the virtual repository keeps the replaced member");
+		assertEquals("releases", Json.parse(this.expect(200, this.source, "GET", "/api/webhooks/" + webhook, this.admin, null).body()).get("repository").asString());
+		assertTrue(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("\"releases\""), "the grants of the replaced repository are kept");
+		assertEquals("the jar", this.expect(200, this.source, "GET", "/maven/all/net/example/lib/1.0/lib-1.0.jar", this.admin, null).body());
+		this.expect(204, this.source, "DELETE", "/api/webhooks/" + webhook, this.admin, null);
 		assertEquals("skipped", actions(replaced).get("swap"));
 		assertEquals(404, this.send(this.source, "GET", "/generic/files/later.txt", this.admin, null).statusCode());
 		assertEquals(CONTENT, this.expect(200, this.source, "GET", "/generic/files/docs/a.txt", this.admin, null).body());
@@ -350,7 +373,8 @@ class BackupIntegrationTest {
 
 		// A full restore needs a full backup, and an instance that is not empty needs the confirmation
 		assertEquals(400, this.send(this.source, "POST", "/api/backups/" + id + "/import", this.admin, "{\"mode\":\"full\"}").statusCode());
-		JsonNode full = this.export("{\"kind\":\"full\",\"includeAudit\":false}");
+		JsonNode full = this.export("{\"kind\":\"full\",\"includeAudit\":false,\"confirmUnencrypted\":true}");
+		assertTrue(full.get("warnings").toString().contains("not encrypted"), full.toString());
 		JsonNode refused = this.importArchive(this.source, this.admin, full.get("id").asString(), "{\"mode\":\"full\"}");
 		assertEquals("failed", refused.get("status").asString());
 		assertTrue(refused.get("error").asString().contains("not empty"), refused.toString());
@@ -358,6 +382,18 @@ class BackupIntegrationTest {
 
 		this.expect(204, this.source, "DELETE", "/api/backups/" + id, this.admin, null);
 		assertEquals(404, this.send(this.source, "GET", "/api/backups/" + id, this.admin, null).statusCode());
+	}
+
+	@Test
+	void unencryptedRepositoryExportsLeaveOutUpstreamPasswords() throws Exception {
+		JsonNode plain = this.export("{\"kind\":\"repositories\",\"repositories\":[\"proxy\"]}");
+		assertTrue(plain.get("warnings").toString().contains("upstream password of the remote repository proxy"), plain.toString());
+		byte[] bytes = this.download(this.source, "/api/backups/" + plain.get("id").asString() + "/download", this.admin);
+		assertFalse(new String(bytes, StandardCharsets.ISO_8859_1).contains("upstream-secret"), "the password is not in the archive");
+		JsonNode encrypted = this.export("{\"kind\":\"repositories\",\"repositories\":[\"proxy\"],\"passphrase\":\"" + PASSPHRASE + "\"}");
+		assertFalse(encrypted.get("warnings").toString().contains("upstream password"), encrypted.toString());
+		this.expect(204, this.source, "DELETE", "/api/backups/" + plain.get("id").asString(), this.admin, null);
+		this.expect(204, this.source, "DELETE", "/api/backups/" + encrypted.get("id").asString(), this.admin, null);
 	}
 
 	@Test

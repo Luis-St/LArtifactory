@@ -82,7 +82,7 @@ public class BackupHandler {
 	@OpenApi(
 		summary = "Export the instance or repositories into the backup directory (admin)",
 		description = "The archive is written in the background, the response is the queued archive, poll GET /api/backups/{id} until its status is completed or failed. "
-			+ "A full backup holds every user, token hash, secret and the password pepper, encrypt it with a passphrase unless the backup directory is protected otherwise. "
+			+ "A full backup holds every user, token hash, secret and the password pepper, it needs a passphrase or confirmUnencrypted. "
 			+ "Recorded in the audit log",
 		operationId = "createBackup",
 		path = "/api/backups",
@@ -110,7 +110,8 @@ public class BackupHandler {
 		BackupOptions options = new BackupOptions(Objects.requireNonNullElse(body.includeAudit(), defaults.includeAudit()), Objects.requireNonNullElse(body.includeStatistics(), defaults.includeStatistics()),
 			Objects.requireNonNullElse(body.includeCache(), defaults.includeCache()), Objects.requireNonNullElse(body.includeGrants(), defaults.includeGrants()));
 		String passphrase = body.passphrase() == null || body.passphrase().isEmpty() ? null : body.passphrase();
-		BackupArchive archive = this.services.backups().export(new ExportRequest(kind, BackupManifest.FULL.equals(kind) ? List.of() : repositories, options, passphrase), principal.username());
+		BackupArchive archive = this.services.backups().export(new ExportRequest(kind, BackupManifest.FULL.equals(kind) ? List.of() : repositories, options, passphrase,
+			Boolean.TRUE.equals(body.confirmUnencrypted())), principal.username());
 		this.services.audit().record(principal.username(), AuditService.BACKUP_EXPORT, null, archive.id(), Requests.clientIp(ctx, this.services.config()),
 			"started: " + (archive.repositories().isEmpty() ? "full backup" : "repositories " + String.join(", ", archive.repositories())) + (passphrase == null ? "" : ", encrypted"));
 		ctx.status(202).json(this.response(archive));
@@ -217,7 +218,8 @@ public class BackupHandler {
 	@OpenApi(
 		summary = "Import an archive of the backup directory (admin)",
 		description = "mode full restores the whole instance from a full backup, it is meant for an empty instance and replaces a non empty one only with confirm. "
-			+ "mode repositories imports repositories of any archive, conflict decides about existing names: skip, rename (suffix -imported) or replace (same type and class only). "
+			+ "mode repositories imports repositories of any archive, conflict decides about existing names: skip, rename (suffix -imported) or replace (same type and class only), "
+			+ "grants are only imported for the users and groups of grantSubjects. "
 			+ "The import runs in the background, poll GET /api/backups/{id} for its report in lastImport. Recorded in the audit log",
 		operationId = "importBackup",
 		path = "/api/backups/{id}/import",
@@ -238,8 +240,9 @@ public class BackupHandler {
 		BackupImportRequest body = ctx.bodyAsClass(BackupImportRequest.class);
 		String mode = Objects.requireNonNullElse(body.mode(), BackupManifest.REPOSITORIES).strip();
 		List<String> repositories = Objects.requireNonNullElse(body.repositories(), List.<String>of()).stream().map(String::strip).filter(name -> !name.isEmpty()).distinct().toList();
+		List<String> grantSubjects = Objects.requireNonNullElse(body.grantSubjects(), List.<String>of()).stream().map(String::strip).filter(subject -> !subject.isEmpty()).distinct().toList();
 		ImportRequest request = new ImportRequest(mode, repositories, Objects.requireNonNullElse(body.conflict(), ImportRequest.SKIP).strip(), Objects.requireNonNullElse(body.includeGrants(), true),
-			Boolean.TRUE.equals(body.confirm()), body.passphrase() == null || body.passphrase().isEmpty() ? null : body.passphrase());
+			grantSubjects, Boolean.TRUE.equals(body.confirm()), body.passphrase() == null || body.passphrase().isEmpty() ? null : body.passphrase());
 		BackupArchive started = this.services.backups().startImport(archive.id(), request, principal.username());
 		this.services.audit().record(principal.username(), AuditService.BACKUP_IMPORT, null, archive.id(), Requests.clientIp(ctx, this.services.config()),
 			"started: " + (BackupManifest.FULL.equals(mode) ? "full restore" + (request.confirm() ? ", confirmed" : "") : "repositories " + (repositories.isEmpty() ? "all" : String.join(", ", repositories))

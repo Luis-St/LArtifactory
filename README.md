@@ -1544,7 +1544,10 @@ The rows are json and not a database dump, because a later server reads them by 
 
 The rows are read in one read only transaction with `REPEATABLE READ`, which in PostgreSQL reads every table from the snapshot of the first query.
 Uploads and deletions continue while the export runs, and the archive still holds one consistent state in which every file has its version and its blob.
+The transaction only lasts while the rows and the list of blobs are read, because an open snapshot keeps PostgreSQL from removing dead rows for the hours a large archive takes.
 Blobs never change, so reading them after the rows reads the content the rows name.
+The archive and the rows written next to it are only readable by the owner of the server process, because a full backup carries every secret of the instance.
+Files the integrity check reports as missing or damaged are listed as warnings of the export, because an import skips damaged content and the damage would otherwise only show on the restored server.
 A file deleted after the snapshot would release its blob, so the export holds the deletion of blobs until it is written, and the next maintenance run removes what was kept meanwhile.
 
 A full backup holds the repositories with their settings, members, upstream configuration and content, the users with their two-factor secrets and recovery codes,
@@ -1558,7 +1561,10 @@ The audit log and the download statistics are carried by default and can be left
 The cached content of remote repositories, their files and the cached metadata documents, is left out by default, because it can be fetched from the upstream again, and its configuration is always carried.
 
 A backup of selected repositories holds their configuration, settings, trusted keys and content, and by default the grants on them.
-A grant names its user or group, and an import skips a grant whose user or group does not exist on the importing server with a warning, because the archive carries no users.
+The manifest lists the users and groups the grants name in `grantSubjects`.
+An import only grants the users and groups the administrator selects in `grantSubjects`, because a user or group is matched by name and an `alice` of another server may be someone else here.
+The grants of other subjects and of users or groups that do not exist on the importing server are skipped with a warning.
+An archive of repositories that is not encrypted leaves out the upstream passwords of remote repositories with a warning, the importing administrator sets them again.
 A virtual repository is carried with the names of its members, a member that is neither part of the import nor exists on the importing server is left out with a warning.
 Webhooks scoped to a repository are only part of a full backup, because a webhook with its secret is configuration of the instance and not of the repository.
 
@@ -1568,18 +1574,22 @@ The key is derived with PBKDF2-HMAC-SHA256 with 600000 iterations and a random s
 A single GCM operation over the whole archive would have to be buffered completely before its tag can be checked, the segments are checked one by one while the archive is streamed,
 and the number of each segment and a flag on the last one are part of the nonce, so reordered, dropped or truncated segments are rejected.
 The passphrase is never stored, an import of an encrypted archive needs it again, and a lost passphrase can not be recovered.
-An unencrypted full backup is as sensitive as the server itself, the web ui warns about it, because the pepper and the upstream passwords are in it in plain form.
+An unencrypted full backup is as sensitive as the server itself, because the pepper and the upstream passwords are in it in plain form.
+A full backup without passphrase is therefore only written with `"confirmUnencrypted": true`, so it is never written by accident.
 
 ### Upload and import
 `POST /api/backups/upload` takes the archive as the raw body and streams it into the backup directory.
 `ARTIFACTORY_MAX_UPLOAD_SIZE_MB` does not apply, because a backup is larger than any of its artifacts, the free space of the disk of the backup directory is the limit instead.
-The upload is refused with `507` if its declared length does not fit, and an archive that is not encrypted is checked right away by reading its manifest.
+The upload is refused with `507` if its declared length does not fit, or once the written bytes reach the free space minus a reserve of 256 MiB for an upload without length.
+An archive that is not encrypted is checked right away by reading its manifest.
 An encrypted upload is checked when it is imported, or earlier with `POST /api/backups/{id}/inspect` and its passphrase, which keeps the manifest so its repositories can be selected.
 Archives of an older format version or an older schema are imported, a column the archive does not have gets its default.
 An archive of a newer format or a newer schema is refused, because its rows may need columns this server does not know, so the server has to be updated first.
 
 `POST /api/backups/{id}/import` starts an import in the background, its report appears as `lastImport` of the archive.
 The archive is read once as a stream, every blob is verified against its sha256 before it is stored, and a blob this server already stores is only verified and not written again.
+A stored blob the integrity check reports as damaged is replaced with the copy of the archive if that copy matches its digest, because that is what a restore after a damaged disk is for.
+An imported repository whose files exceed its storage quota is reported with a warning, because the rows are written without the checks of an upload.
 All rows are written in one transaction, so a failed import, a wrong passphrase or a damaged archive changes no row.
 The number of rows per table is compared with the manifest, because a tar archive that is cut off between two entries looks complete otherwise.
 A file whose blob is missing from the archive is skipped with a warning instead of being recorded without content.
@@ -1594,6 +1604,8 @@ The mode `repositories` imports repositories of any archive, all of them or thos
 - `rename` imports it as `{name}-imported`, or with a number if that name exists as well.
 - `replace` deletes the existing repository with its content and imports the one of the archive,
   but only if both have the same type and class, because clients set up for one format would break on another one, a mismatch is skipped with a reason in the report.
+  What refers to the repository from outside the archive is kept, its grants, the webhooks scoped to it and its membership in virtual repositories,
+  because the import writes the repository again under the same name.
 
 The mode `full` restores the whole instance from a full backup and replaces every repository, user, group, grant, token, webhook and setting.
 It is meant for a new, empty instance, and an instance that holds more than its initial administrator is only replaced with `"confirm": true`, because a restore by mistake would lose everything.
@@ -1609,6 +1621,7 @@ The job `backup` writes a backup into the backup directory in its interval, once
 It is disabled by default, because a backup needs as much disk as the content of the instance.
 It writes a full backup, or a backup of the repositories of `backup.repositories`, with the options `backup.include-audit`, `backup.include-statistics` and `backup.include-cache`.
 Scheduled backups are encrypted with `ARTIFACTORY_BACKUP_PASSPHRASE` if it is set, the passphrase is an environment variable and not a runtime setting, because a setting would store it in the database it protects.
+Without it the summary of every run warns that the backup is not encrypted.
 Exports, uploads and imports are never deleted by the job, only the oldest scheduled backups.
 The backup directory should be on another disk or be copied off the server, because a backup on the disk of the storage is lost with it.
 

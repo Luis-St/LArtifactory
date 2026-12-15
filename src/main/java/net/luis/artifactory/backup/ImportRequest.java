@@ -13,10 +13,13 @@ import java.util.Objects;
  * @param repositories The repositories of the archive to import, empty for all of them
  * @param conflict {@link #SKIP}, {@link #RENAME} or {@link #REPLACE}, what happens to a repository whose name exists on this server
  * @param includeGrants Whether the grants of the imported repositories are imported, grants of users or groups that do not exist are skipped
+ * @param grantSubjects The users and groups whose grants are imported, {@code user:<name>} or {@code group:<name>}, the grants of others are skipped,
+ *                      because a user or group of another server is matched by name only and may be someone else here
  * @param confirm Whether a full restore may replace an instance that is not empty
  * @param passphrase The passphrase of an encrypted archive, it is only used for this import and never stored
  */
-public record ImportRequest(@NonNull String mode, @NonNull List<String> repositories, @NonNull String conflict, boolean includeGrants, boolean confirm, @Nullable String passphrase) {
+public record ImportRequest(@NonNull String mode, @NonNull List<String> repositories, @NonNull String conflict, boolean includeGrants, @NonNull List<String> grantSubjects, boolean confirm,
+							@Nullable String passphrase) {
 
 	public static final String SKIP = "skip";
 	/**
@@ -34,5 +37,6 @@ public record ImportRequest(@NonNull String mode, @NonNull List<String> reposito
 		Objects.requireNonNull(mode, "Mode must not be null");
 		Objects.requireNonNull(conflict, "Conflict must not be null");
 		repositories = List.copyOf(Objects.requireNonNullElse(repositories, List.of()));
+		grantSubjects = List.copyOf(Objects.requireNonNullElse(grantSubjects, List.of()));
 	}
 }

@@ -206,15 +206,44 @@ public class RepositoryService {
 	 * @return The number of deleted repositories
 	 */
 	public int delete(@NonNull UnitOfWork work, @NonNull String name) throws SqlException {
+		return this.delete(work, name, null, false);
+	}
+	
+	/**
+	 * Deletes a repository that an import replaces with the repository of the same name of an archive, in the transaction of the import.<br>
+	 * What refers to the repository from outside the archive is kept, because the import writes the repository again under the same name:
+	 * its membership in the virtual repositories the import does not write, the webhooks scoped to it and its grants unless the import brings grants of its own.<br>
+	 *
+	 * @param imported The repositories the import writes, their rows come from the archive
+	 * @param keepGrants Whether the grants of the repository are kept
+	 * @return The number of deleted repositories
+	 */
+	public int deleteReplaced(@NonNull UnitOfWork work, @NonNull String name, @NonNull Collection<String> imported, boolean keepGrants) throws SqlException {
+		return this.delete(work, name, imported, keepGrants);
+	}
+	
+	/**
+	 * @param imported The repositories an import writes if the references from outside of it are kept, null to delete every reference
+	 */
+	private int delete(@NonNull UnitOfWork work, @NonNull String name, @Nullable Collection<String> imported, boolean keepGrants) throws SqlException {
 		work.removed(work.sql().from(FILES).select().where(Sql.equalTo(FILE_REPOSITORY, name)).fetch());
 		work.sql().from(FILES).delete().where(Sql.equalTo(FILE_REPOSITORY, name)).execute();
 		work.sql().from(PACKAGE_VERSIONS).delete().where(Sql.equalTo(VERSION_REPOSITORY, name)).execute();
 		work.sql().from(DIST_TAGS).delete().where(Sql.equalTo(TAG_REPOSITORY, name)).execute();
-		work.sql().from(GRANTS).delete().where(Sql.equalTo(GRANT_REPOSITORY, name)).execute();
+		if (!keepGrants) {
+			work.sql().from(GRANTS).delete().where(Sql.equalTo(GRANT_REPOSITORY, name)).execute();
+		}
 		work.sql().from(REMOTE_REPOSITORIES).delete().where(Sql.equalTo(REMOTE_REPOSITORY, name)).execute();
 		work.sql().from(REMOTE_METADATA).delete().where(Sql.equalTo(METADATA_REPOSITORY, name)).execute();
 		// Remove the repository both as a virtual repository and as a member of other virtual repositories
-		work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
+		if (imported == null) {
+			work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.anyOf(Sql.equalTo(VIRTUAL_REPOSITORY, name), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
+		} else {
+			work.sql().from(VIRTUAL_MEMBERS).delete().where(Sql.equalTo(VIRTUAL_REPOSITORY, name)).execute();
+			for (String repository : imported) {
+				work.sql().from(VIRTUAL_MEMBERS).delete().where(SqlCondition.allOf(Sql.equalTo(VIRTUAL_REPOSITORY, repository), Sql.equalTo(VIRTUAL_MEMBER, name))).execute();
+			}
+		}
 		work.sql().from(REPOSITORY_KINDS).delete().where(Sql.equalTo(KIND_REPOSITORY, name)).execute();
 		// Settings, statistics and documents would otherwise apply again to a new repository of the same name
 		this.settings.delete(work.sql(), name);
@@ -223,6 +252,9 @@ public class RepositoryService {
 		this.signatures.delete(work.sql(), name);
 		IntegrityService.delete(work.sql(), name);
 		VulnerabilityService.delete(work.sql(), name);
+		if (imported != null) {
+			return work.sql().from(REPOSITORIES).delete().where(Sql.equalTo(REPOSITORY_NAME, name)).execute();
+		}
 		// Webhooks scoped to the repository would otherwise apply again to a new repository of the same name
 		for (String webhook : work.sql().from(WEBHOOKS).select(WEBHOOK_ID).where(Sql.equalTo(WEBHOOK_REPOSITORY, name)).fetch()) {
 			work.sql().from(WEBHOOK_DELIVERIES).delete().where(Sql.equalTo(DELIVERY_WEBHOOK, webhook)).execute();

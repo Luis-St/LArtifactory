@@ -13,8 +13,9 @@ import java.util.Objects;
  * @param repositories The repositories of an export of repositories
  * @param options The optional parts
  * @param passphrase The passphrase the archive is encrypted with, null for an archive that is not encrypted
+ * @param confirmUnencrypted Whether a full backup is written without a passphrase, it carries every secret of the instance, so this has to be confirmed
  */
-public record ExportRequest(@NonNull String kind, @NonNull List<String> repositories, @NonNull BackupOptions options, @Nullable String passphrase) {
+public record ExportRequest(@NonNull String kind, @NonNull List<String> repositories, @NonNull BackupOptions options, @Nullable String passphrase, boolean confirmUnencrypted) {
 
 	public ExportRequest {
 		Objects.requireNonNull(kind, "Kind must not be null");

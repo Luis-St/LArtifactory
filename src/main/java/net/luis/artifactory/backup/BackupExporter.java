@@ -14,11 +14,14 @@ import net.luis.utils.io.database.transaction.SqlPropagation;
 import net.luis.utils.io.database.transaction.SqlTransaction;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -28,6 +31,7 @@ import java.util.function.BooleanSupplier;
  * <p>
  *     The rows are read in one read only transaction with {@code REPEATABLE READ}, which in PostgreSQL reads every table from the snapshot of its first query,
  *     so uploads and deletions continue while the export runs and the archive still holds a consistent state: every file of the archive has its version and its blob.
+ *     The transaction only lasts while the rows and the list of blobs are read, the blobs are written afterward.
  *     Blobs are content addressed and never change, so reading them later than the rows reads the content the rows name.
  *     A file deleted after the snapshot would release its blob though, so the export {@linkplain BlobStore#hold() holds} the deletion of blobs until it is written.
  * </p>
@@ -41,6 +45,10 @@ import java.util.function.BooleanSupplier;
 final class BackupExporter {
 
 	private static final int FETCH_SIZE = 1000;
+	/**
+	 * How long an export holds the deletion of blobs at most, longer than any export is expected to take.<br>
+	 */
+	private static final Duration HOLD_DEADLINE = Duration.ofDays(2);
 	private final SqlDatabase database;
 	private final BlobStore blobs;
 	private final Pepper pepper;
@@ -85,6 +93,12 @@ final class BackupExporter {
 
 	/**
 	 * Writes the archive to the target, encrypted if the request has a passphrase.<br>
+	 * <p>
+	 *     The rows, the list of blobs, the grants and the open integrity problems are read in the snapshot, which takes little time,
+	 *     then the transaction ends and the blobs are written while the {@linkplain BlobStore#hold() hold} keeps them,
+	 *     so the snapshot does not stay open for the hours a large archive takes, PostgreSQL could not remove dead rows meanwhile.
+	 *     The archive and the rows next to it are only readable by the owner, a full backup carries every secret of the instance.
+	 * </p>
 	 *
 	 * @param work A directory for the rows of the tables, it is deleted afterward
 	 * @param warnings Receives what the export skipped
@@ -95,54 +109,63 @@ final class BackupExporter {
 	@NonNull
 	BackupManifest export(@NonNull ExportRequest request, @Nullable String actor, @NonNull Path target, @NonNull Path work, @NonNull Progress progress, @NonNull Warnings warnings,
 						  @NonNull BooleanSupplier cancelled) throws Exception {
-		Files.createDirectories(work);
-		try (BlobStore.Hold _ = this.blobs.hold();
-			 SqlTransaction transaction = this.database.beginReadOnlyTransaction(SqlIsolationLevel.REPEATABLE_READ, SqlPropagation.REQUIRES_NEW)) {
-			Connection connection = transaction.getConnection();
+		createPrivateDirectory(work);
+		try (BlobStore.Hold _ = this.blobs.hold("backup export", HOLD_DEADLINE)) {
 			progress.phase("tables");
 			Instant createdAt = Instant.now();
-			List<BackupManifest.Archived> repositories = repositories(connection);
-			if (!request.full()) {
-				Set<String> requested = new LinkedHashSet<>(request.repositories());
-				for (String name : requested) {
-					if (repositories.stream().noneMatch(repository -> repository.name().equals(name))) {
-						throw new IllegalArgumentException("No such repository: " + name);
-					}
-				}
-				repositories = repositories.stream().filter(repository -> requested.contains(repository.name())).toList();
-			}
 			BackupOptions options = request.options();
-			List<String> names = repositories.stream().map(BackupManifest.Archived::name).toList();
-			// A remote repository only carries its cached content with the cache option, its configuration is always carried
-			List<String> contentNames = repositories.stream().filter(repository -> options.includeCache() || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::name).toList();
-			boolean allContent = request.full() && options.includeCache();
-
 			Map<String, Long> counts = new LinkedHashMap<>();
 			Map<String, Path> dumps = new LinkedHashMap<>();
+			List<BackupManifest.Archived> repositories;
+			List<String> grantSubjects;
 			long dataBytes = 0;
-			for (BackupTable table : BackupTable.ALL) {
-				if (!table.includedIn(request.full(), options)) {
-					continue;
+			long[] blobStats;
+			Path blobList = work.resolve("blobs.list");
+			try (SqlTransaction transaction = this.database.beginReadOnlyTransaction(SqlIsolationLevel.REPEATABLE_READ, SqlPropagation.REQUIRES_NEW)) {
+				Connection connection = transaction.getConnection();
+				repositories = repositories(connection);
+				if (!request.full()) {
+					Set<String> requested = new LinkedHashSet<>(request.repositories());
+					for (String name : requested) {
+						if (repositories.stream().noneMatch(repository -> repository.name().equals(name))) {
+							throw new IllegalArgumentException("No such repository: " + name);
+						}
+					}
+					repositories = repositories.stream().filter(repository -> requested.contains(repository.name())).toList();
 				}
-				List<String> filter;
-				if (table.repositoryColumn() == null || table.instance()) {
-					filter = null;
-				} else if (table.content()) {
-					filter = allContent ? null : contentNames;
-				} else {
-					filter = request.full() ? null : names;
+				List<String> names = repositories.stream().map(BackupManifest.Archived::name).toList();
+				// A remote repository only carries its cached content with the cache option, its configuration is always carried
+				List<String> contentNames = repositories.stream().filter(repository -> options.includeCache() || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::name).toList();
+				boolean allContent = request.full() && options.includeCache();
+				// The upstream passwords of an archive of repositories that is not encrypted are left out, the importing administrator sets them again
+				boolean stripPasswords = !request.full() && request.passphrase() == null;
+				for (BackupTable table : BackupTable.ALL) {
+					if (!table.includedIn(request.full(), options)) {
+						continue;
+					}
+					List<String> filter;
+					if (table.repositoryColumn() == null || table.instance()) {
+						filter = null;
+					} else if (table.content()) {
+						filter = allContent ? null : contentNames;
+					} else {
+						filter = request.full() ? null : names;
+					}
+					Path dump = work.resolve(table.name() + ".jsonl");
+					counts.put(table.name(), this.dump(connection, table, filter, dump, stripPasswords && "remote_repositories".equals(table.name()) ? warnings : null));
+					dumps.put(table.name(), dump);
+					dataBytes += Files.size(dump);
+					if (cancelled.getAsBoolean()) {
+						throw new InterruptedException("The export was cancelled");
+					}
 				}
-				Path dump = work.resolve(table.name() + ".jsonl");
-				counts.put(table.name(), this.dump(connection, table, filter, dump));
-				dumps.put(table.name(), dump);
-				dataBytes += Files.size(dump);
-				if (cancelled.getAsBoolean()) {
-					throw new InterruptedException("The export was cancelled");
-				}
+				grantSubjects = BackupTable.ACCESS_GRANTS.includedIn(request.full(), options) ? grantSubjects(connection, request.full() ? null : names) : List.of();
+				List<String> blobFilter = allContent ? null : contentNames;
+				blobStats = this.blobStats(connection, blobFilter);
+				this.listBlobs(connection, blobFilter, blobList);
+				this.warnIntegrityProblems(connection, blobFilter, warnings);
 			}
 
-			List<String> blobFilter = allContent ? null : contentNames;
-			long[] blobStats = this.blobStats(connection, blobFilter);
 			Map<String, byte[]> secrets = new LinkedHashMap<>();
 			if (request.full()) {
 				secrets.put("pepper", (Base64.getEncoder().encodeToString(this.pepper.secret()) + "\n").getBytes(StandardCharsets.US_ASCII));
@@ -154,13 +177,16 @@ final class BackupExporter {
 						warnings.add("The " + purpose.label() + " signing key is configured with " + purpose.keyVariable() + " and not part of the backup, configure it on the restored server as well");
 					}
 				}
+				if (request.passphrase() == null) {
+					warnings.add("The full backup is not encrypted, it carries the password pepper, the signing keys and the upstream passwords, protect it like the server itself");
+				}
 			}
 			BackupManifest manifest = new BackupManifest(BackupManifest.FORMAT, Application.VERSION, schemaVersion(), createdAt, actor, request.full() ? BackupManifest.FULL : BackupManifest.REPOSITORIES,
-				repositories, options, counts, blobStats[0], blobStats[1], List.copyOf(secrets.keySet()));
+				repositories, options, counts, blobStats[0], blobStats[1], List.copyOf(secrets.keySet()), grantSubjects);
 			progress.total(blobStats[1] + dataBytes);
 
 			long modified = createdAt.getEpochSecond();
-			try (OutputStream file = new BufferedOutputStream(Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), 1024 * 1024);
+			try (OutputStream file = new BufferedOutputStream(createPrivateFile(target), 1024 * 1024);
 				 OutputStream output = request.passphrase() == null ? file : BackupCipher.encrypt(file, request.passphrase());
 				 TarWriter tar = new TarWriter(output)) {
 				tar.file(BackupManifest.ENTRY, Json.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest), modified);
@@ -168,7 +194,7 @@ final class BackupExporter {
 					tar.file("secrets/" + secret.getKey(), secret.getValue(), modified);
 				}
 				progress.phase("blobs");
-				this.writeBlobs(connection, blobFilter, tar, modified, progress, warnings, cancelled);
+				this.writeBlobs(blobList, tar, modified, progress, warnings, cancelled);
 				progress.phase("data");
 				for (Map.Entry<String, Path> dump : dumps.entrySet()) {
 					long size = Files.size(dump.getValue());
@@ -185,32 +211,109 @@ final class BackupExporter {
 	}
 
 	/**
+	 * Creates a file that only its owner can read and write, on file systems with posix permissions, it must not exist yet.<br>
+	 */
+	@NonNull
+	static OutputStream createPrivateFile(@NonNull Path file) throws IOException {
+		if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+			return Files.newOutputStream(file, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+		}
+		return Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+	}
+
+	/**
+	 * Creates a directory that only its owner can read, on file systems with posix permissions, and its missing parents.<br>
+	 */
+	static void createPrivateDirectory(@NonNull Path directory) throws IOException {
+		if (Files.exists(directory)) {
+			return;
+		}
+		if (directory.getParent() != null) {
+			Files.createDirectories(directory.getParent());
+		}
+		if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+		} else {
+			Files.createDirectory(directory);
+		}
+	}
+
+	/**
 	 * Writes the rows of a table to a file, one json object per line.<br>
 	 *
 	 * @param repositories The repositories whose rows are written, null for all rows
+	 * @param stripPasswords Receives a warning for every password that is left out, null to write the passwords
 	 * @return The number of rows
 	 */
-	private long dump(@NonNull Connection connection, @NonNull BackupTable table, @Nullable List<String> repositories, @NonNull Path file) throws SQLException, IOException {
+	private long dump(@NonNull Connection connection, @NonNull BackupTable table, @Nullable List<String> repositories, @NonNull Path file, @Nullable Warnings stripPasswords) throws SQLException, IOException {
 		String sql = "SELECT * FROM " + BackupRows.quote(table.name());
 		if (repositories != null) {
 			sql += " WHERE " + BackupRows.quote(Objects.requireNonNull(table.repositoryColumn())) + " = ANY(?)";
 		}
 		long count = 0;
 		try (PreparedStatement statement = connection.prepareStatement(sql);
-			 Writer writer = new BufferedWriter(new OutputStreamWriter(Files.newOutputStream(file), StandardCharsets.UTF_8))) {
+			 Writer writer = new BufferedWriter(new OutputStreamWriter(createPrivateFile(file), StandardCharsets.UTF_8))) {
 			statement.setFetchSize(FETCH_SIZE);
 			if (repositories != null) {
 				statement.setArray(1, connection.createArrayOf("varchar", repositories.toArray()));
 			}
 			try (ResultSet result = statement.executeQuery()) {
 				while (result.next()) {
-					writer.write(Json.MAPPER.writeValueAsString(BackupRows.read(result)));
+					ObjectNode row = BackupRows.read(result);
+					if (stripPasswords != null && row.hasNonNull("password")) {
+						row.putNull("password");
+						stripPasswords.add("The upstream password of the remote repository " + row.path("repository").asString("") + " was left out of the archive, it is not encrypted, "
+							+ "set the password again after the import");
+					}
+					writer.write(Json.MAPPER.writeValueAsString(row));
 					writer.write('\n');
 					count++;
 				}
 			}
 		}
 		return count;
+	}
+
+	/**
+	 * The users and groups the grants of the repositories name, as {@code user:<name>} and {@code group:<name>}, so an import can ask which of them to grant.<br>
+	 *
+	 * @param repositories The repositories, null for all
+	 */
+	@NonNull
+	private static List<String> grantSubjects(@NonNull Connection connection, @Nullable List<String> repositories) throws SQLException {
+		String sql = "SELECT DISTINCT subject_type, subject FROM access_grants" + (repositories == null ? "" : " WHERE repository = ANY(?)") + " ORDER BY subject_type, subject";
+		List<String> subjects = new ArrayList<>();
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
+			if (repositories != null) {
+				statement.setArray(1, connection.createArrayOf("varchar", repositories.toArray()));
+			}
+			try (ResultSet result = statement.executeQuery()) {
+				while (result.next()) {
+					subjects.add(result.getString(1) + ":" + result.getString(2));
+				}
+			}
+		}
+		return subjects;
+	}
+
+	/**
+	 * Warns about the files of the archive the integrity check found missing or damaged, their content is exported as it is stored,
+	 * an import skips a damaged blob, so the damage would otherwise only show in the restored instance.<br>
+	 */
+	private void warnIntegrityProblems(@NonNull Connection connection, @Nullable List<String> repositories, @NonNull Warnings warnings) throws SQLException {
+		String sql = "SELECT repository, path, kind FROM integrity_problems" + (repositories == null ? "" : " WHERE repository = ANY(?)") + " ORDER BY repository, path";
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
+			if (repositories != null) {
+				statement.setArray(1, connection.createArrayOf("varchar", repositories.toArray()));
+			}
+			try (ResultSet result = statement.executeQuery()) {
+				while (result.next()) {
+					warnings.add("The integrity check reports the file " + result.getString(2) + " of " + result.getString(1) + " as " + result.getString(3).toLowerCase(Locale.ROOT)
+						+ ", the archive carries it as stored and an import skips damaged content, repair it first");
+				}
+			}
+		}
 	}
 
 	@NonNull
@@ -233,36 +336,49 @@ final class BackupExporter {
 		}
 	}
 
-	private void writeBlobs(@NonNull Connection connection, @Nullable List<String> repositories, @NonNull TarWriter tar, long modified, @NonNull Progress progress, @NonNull Warnings warnings,
-							@NonNull BooleanSupplier cancelled) throws Exception {
-		try (PreparedStatement statement = connection.prepareStatement(blobQuery(repositories) + " ORDER BY sha256")) {
+	/**
+	 * Writes the distinct blobs of the snapshot to a file, one {@code <sha256> <size>} per line, so they are written after the snapshot ended.<br>
+	 */
+	private void listBlobs(@NonNull Connection connection, @Nullable List<String> repositories, @NonNull Path file) throws SQLException, IOException {
+		try (PreparedStatement statement = connection.prepareStatement(blobQuery(repositories) + " ORDER BY sha256");
+			 Writer writer = new BufferedWriter(new OutputStreamWriter(createPrivateFile(file), StandardCharsets.US_ASCII))) {
 			statement.setFetchSize(FETCH_SIZE);
 			if (repositories != null) {
 				statement.setArray(1, connection.createArrayOf("varchar", repositories.toArray()));
 			}
 			try (ResultSet result = statement.executeQuery()) {
 				while (result.next()) {
-					if (cancelled.getAsBoolean()) {
-						throw new InterruptedException("The export was cancelled");
-					}
-					String sha256 = result.getString(1);
-					long size;
-					try {
-						// The size of a tar entry precedes its content, a blob of a remote storage location is downloaded to a local file first
-						size = this.blobs.withLocalFile(sha256, path -> {
-							long length = Files.size(path);
-							try (InputStream input = Files.newInputStream(path)) {
-								tar.file("blobs/" + sha256, length, modified, input);
-							}
-							return length;
-						});
-					} catch (NoSuchFileException e) {
-						warnings.add("The blob " + sha256 + " is missing from the storage, its files are exported without content");
-						progress.add(result.getLong(2));
-						continue;
-					}
-					progress.add(size);
+					writer.write(result.getString(1) + " " + result.getLong(2) + "\n");
 				}
+			}
+		}
+	}
+
+	private void writeBlobs(@NonNull Path list, @NonNull TarWriter tar, long modified, @NonNull Progress progress, @NonNull Warnings warnings, @NonNull BooleanSupplier cancelled) throws Exception {
+		try (BufferedReader reader = Files.newBufferedReader(list, StandardCharsets.US_ASCII)) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				if (cancelled.getAsBoolean()) {
+					throw new InterruptedException("The export was cancelled");
+				}
+				int space = line.indexOf(' ');
+				String sha256 = line.substring(0, space);
+				long size;
+				try {
+					// The size of a tar entry precedes its content, a blob of a remote storage location is downloaded to a local file first
+					size = this.blobs.withLocalFile(sha256, path -> {
+						long length = Files.size(path);
+						try (InputStream input = Files.newInputStream(path)) {
+							tar.file("blobs/" + sha256, length, modified, input);
+						}
+						return length;
+					});
+				} catch (NoSuchFileException e) {
+					warnings.add("The blob " + sha256 + " is missing from the storage, its files are exported without content");
+					progress.add(Long.parseLong(line.substring(space + 1)));
+					continue;
+				}
+				progress.add(size);
 			}
 		}
 	}

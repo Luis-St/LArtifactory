@@ -11,6 +11,8 @@ import java.util.List;
  * @param repositories The repositories of the archive to import, all of them if empty
  * @param conflict {@code skip} (default), {@code rename} or {@code replace}, what happens to a repository whose name exists
  * @param includeGrants Whether the grants of the imported repositories are imported, true by default
+ * @param grantSubjects The users and groups whose grants are imported, {@code user:<name>} or {@code group:<name>} as the manifest of the archive lists them in grantSubjects,
+ *                      grants of others are skipped, a name of another server may be someone else here
  * @param confirm Required for a full restore of an instance that holds more than its initial administrator, the restore replaces everything
  * @param passphrase The passphrase of an encrypted archive
  */
@@ -19,6 +21,7 @@ public record BackupImportRequest(
 	@Nullable List<String> repositories,
 	@Nullable String conflict,
 	@Nullable Boolean includeGrants,
+	@Nullable List<String> grantSubjects,
 	@Nullable Boolean confirm,
 	@Nullable String passphrase
 ) {}

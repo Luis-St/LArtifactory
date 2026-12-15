@@ -23,6 +23,10 @@ import java.util.Optional;
 public record BackupTable(@NonNull String name, @Nullable String repositoryColumn, boolean instance, boolean content, @Nullable Part part) {
 
 	/**
+	 * The grants of the repositories, an import only grants the users and groups the administrator confirms.<br>
+	 */
+	public static final BackupTable ACCESS_GRANTS = configuration("access_grants", "repository", Part.GRANTS);
+	/**
 	 * The tables of a backup in the order of a restore.<br>
 	 */
 	public static final List<BackupTable> ALL = List.of(
@@ -38,7 +42,7 @@ public record BackupTable(@NonNull String name, @Nullable String repositoryColum
 		configuration("remote_repositories", "repository", null),
 		configuration("virtual_members", "repository", null),
 		configuration("repository_settings", "repository", null),
-		configuration("access_grants", "repository", Part.GRANTS),
+		ACCESS_GRANTS,
 		configuration("trusted_keys", "repository", null),
 		new BackupTable("webhooks", "repository", true, false, null),
 		content("package_versions", null),

@@ -23,6 +23,7 @@ import java.util.Objects;
  * @param blobs The number of blobs, every content is stored once however many files share it
  * @param blobBytes The size of the blobs
  * @param secrets The secrets of a full backup below {@code secrets/}: {@code pepper} and the generated signing keys
+ * @param grantSubjects The users and groups the grants of the archive name, {@code user:<name>} or {@code group:<name>}, empty for an archive without grants or of an older server
  */
 public record BackupManifest(
 	int format,
@@ -36,7 +37,8 @@ public record BackupManifest(
 	@NonNull Map<String, Long> tables,
 	long blobs,
 	long blobBytes,
-	@NonNull List<String> secrets
+	@NonNull List<String> secrets,
+	@NonNull List<String> grantSubjects
 ) {
 
 	/**
@@ -56,6 +58,7 @@ public record BackupManifest(
 		options = Objects.requireNonNullElse(options, BackupOptions.DEFAULT);
 		tables = Map.copyOf(Objects.requireNonNullElse(tables, Map.of()));
 		secrets = List.copyOf(Objects.requireNonNullElse(secrets, List.of()));
+		grantSubjects = List.copyOf(Objects.requireNonNullElse(grantSubjects, List.of()));
 	}
 
 	public boolean full() {

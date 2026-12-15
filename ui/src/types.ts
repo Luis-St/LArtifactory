@@ -430,6 +430,8 @@ export interface BackupManifest {
 	blobs: number;
 	blobBytes: number;
 	secrets: string[];
+	/** The users and groups the grants of the archive name, `user:<name>` or `group:<name>`. */
+	grantSubjects?: string[];
 }
 
 export interface ImportReport {
