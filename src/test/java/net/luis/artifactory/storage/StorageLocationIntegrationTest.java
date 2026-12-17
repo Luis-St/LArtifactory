@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
 
@@ -104,6 +105,21 @@ class StorageLocationIntegrationTest {
 		// Deleting the location removes its own marker
 		this.storage.delete(location.id());
 		assertFalse(Files.exists(directory.resolve("fresh").resolve(StorageBackend.MARKER_FILE)));
+	}
+
+	@Test
+	void everyLocationIsTestedAgainAfterARestart() throws Exception {
+		StorageLocationEntity location = this.location("restarted");
+		try (StorageService restarted = new StorageService(this.database, directory.resolve("data"))) {
+			restarted.load();
+			assertNull(restarted.lastTest(location.id()), "test results are not kept over a restart");
+			Map<String, StorageService.TestResult> results = restarted.testAll();
+			assertTrue(results.get(location.id()).success(), results.toString());
+			assertTrue(Objects.requireNonNull(restarted.lastTest(StorageService.DEFAULT_LOCATION)).success());
+			assertEquals(StorageService.MarkerState.VERIFIED, Objects.requireNonNull(restarted.lastMarkerCheck(location.id())).state());
+		} finally {
+			this.storage.delete(location.id());
+		}
 	}
 
 	@Test

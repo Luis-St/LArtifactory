@@ -187,6 +187,8 @@ public class Application {
 		Javalin app = createApp(services, databaseProvider, dispatcher).start(serverConfig.port());
 		LOGGER.info("LArtifactory started on port {}", app.port());
 		services.scheduler().start();
+		// The test results of the locations are kept in memory, a remote location gets its marker checked by its test, an unreachable server only delays its own result
+		Thread.ofVirtual().name("storage-test").start(storage::testAll);
 		storageMigrations.resumeInterrupted();
 		return new Server(app, databaseProvider, services);
 	}

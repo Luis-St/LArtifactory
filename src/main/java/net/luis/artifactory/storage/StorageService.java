@@ -616,6 +616,26 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	}
 
 	/**
+	 * Tests every location one after the other, called once in the background after the start.<br>
+	 * The results of tests are only kept in memory, without this every location would show as untested after a restart,
+	 * and a remote location could not become the write target or the target of a migration until an administrator tested it again, its marker is only checked by a test.
+	 *
+	 * @return The results by location id
+	 */
+	@NonNull
+	public Map<String, TestResult> testAll() {
+		Map<String, TestResult> results = new LinkedHashMap<>();
+		for (StorageLocationEntity location : this.list()) {
+			TestResult result = this.test(location.id());
+			if (!result.success()) {
+				LOGGER.warn("The test of storage location {} failed: {}", location.name(), result.message());
+			}
+			results.put(location.id(), result);
+		}
+		return results;
+	}
+
+	/**
 	 * Writes, reads back and deletes a probe file in a location and keeps the result as the health of the location.<br>
 	 */
 	@NonNull

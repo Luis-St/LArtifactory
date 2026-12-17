@@ -260,7 +260,9 @@ The path, host, user and base directory of a location that holds blobs can not c
 a new location is created and the blobs are migrated to it instead.
 A location that is the target of a migration stays `active` until the migration ended, because the migration writes to it.
 Locations are managed on the storage page of the web ui or through `/api/storage/locations`, all changes are recorded in the audit log.
-A test (`POST /api/storage/locations/{id}/test`) writes, reads back and deletes a probe file, its result is shown as the health of the location until the next test or restart.
+A test (`POST /api/storage/locations/{id}/test`) writes, reads back and deletes a probe file, its result is shown as the health of the location until the next test.
+Every location is tested once in the background after the start, because the results are kept in memory and the marker of a remote location is only checked by a test,
+so a remote location would otherwise not be accepted as write target or migration target after a restart until an administrator tested it by hand.
 The list of locations shows the number and size of their blobs and, where the location can tell, the free and total space.
 
 Every location has a random marker id, stored with the location and written to the file `.lartifactory-location` in its root when it is created or first used.
