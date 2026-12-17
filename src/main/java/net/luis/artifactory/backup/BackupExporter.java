@@ -49,6 +49,10 @@ final class BackupExporter {
 	 * How long an export holds the deletion of blobs at most, longer than any export is expected to take.<br>
 	 */
 	private static final Duration HOLD_DEADLINE = Duration.ofDays(2);
+	/**
+	 * Space an export leaves free on the disk of the backup directory, the same reserve as an upload, so a backup never fills the disk the server writes to.<br>
+	 */
+	static final long SPACE_RESERVE = 256L * 1024 * 1024;
 	private final SqlDatabase database;
 	private final BlobStore blobs;
 	private final Pepper pepper;
@@ -183,6 +187,8 @@ final class BackupExporter {
 			}
 			BackupManifest manifest = new BackupManifest(BackupManifest.FORMAT, Application.VERSION, schemaVersion(), createdAt, actor, request.full() ? BackupManifest.FULL : BackupManifest.REPOSITORIES,
 				repositories, options, counts, blobStats[0], blobStats[1], List.copyOf(secrets.keySet()), grantSubjects);
+			// The rows are already written next to the archive, the archive needs their size once more and the size of the blobs
+			requireSpace(blobStats[1] + dataBytes, Files.getFileStore(work).getUsableSpace());
 			progress.total(blobStats[1] + dataBytes);
 
 			long modified = createdAt.getEpochSecond();
@@ -207,6 +213,44 @@ final class BackupExporter {
 			return manifest;
 		} finally {
 			deleteDirectory(work);
+		}
+	}
+
+	/**
+	 * Refuses an export that does not fit on the disk of the backup directory, it would fail after hours of writing and leave the disk full meanwhile.<br>
+	 *
+	 * @param needed The bytes the archive needs
+	 * @param usable The free bytes of the disk
+	 * @throws IOException If the archive and the reserve do not fit
+	 */
+	static void requireSpace(long needed, long usable) throws IOException {
+		if (needed > usable - SPACE_RESERVE) {
+			throw new IOException("The archive needs about " + needed + " bytes, the disk of the backup directory has " + Math.max(0, usable - SPACE_RESERVE)
+				+ " bytes available, free space or move ARTIFACTORY_BACKUP_PATH to a larger disk");
+		}
+	}
+
+	/**
+	 * The size of the blobs an export would write, so the space it needs is known before it is started.<br>
+	 *
+	 * @return The number and the size of the blobs
+	 * @throws IllegalArgumentException If a requested repository does not exist
+	 */
+	long @NonNull [] estimate(@NonNull ExportRequest request) throws Exception {
+		try (SqlTransaction transaction = this.database.beginReadOnlyTransaction(SqlIsolationLevel.REPEATABLE_READ, SqlPropagation.REQUIRES_NEW)) {
+			Connection connection = transaction.getConnection();
+			List<BackupManifest.Archived> repositories = repositories(connection);
+			if (!request.full()) {
+				for (String name : request.repositories()) {
+					if (repositories.stream().noneMatch(repository -> repository.name().equals(name))) {
+						throw new IllegalArgumentException("No such repository: " + name);
+					}
+				}
+				repositories = repositories.stream().filter(repository -> request.repositories().contains(repository.name())).toList();
+			}
+			boolean cache = request.options().includeCache();
+			List<String> contentNames = repositories.stream().filter(repository -> cache || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::name).toList();
+			return this.blobStats(connection, request.full() && cache ? null : contentNames);
 		}
 	}
 

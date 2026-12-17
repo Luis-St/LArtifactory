@@ -7,7 +7,7 @@ import {Artifacts} from './pages/Artifacts';
 import {Audit} from './pages/Audit';
 import {Groups} from './pages/Groups';
 import {Integrity} from './pages/Integrity';
-import {Backup} from './pages/Backup';
+import {BackupAutomatic, BackupImport, BackupManual} from './pages/Backup';
 import {Login} from './pages/Login';
 import {Overview} from './pages/Overview';
 import {PackageDetail} from './pages/PackageDetail';
@@ -93,7 +93,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			page = <Redirect to={href('storage', 'integrity')} params={params}/>;
 			break;
 		case 'backup':
-			page = admin ? <Backup/> : null;
+			// The backup page was split into sub pages, the old address opens the manual backups
+			page = !admin ? null : id === 'manual' ? <BackupManual/> : id === 'import' ? <BackupImport/> : id === 'automatic' ? <BackupAutomatic/>
+				: id ? null : <Redirect to={href('backup', 'manual')} params={params}/>;
 			break;
 		case 'users':
 			page = admin ? <Users/> : null;

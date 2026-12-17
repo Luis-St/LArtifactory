@@ -81,6 +81,7 @@ public class AuditService {
 	public static final String BACKUP_EXPORT = "backup.export";
 	public static final String BACKUP_IMPORT = "backup.import";
 	public static final String BACKUP_UPLOAD = "backup.upload";
+	public static final String BACKUP_VERIFY = "backup.verify";
 	public static final String BACKUP_DOWNLOAD = "backup.download";
 	public static final String BACKUP_DELETE = "backup.delete";
 	//endregion

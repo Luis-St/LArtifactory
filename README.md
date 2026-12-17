@@ -1385,8 +1385,10 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET` `DELETE`         | `/api/backups/{id}`                           | Get an archive with its progress and the report of its last import / delete it (admin)    |
 | `GET`                  | `/api/backups/{id}/download`                  | Download an archive (admin, or a ticket of `/api/downloads`)                              |
 | `POST`                 | `/api/backups/upload`                         | Upload an archive as the raw body (admin)                                                 |
+| `POST`                 | `/api/backups/estimate`                       | Size of the blobs of an export and the free space of the backup directory (admin)         |
 | `POST`                 | `/api/backups/{id}/inspect`                   | Read the manifest of an encrypted archive with its passphrase (admin)                     |
 | `POST`                 | `/api/backups/{id}/import`                    | Import repositories of an archive or restore the instance (admin)                         |
+| `POST`                 | `/api/backups/{id}/verify`                    | Read a whole archive without importing it (admin)                                         |
 
 Users changing their own password also send `currentPassword`,
 so a stolen web ui session alone can not be used to take over the account.
@@ -1565,7 +1567,7 @@ Images are shown as a link to the image instead of being loaded, because the con
 
 ## Backup and restore
 Administrators back up the whole instance or selected repositories into archives, download them, upload archives of another server and import them again.
-Everything is available on the page `Backup` of the web ui and below `/api/backups`, and every step is audited as `backup.export`, `backup.download`, `backup.upload`, `backup.import` and `backup.delete`.
+Everything is available on the pages below `Backup` of the web ui and below `/api/backups`, and every step is audited as `backup.export`, `backup.download`, `backup.upload`, `backup.verify`, `backup.import` and `backup.delete`.
 Only administrators can use it, because a full backup holds every account, token hash and secret of the instance.
 
 ### Archives
@@ -1574,6 +1576,8 @@ because the archive of a large instance takes longer than a request may stay ope
 The list of archives shows the size, the state and the progress in bytes of a running export or import, and `GET /api/backups/{id}` returns the same for one archive.
 Exports and imports run one after the other on one thread, so a backup never competes with a second one for the database and the disk, and an import never reads an archive that is still written.
 Every archive has a file `<id>.json` next to it with its state and the report of its last import, so the list survives a restart, and an operation that a restart interrupted is marked as failed.
+An export that does not fit on the disk of the backup directory with a reserve of 256 MiB fails right after its snapshot, because it would otherwise fail after hours of writing and leave the disk full meanwhile.
+`POST /api/backups/estimate` with the body of an export returns the size of its blobs and the free space, so the web ui shows before the start whether it fits.
 
 An archive is a single tar file that is written as a stream and never held in memory.
 It starts with `manifest.json`, which holds the format version of the archive, the server version, the version of the last database migration, the time of the snapshot,
@@ -1627,6 +1631,11 @@ An encrypted upload is checked when it is imported, or earlier with `POST /api/b
 Archives of an older format version or an older schema are imported, a column the archive does not have gets its default.
 An archive of a newer format or a newer schema is refused, because its rows may need columns this server does not know, so the server has to be updated first.
 
+`POST /api/backups/{id}/verify` reads the whole archive in the background without importing it, its result appears as `lastVerify` of the archive.
+It decrypts the archive, compares every blob with its sha256 and counts the rows of every table against the manifest,
+because a backup that is only read once it is needed may turn out to be damaged or incomplete when it is too late to write another one.
+It writes nothing, so it needs neither disk space nor a transaction and can check an archive of another server before it is imported.
+
 `POST /api/backups/{id}/import` starts an import in the background, its report appears as `lastImport` of the archive.
 The archive is read once as a stream, every blob is verified against its sha256 before it is stored, and a blob this server already stores is only verified and not written again.
 A stored blob the integrity check reports as damaged is replaced with the copy of the archive if that copy matches its digest, because that is what a restore after a damaged disk is for.
@@ -1662,6 +1671,9 @@ The job `backup` writes a backup into the backup directory in its interval, once
 It is disabled by default, because a backup needs as much disk as the content of the instance.
 It writes a full backup, or a backup of the repositories of `backup.repositories`, with the options `backup.include-audit`, `backup.include-statistics` and `backup.include-cache`.
 Scheduled backups are encrypted with `ARTIFACTORY_BACKUP_PASSPHRASE` if it is set, the passphrase is an environment variable and not a runtime setting, because a setting would store it in the database it protects.
+The passphrase of an export is independent of it, an export without passphrase is not encrypted even if the variable is set, because an archive handed to someone else should not carry the passphrase of all scheduled backups.
+An export, an inspection and an import can use the passphrase of the server with `"useServerPassphrase": true` instead of `passphrase`,
+so a scheduled backup is opened and a manual one is encrypted like the scheduled ones without the administrator knowing the passphrase, it is never sent to the client.
 Without it the summary of every run warns that the backup is not encrypted.
 Exports, uploads and imports are never deleted by the job, only the oldest scheduled backups.
 The backup directory should be on another disk or be copied off the server, because a backup on the disk of the storage is lost with it.

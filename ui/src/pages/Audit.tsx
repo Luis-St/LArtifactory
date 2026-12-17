@@ -49,6 +49,7 @@ const ACTIONS: { id: string; label: string }[] = [
 	{id: 'backup.export', label: 'Backup exported'},
 	{id: 'backup.import', label: 'Backup imported'},
 	{id: 'backup.upload', label: 'Backup uploaded'},
+	{id: 'backup.verify', label: 'Backup verified'},
 	{id: 'backup.download', label: 'Backup downloaded'},
 	{id: 'backup.delete', label: 'Backup deleted'},
 ];

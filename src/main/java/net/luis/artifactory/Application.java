@@ -510,11 +510,13 @@ public class Application {
 			config.routes.get("/api/backups", backupHandler::list);
 			config.routes.post("/api/backups", backupHandler::create);
 			config.routes.post("/api/backups/upload", backupHandler::upload);
+			config.routes.post("/api/backups/estimate", backupHandler::estimate);
 			config.routes.get("/api/backups/{id}", backupHandler::get);
 			config.routes.delete("/api/backups/{id}", backupHandler::delete);
 			config.routes.get("/api/backups/{id}/download", backupHandler::download);
 			config.routes.post("/api/backups/{id}/inspect", backupHandler::inspect);
 			config.routes.post("/api/backups/{id}/import", backupHandler::startImport);
+			config.routes.post("/api/backups/{id}/verify", backupHandler::verify);
 			
 			// OCI distribution api, Docker only supports it at the root of the host
 			for (HandlerType method : REPOSITORY_METHODS) {

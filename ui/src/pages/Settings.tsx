@@ -35,7 +35,7 @@ const TOPICS = {
 		subtitle: <>
 			Runtime settings of this instance, changes apply right away and are recorded in the audit log. Environment variables configure what the server needs to start.
 			Signatures and vulnerability scans are under <a className="link" href={href('settings', 'security')}>security</a>,
-			the storage under <a className="link" href={href('storage', 'settings')}>storage settings</a> and scheduled backups on the <a className="link" href={href('backup')}>backup</a> page.
+			the storage under <a className="link" href={href('storage', 'settings')}>storage settings</a> and scheduled backups under <a className="link" href={href('backup', 'automatic')}>automatic backups</a>.
 		</>,
 	},
 	security: {
@@ -131,7 +131,14 @@ function SettingsView({topic}: { topic: SettingsTopic }) {
 	);
 }
 
-function Jobs({filter, onChanged}: { filter: (job: Job) => boolean; onChanged: () => void }) {
+/**
+ * The scheduled jobs of the given names, e.g. next to the feature they belong to.
+ */
+export function JobList({names, title, onChanged}: { names: string[]; title?: string; onChanged?: () => void }) {
+	return <Jobs filter={job => names.includes(job.name)} title={title} onChanged={onChanged ?? (() => undefined)}/>;
+}
+
+function Jobs({filter, title = 'Scheduled jobs', onChanged}: { filter: (job: Job) => boolean; title?: string; onChanged: () => void }) {
 	const jobs = useAsync(() => api.jobs(), []);
 	const shown = (jobs.data ?? []).filter(filter);
 	const running = shown.some(job => job.runningSince !== null);
@@ -148,7 +155,7 @@ function Jobs({filter, onChanged}: { filter: (job: Job) => boolean; onChanged: (
 		return null;
 	}
 	return (
-		<Card title="Scheduled jobs">
+		<Card title={title}>
 			<p className="muted small card-intro">Jobs run in their interval, counted from the end of the previous run. A job can be started by hand whether it is enabled or not.</p>
 			{jobs.error && <ErrorBox error={jobs.error} onRetry={jobs.reload}/>}
 			{!jobs.data ? (!jobs.error && <Spinner rows={2}/>) : shown.map(job => (

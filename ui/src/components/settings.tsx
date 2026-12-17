@@ -124,11 +124,13 @@ function invalid(setting: Setting, value: SettingValue): string | undefined {
 /**
  * A card with the settings of one group and a save button, only the changed values are sent.
  */
-export function SettingsCard({title, settings, onSave, children}: {
+export function SettingsCard({title, settings, onSave, children, inputs}: {
 	title: ReactNode;
 	settings: Setting[];
 	onSave: (changes: Record<string, SettingValue>) => Promise<void>;
 	children?: ReactNode;
+	/** Controls that replace the default control of a setting by its key, e.g. a list of repositories instead of a text field. */
+	inputs?: Record<string, (value: SettingValue, onChange: (value: SettingValue) => void) => ReactNode>;
 }) {
 	const [values, setValues] = useState(() => settingValues(settings));
 	const [busy, setBusy] = useState(false);
@@ -161,9 +163,12 @@ export function SettingsCard({title, settings, onSave, children}: {
 		<Card title={title}>
 			<form className="form" onSubmit={save}>
 				{children}
-				{settings.map(setting => (
-					<SettingInput key={setting.key} setting={setting} value={values[setting.key] ?? null} onChange={value => setValues(current => ({...current, [setting.key]: value}))}/>
-				))}
+				{settings.map(setting => {
+					const change = (value: SettingValue) => setValues(current => ({...current, [setting.key]: value}));
+					const custom = inputs?.[setting.key];
+					return custom ? <div key={setting.key}>{custom(values[setting.key] ?? null, change)}</div>
+						: <SettingInput key={setting.key} setting={setting} value={values[setting.key] ?? null} onChange={change}/>;
+				})}
 				{error && <ErrorBox error={error}/>}
 				<div><Button variant="primary" type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save changes'}</Button></div>
 			</form>

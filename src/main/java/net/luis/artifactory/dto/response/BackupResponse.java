@@ -17,6 +17,7 @@ import java.util.List;
  * @param manifest The manifest, null until the export completed or for an encrypted upload that was not inspected yet
  * @param progress The progress of the running export or import, null if none runs
  * @param lastImport The last import of the archive with its report
+ * @param lastVerify The last verification of the archive
  */
 public record BackupResponse(
 	@NonNull String id,
@@ -35,12 +36,13 @@ public record BackupResponse(
 	@Nullable String error,
 	@NonNull List<String> warnings,
 	Progress.@Nullable Snapshot progress,
-	@Nullable ImportReport lastImport
+	@Nullable ImportReport lastImport,
+	@Nullable Verification lastVerify
 ) {
 	
 	@NonNull
 	public static BackupResponse of(@NonNull BackupArchive archive, Progress.@Nullable Snapshot progress) {
 		return new BackupResponse(archive.id(), archive.origin(), archive.status(), archive.fileName(), archive.createdAt(), archive.createdBy(), archive.finishedAt(), archive.size(), archive.encrypted(),
-			archive.kind(), archive.repositories(), archive.options(), archive.manifest(), archive.error(), archive.warnings(), progress, archive.lastImport());
+			archive.kind(), archive.repositories(), archive.options(), archive.manifest(), archive.error(), archive.warnings(), progress, archive.lastImport(), archive.lastVerify());
 	}
 }

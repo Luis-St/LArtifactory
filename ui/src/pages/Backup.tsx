@@ -1,19 +1,25 @@
-import {type FormEvent, useEffect, useRef, useState} from 'react';
+import {type FormEvent, type ReactNode, useEffect, useRef, useState} from 'react';
 import {api, downloadBackup, uploadBackup} from '../api';
 import {Icon} from '../components/icons';
 import {Select} from '../components/Select';
 import {SettingsCard} from '../components/settings';
-import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Modal, PageHeader, Segmented, Spinner, Toggle, TypeBadge} from '../components/ui';
+import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle, Tooltip, TypeBadge} from '../components/ui';
 import {formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {type Async, useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
-import type {Backup as Archive, BackupKind, BackupList, BackupStatus, ImportReport, Job, Setting} from '../types';
+import type {Backup as Archive, BackupEstimate, BackupKind, BackupList, BackupStatus, ImportReport, PassphraseChoice, Setting, SettingValue} from '../types';
+import {JobList} from './Settings';
 
 /** The group of the settings of scheduled backups. */
 const GROUP = 'Backup';
+/** The setting with the repositories of scheduled backups, comma separated, empty for a full backup. */
+const REPOSITORIES_SETTING = 'backup.repositories';
 /** The shortest passphrase the server accepts. */
 const MIN_PASSPHRASE = 12;
+const SERVER_PASSPHRASE = 'ARTIFACTORY_BACKUP_PASSPHRASE';
+/** The word typed to confirm a restore of the whole instance. */
+const RESTORE_WORD = 'restore';
 
 type Conflict = 'skip' | 'rename' | 'replace';
 
@@ -30,9 +36,12 @@ const STATUS: Record<BackupStatus, { label: string; tone: 'neutral' | 'success' 
 	failed: {label: 'failed', tone: 'danger'},
 };
 
+function running(status: BackupStatus | undefined): boolean {
+	return status === 'queued' || status === 'running';
+}
+
 function busy(archive: Archive): boolean {
-	const running = (status: BackupStatus | undefined) => status === 'queued' || status === 'running';
-	return running(archive.status) || running(archive.lastImport?.status);
+	return running(archive.status) || running(archive.lastImport?.status) || running(archive.lastVerify?.status);
 }
 
 function contents(archive: Archive): string {
@@ -60,36 +69,138 @@ function Progress({progress}: { progress: NonNullable<Archive['progress']> }) {
 }
 
 /**
- * Backups of the whole instance or of repositories, the archives of the backup directory with their imports and the scheduled backups, administrators only.
+ * The archives of the backup directory, reloaded while an export, an import or a verification runs in the background.
  */
-export function Backup() {
+function useBackups(): Async<BackupList> {
 	const list = useAsync(() => api.backups(), []);
-	const running = (list.data?.archives ?? []).some(busy);
-	// Exports and imports run in the background, the list is refreshed until they ended
+	const active = (list.data?.archives ?? []).some(busy);
 	useEffect(() => {
-		if (!running) {
+		if (!active) {
 			return;
 		}
 		const timer = setInterval(list.reload, 1500);
 		return () => clearInterval(timer);
-	}, [running, list.reload]);
+	}, [active, list.reload]);
+	return list;
+}
 
+const BACKUP_CRUMB = {label: 'Backup', href: href('backup')};
+
+/**
+ * Backups started by hand and their archives, administrators only.
+ */
+export function BackupManual() {
+	const list = useBackups();
+	const [creating, setCreating] = useState(false);
 	return (
 		<>
-			<PageHeader
-				title="Backup"
-				subtitle="Archives of the whole instance or of selected repositories, written into the backup directory of the server, downloaded, uploaded and imported again."
-			/>
+			<PageHeader title="Manual backups" crumbs={[BACKUP_CRUMB, {label: 'Manual'}]}
+						actions={<Button variant="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16}/>New backup</Button>}/>
+			<Archives list={list} origins={['export']} title="Archives" empty="No manual backups yet"/>
+			{creating && <CreateDialog serverPassphrase={list.data?.scheduledEncrypted ?? false} onClose={() => setCreating(false)} onCreated={() => {
+				setCreating(false);
+				list.reload();
+			}}/>}
+		</>
+	);
+}
+
+/**
+ * Uploads archives and imports any archive of the backup directory, administrators only.
+ */
+export function BackupImport() {
+	const list = useBackups();
+	return (
+		<>
+			<PageHeader title="Import" crumbs={[BACKUP_CRUMB, {label: 'Import'}]}/>
+			<Archives list={list} title="All archives" empty="No archives, upload one" upload imports/>
+		</>
+	);
+}
+
+/**
+ * The scheduled backup job with its settings and archives, administrators only.
+ */
+export function BackupAutomatic() {
+	const list = useBackups();
+	return (
+		<>
+			<PageHeader title="Automatic backups" crumbs={[BACKUP_CRUMB, {label: 'Automatic'}]}/>
 			<div className="stack">
-				<CreateBackup onCreated={list.reload}/>
-				<Archives list={list}/>
-				<Scheduled scheduledEncrypted={list.data?.scheduledEncrypted ?? false} directory={list.data?.directory} onStarted={list.reload}/>
+				{list.data && !list.data.scheduledEncrypted && (
+					<div className="notice notice-warning small">
+						Scheduled backups are <strong>not encrypted</strong>. A full backup carries every secret of the instance, set <code>{SERVER_PASSPHRASE}</code> to encrypt them.
+					</div>
+				)}
+				<JobList names={['backup']} title="Schedule" onChanged={() => setTimeout(list.reload, 300)}/>
+				<ScheduledSettings/>
+				<Archives list={list} origins={['schedule']} title="Scheduled archives" empty="No scheduled backups yet"/>
 			</div>
 		</>
 	);
 }
 
-function CreateBackup({onCreated}: { onCreated: () => void }) {
+type PassphraseMode = 'server' | 'typed' | 'none';
+
+function choice(mode: PassphraseMode, passphrase: string): PassphraseChoice {
+	return mode === 'server' ? {useServerPassphrase: true} : mode === 'typed' && passphrase !== '' ? {passphrase} : {};
+}
+
+/**
+ * The passphrase of an archive to open: typed, or the passphrase of the server, which is never shown.
+ */
+function OpenPassphrase({serverPassphrase, mode, onMode, passphrase, onPassphrase, action}: {
+	serverPassphrase: boolean;
+	mode: PassphraseMode;
+	onMode: (mode: PassphraseMode) => void;
+	passphrase: string;
+	onPassphrase: (value: string) => void;
+	action?: ReactNode;
+}) {
+	return (
+		<>
+			{serverPassphrase && (
+				<Field group label="Passphrase">
+					<Segmented<PassphraseMode> label="Passphrase" value={mode} onChange={onMode} options={[
+						{id: 'server', label: 'Server passphrase'},
+						{id: 'typed', label: 'Enter passphrase'},
+					]}/>
+				</Field>
+			)}
+			{mode === 'typed' ? (
+				<div className="form-row">
+					<Field label={serverPassphrase ? 'Passphrase of the archive' : 'Passphrase'}>
+						<input type="password" value={passphrase} onChange={event => onPassphrase(event.target.value)} autoComplete="off"/>
+					</Field>
+					{action && <div className="backup-inspect">{action}</div>}
+				</div>
+			) : action && <div>{action}</div>}
+		</>
+	);
+}
+
+/**
+ * The size of an export against the free space of the backup directory, refreshed while the selection changes.
+ */
+function useEstimate(kind: BackupKind, repositories: string[], includeCache: boolean): BackupEstimate | null {
+	const [estimate, setEstimate] = useState<BackupEstimate | null>(null);
+	const key = `${kind}|${repositories.join(',')}|${includeCache}`;
+	useEffect(() => {
+		if (kind === 'repositories' && repositories.length === 0) {
+			setEstimate(null);
+			return;
+		}
+		let active = true;
+		const timer = setTimeout(() => api.estimateBackup({kind, repositories, includeCache}).then(value => active && setEstimate(value), () => active && setEstimate(null)), 250);
+		return () => {
+			active = false;
+			clearTimeout(timer);
+		};
+	}, [key]);
+	return estimate;
+}
+
+function CreateDialog({serverPassphrase, onClose, onCreated}: { serverPassphrase: boolean; onClose: () => void; onCreated: () => void }) {
 	const {notify} = useSession();
 	const repositories = useAsync(() => api.repositories(), []);
 	const [kind, setKind] = useState<BackupKind>('full');
@@ -98,15 +209,19 @@ function CreateBackup({onCreated}: { onCreated: () => void }) {
 	const [includeStatistics, setIncludeStatistics] = useState(true);
 	const [includeCache, setIncludeCache] = useState(false);
 	const [includeGrants, setIncludeGrants] = useState(true);
+	const [mode, setMode] = useState<PassphraseMode>(serverPassphrase ? 'server' : 'typed');
 	const [passphrase, setPassphrase] = useState('');
 	const [repeated, setRepeated] = useState('');
 	const [unencrypted, setUnencrypted] = useState(false);
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string>();
+	const estimate = useEstimate(kind, selected, includeCache);
+	const fits = !estimate || estimate.blobBytes <= estimate.freeBytes;
 	const toggle = (name: string) => setSelected(current => current.includes(name) ? current.filter(other => other !== name) : [...current, name]);
-	const problem = passphrase !== '' && passphrase.length < MIN_PASSPHRASE ? `The passphrase needs at least ${MIN_PASSPHRASE} characters`
-		: passphrase !== repeated ? 'The passphrases differ' : kind === 'repositories' && selected.length === 0 ? 'Select at least one repository'
-			: kind === 'full' && passphrase === '' && !unencrypted ? 'Enter a passphrase or confirm a full backup without encryption' : undefined;
+	const plain = mode === 'none' || (mode === 'typed' && passphrase === '');
+	const problem = mode === 'typed' && passphrase !== '' && passphrase.length < MIN_PASSPHRASE ? `The passphrase needs at least ${MIN_PASSPHRASE} characters`
+		: mode === 'typed' && passphrase !== repeated ? 'The passphrases differ' : kind === 'repositories' && selected.length === 0 ? 'Select at least one repository'
+			: kind === 'full' && plain && !unencrypted ? 'Choose a passphrase or confirm a full backup without encryption' : undefined;
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
@@ -117,33 +232,25 @@ function CreateBackup({onCreated}: { onCreated: () => void }) {
 		setWorking(true);
 		setError(undefined);
 		try {
-			await api.createBackup({kind, repositories: kind === 'repositories' ? selected : undefined, includeAudit, includeStatistics, includeCache, includeGrants, passphrase: passphrase || undefined,
-				confirmUnencrypted: kind === 'full' && passphrase === '' ? unencrypted : undefined});
+			await api.createBackup({kind, repositories: kind === 'repositories' ? selected : undefined, includeAudit, includeStatistics, includeCache, includeGrants, ...choice(mode, passphrase),
+				confirmUnencrypted: kind === 'full' && plain ? unencrypted : undefined});
 			notify('Backup started');
-			setPassphrase('');
-			setRepeated('');
 			onCreated();
 		} catch (e) {
 			setError(errorText(e));
-		} finally {
 			setWorking(false);
 		}
 	};
 
 	return (
-		<Card title="Create a backup">
+		<Modal wide title="New backup" onClose={onClose}>
 			<form className="form" onSubmit={submit}>
 				<Segmented<BackupKind> label="Contents" value={kind} onChange={setKind} options={[
 					{id: 'full', label: 'Full instance'},
 					{id: 'repositories', label: 'Selected repositories'},
 				]}/>
-				{kind === 'full' ? (
-					<p className="muted small">
-						Repositories with their settings and content, users, groups, grants, token hashes, webhooks, settings, trusted keys, the generated signing keys and the password pepper.
-						Sessions, the remote metadata cache and the signature, integrity and vulnerability results are left out, they are created again.
-					</p>
-				) : (
-					<Field group label="Repositories" hint="Their settings and content, a virtual repository with the names of its members">
+				{kind === 'repositories' && (
+					<Field group label="Repositories">
 						{!repositories.data ? <Spinner rows={1}/> : repositories.data.length === 0 ? <span className="muted small">No repositories yet</span> : (
 							<div className="checkbox-list backup-repositories">
 								{repositories.data.map(repository => (
@@ -158,41 +265,95 @@ function CreateBackup({onCreated}: { onCreated: () => void }) {
 						)}
 					</Field>
 				)}
-				{kind === 'full' && <Toggle checked={includeAudit} onChange={setIncludeAudit} label="Audit log" description="Can be large, the instance runs without it"/>}
+				{kind === 'full' && <Toggle checked={includeAudit} onChange={setIncludeAudit} label="Audit log"/>}
 				<Toggle checked={includeStatistics} onChange={setIncludeStatistics} label="Download statistics"/>
 				<Toggle checked={includeCache} onChange={setIncludeCache} label="Cached content of remote repositories" description="Can be fetched from the upstream again"/>
-				{kind === 'repositories' && <Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Imported for the users and groups that exist on the importing server"/>}
-				<div className="form-row">
-					<Field label="Passphrase" hint={`Encrypts the archive with AES-256-GCM, at least ${MIN_PASSPHRASE} characters, it can not be recovered`}>
-						<input type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} autoComplete="new-password"/>
-					</Field>
-					<Field label="Repeat the passphrase">
-						<input type="password" value={repeated} onChange={event => setRepeated(event.target.value)} autoComplete="new-password"/>
-					</Field>
-				</div>
-				{kind === 'full' && passphrase === '' && (
+				{kind === 'repositories' && <Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants"/>}
+				<Field group label="Encryption" hint={mode === 'typed' ? 'Only for this archive, it can not be recovered.' : mode === 'server' ? `Encrypted like the scheduled backups with ${SERVER_PASSPHRASE}.` : undefined}>
+					<Segmented<PassphraseMode> label="Encryption" value={mode} onChange={setMode} options={[
+						...(serverPassphrase ? [{id: 'server' as const, label: 'Server passphrase'}] : []),
+						{id: 'typed', label: 'Own passphrase'},
+						{id: 'none', label: 'None'},
+					]}/>
+				</Field>
+				{mode === 'typed' && (
+					<div className="form-row">
+						<Field label="Passphrase" hint={`At least ${MIN_PASSPHRASE} characters`}>
+							<input type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} autoComplete="new-password"/>
+						</Field>
+						<Field label="Repeat the passphrase">
+							<input type="password" value={repeated} onChange={event => setRepeated(event.target.value)} autoComplete="new-password"/>
+						</Field>
+					</div>
+				)}
+				{kind === 'full' && plain && (
 					<>
-						<p className="warning-text small">A full backup holds every secret of the instance, including the password pepper and the upstream passwords. Without a passphrase, protect the archive like the server itself.</p>
+						<p className="warning-text small">A full backup holds every secret of the instance, including the password pepper. Without encryption, protect it like the server itself.</p>
 						<label className="checkbox-inline">
 							<input type="checkbox" checked={unencrypted} onChange={event => setUnencrypted(event.target.checked)}/>
 							<span>Write the full backup without encryption</span>
 						</label>
 					</>
 				)}
+				{estimate && (
+					<p className={`small ${fits ? 'muted' : 'danger-text'}`}>
+						About {formatBytes(estimate.blobBytes)}, {formatBytes(estimate.freeBytes)} free in the backup directory{fits ? '.' : ', the backup does not fit.'}
+					</p>
+				)}
 				{error && <ErrorBox error={error}/>}
-				<div><Button variant="primary" type="submit" disabled={working}><Icon name="backup" size={16}/>{working ? 'Starting…' : 'Start backup'}</Button></div>
+				<div className="modal-footer">
+					<Button onClick={onClose} disabled={working}>Cancel</Button>
+					<Button variant="primary" type="submit" disabled={working || !fits}><Icon name="backup" size={16}/>{working ? 'Starting…' : 'Start backup'}</Button>
+				</div>
 			</form>
-		</Card>
+		</Modal>
 	);
 }
 
-function Archives({list}: { list: Async<BackupList> }) {
+/**
+ * Whether an archive is encrypted, an unencrypted full backup is marked as a warning because it carries every secret of the instance.
+ */
+function EncryptionBadge({archive}: { archive: Archive }) {
+	if (archive.encrypted) {
+		return <Badge tone="accent">encrypted</Badge>;
+	}
+	if ((archive.manifest?.kind ?? archive.kind) === 'full') {
+		return <Tooltip content="Carries every secret of the instance in plain form, protect it like the server itself."><Badge tone="warning">not encrypted</Badge></Tooltip>;
+	}
+	return null;
+}
+
+function VerificationBadge({archive}: { archive: Archive }) {
+	const verification = archive.lastVerify;
+	if (!verification) {
+		return null;
+	}
+	if (running(verification.status)) {
+		return <Badge tone="accent">verifying</Badge>;
+	}
+	const when = formatRelative(verification.finishedAt ?? verification.startedAt);
+	return verification.status === 'completed'
+		? <Tooltip content={`Read completely ${when}: ${formatNumber(verification.blobs)} blobs and ${formatNumber(verification.rows)} rows match.`}><Badge tone="success">verified</Badge></Tooltip>
+		: <Tooltip content={`Verification failed ${when}: ${verification.error ?? 'unknown error'}`}><Badge tone="danger">damaged</Badge></Tooltip>;
+}
+
+function Archives({list, origins, title, empty, upload: canUpload, imports}: {
+	list: Async<BackupList>;
+	origins?: Archive['origin'][];
+	title: string;
+	empty: string;
+	upload?: boolean;
+	imports?: boolean;
+}) {
 	const {notify} = useSession();
 	const input = useRef<HTMLInputElement>(null);
 	const [uploading, setUploading] = useState<number>();
 	const [importing, setImporting] = useState<Archive>();
+	const [verifying, setVerifying] = useState<Archive>();
 	const [report, setReport] = useState<Archive>();
 	const [deleting, setDeleting] = useState<Archive>();
+	const serverPassphrase = list.data?.scheduledEncrypted ?? false;
+	const shown = (list.data?.archives ?? []).filter(archive => !origins || origins.includes(archive.origin));
 
 	const upload = async (file: File) => {
 		setUploading(0);
@@ -213,9 +374,14 @@ function Archives({list}: { list: Async<BackupList> }) {
 			notify(errorText(e), 'error');
 		}
 	};
+	const verify = async (archive: Archive, passphrase: PassphraseChoice) => {
+		await api.verifyBackup(archive.id, passphrase);
+		notify('Verification started');
+		list.reload();
+	};
 
 	return (
-		<Card title="Archives" actions={
+		<Card title={title} actions={canUpload && (
 			<>
 				<input ref={input} type="file" hidden onChange={event => {
 					const file = event.target.files?.[0];
@@ -226,12 +392,10 @@ function Archives({list}: { list: Async<BackupList> }) {
 				}}/>
 				<Button small onClick={() => input.current?.click()} disabled={uploading !== undefined}><Icon name="upload" size={14}/>{uploading !== undefined ? `Uploading ${Math.round(uploading * 100)} %` : 'Upload archive'}</Button>
 			</>
-		}>
-			{list.data && <p className="muted small card-intro">Stored in <code>{list.data.directory}</code> on the server. Uploads are limited by the free disk space, not by the maximum upload size of artifacts.</p>}
+		)}>
+			{list.data && canUpload && <p className="muted small card-intro">Stored in <code>{list.data.directory}</code>, limited by its free disk space.</p>}
 			{list.error && <ErrorBox error={list.error} onRetry={list.reload}/>}
-			{!list.data ? (!list.error && <Spinner rows={2}/>) : list.data.archives.length === 0 ? (
-				<Empty title="No archives">Create a backup above, upload an archive of another server or enable the scheduled backup.</Empty>
-			) : (
+			{!list.data ? (!list.error && <Spinner rows={2}/>) : shown.length === 0 ? <Empty title={empty}/> : (
 				<div className="table-wrap">
 					<table className="table">
 						<thead>
@@ -239,19 +403,19 @@ function Archives({list}: { list: Async<BackupList> }) {
 							<th>Archive</th>
 							<th>Size</th>
 							<th>Status</th>
-							<th>Last import</th>
+							{imports && <th>Last import</th>}
 							<th/>
 						</tr>
 						</thead>
 						<tbody>
-						{list.data.archives.map(archive => (
+						{shown.map(archive => (
 							<tr key={archive.id}>
 								<td>
 									<div className="cell-inline">
 										<strong>{contents(archive)}</strong>
-										{archive.origin === 'schedule' && <Badge>scheduled</Badge>}
+										{!origins && archive.origin === 'schedule' && <Badge>scheduled</Badge>}
 										{archive.origin === 'upload' && <Badge>uploaded</Badge>}
-										{archive.encrypted && <Badge tone="accent" title="Encrypted with a passphrase">encrypted</Badge>}
+										<EncryptionBadge archive={archive}/>
 									</div>
 									<div className="muted small" title={formatDate(archive.createdAt)}>
 										{formatRelative(archive.createdAt)}{archive.createdBy && archive.createdBy !== 'schedule' ? ` by ${archive.createdBy}` : ''}{archive.manifest ? ` · server ${archive.manifest.serverVersion}` : ''}
@@ -259,26 +423,42 @@ function Archives({list}: { list: Async<BackupList> }) {
 								</td>
 								<td className="nowrap">{archive.status === 'completed' ? formatBytes(archive.size) : ''}</td>
 								<td>
-									<Badge tone={STATUS[archive.status].tone}>{STATUS[archive.status].label}</Badge>
-									{archive.status !== 'completed' && archive.progress && <Progress progress={archive.progress}/>}
+									<span className="cell-inline">
+										<Badge tone={STATUS[archive.status].tone}>{STATUS[archive.status].label}</Badge>
+										<VerificationBadge archive={archive}/>
+									</span>
+									{archive.progress && (archive.status !== 'completed' || running(archive.lastVerify?.status)) && <Progress progress={archive.progress}/>}
 									{archive.error && <div className="danger-text small">{archive.error}</div>}
-									{archive.warnings.length > 0 && <div className="warning-text small">{archive.warnings.length === 1 ? archive.warnings[0] : `${archive.warnings.length} warnings`}</div>}
+									{archive.warnings.length > 0 && (
+										<Tooltip content={<ul className="backup-warnings">{archive.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}>
+											<span className="warning-text small">{archive.warnings.length === 1 ? '1 warning' : `${archive.warnings.length} warnings`}</span>
+										</Tooltip>
+									)}
 								</td>
-								<td>
+								{imports && <td>
 									{archive.lastImport && (
 										<>
 											<button type="button" className="link" onClick={() => setReport(archive)}>
 												<Badge tone={STATUS[archive.lastImport.status].tone}>{archive.lastImport.mode === 'full' ? 'restore' : 'import'} {STATUS[archive.lastImport.status].label}</Badge>
 											</button>
-											{archive.status === 'completed' && archive.progress && <Progress progress={archive.progress}/>}
+											{archive.status === 'completed' && archive.progress && running(archive.lastImport.status) && <Progress progress={archive.progress}/>}
 											<div className="muted small">{formatRelative(archive.lastImport.startedAt)} by {archive.lastImport.startedBy}</div>
 										</>
 									)}
-								</td>
+								</td>}
 								<td className="actions nowrap">
-									<Button small variant="ghost" disabled={archive.status !== 'completed'} onClick={() => download(archive)} title="Download the archive"><Icon name="download" size={14}/>Download</Button>
-									<Button small variant="ghost" disabled={archive.status !== 'completed' || busy(archive)} onClick={() => setImporting(archive)}>Import</Button>
-									<Button small variant="ghost" className="danger-text" disabled={busy(archive)} onClick={() => setDeleting(archive)}>Delete</Button>
+									<span className="row-actions">
+										<Button small variant="ghost" disabled={archive.status !== 'completed'} onClick={() => download(archive)}><Icon name="download" size={14}/>Download</Button>
+										{imports && <Button small variant="ghost" disabled={archive.status !== 'completed' || busy(archive)} onClick={() => setImporting(archive)}>Import</Button>}
+										<Menu label="Archive actions" items={[
+											{
+												label: 'Verify', icon: 'check', disabled: archive.status !== 'completed' || busy(archive),
+												title: busy(archive) ? 'An export, import or verification of it runs' : 'Reads the whole archive without importing it',
+												onSelect: () => archive.encrypted ? setVerifying(archive) : verify(archive, {}).catch(e => notify(errorText(e), 'error')),
+											},
+											{label: 'Delete', icon: 'trash', danger: true, disabled: busy(archive), onSelect: () => setDeleting(archive)},
+										]}/>
+									</span>
 								</td>
 							</tr>
 						))}
@@ -286,7 +466,8 @@ function Archives({list}: { list: Async<BackupList> }) {
 					</table>
 				</div>
 			)}
-			{importing && <ImportDialog archive={importing} onClose={() => setImporting(undefined)} onStarted={list.reload}/>}
+			{importing && <ImportDialog archive={importing} serverPassphrase={serverPassphrase} onClose={() => setImporting(undefined)} onStarted={list.reload}/>}
+			{verifying && <VerifyDialog archive={verifying} serverPassphrase={serverPassphrase} onVerify={passphrase => verify(verifying, passphrase)} onClose={() => setVerifying(undefined)}/>}
 			{report?.lastImport && <ReportDialog archive={report} report={report.lastImport} onClose={() => setReport(undefined)}/>}
 			{deleting && (
 				<ConfirmDialog
@@ -305,16 +486,51 @@ function Archives({list}: { list: Async<BackupList> }) {
 }
 
 /**
+ * Asks for the passphrase of an encrypted archive before it is verified.
+ */
+function VerifyDialog({archive, serverPassphrase, onVerify, onClose}: { archive: Archive; serverPassphrase: boolean; onVerify: (passphrase: PassphraseChoice) => Promise<void>; onClose: () => void }) {
+	const [mode, setMode] = useState<PassphraseMode>(serverPassphrase && archive.origin === 'schedule' ? 'server' : 'typed');
+	const [passphrase, setPassphrase] = useState('');
+	const [working, setWorking] = useState(false);
+	const [error, setError] = useState<string>();
+	const start = async () => {
+		setWorking(true);
+		setError(undefined);
+		try {
+			await onVerify(choice(mode, passphrase));
+			onClose();
+		} catch (e) {
+			setError(errorText(e));
+			setWorking(false);
+		}
+	};
+	return (
+		<Modal title="Verify archive" onClose={onClose} footer={
+			<>
+				<Button onClick={onClose} disabled={working}>Cancel</Button>
+				<Button variant="primary" onClick={start} disabled={working || (mode === 'typed' && passphrase === '')}>{working ? 'Starting…' : 'Verify'}</Button>
+			</>
+		}>
+			<div className="form">
+				<OpenPassphrase serverPassphrase={serverPassphrase} mode={mode} onMode={setMode} passphrase={passphrase} onPassphrase={setPassphrase}/>
+				{error && <ErrorBox error={error}/>}
+			</div>
+		</Modal>
+	);
+}
+
+/**
  * The subjects typed for an archive without a list of subjects, separated by commas or whitespace.
  */
 function parseSubjects(text: string): string[] {
 	return [...new Set(text.split(/[\s,]+/).map(subject => subject.trim()).filter(subject => subject !== ''))];
 }
 
-function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive; onClose: () => void; onStarted: () => void }) {
+function ImportDialog({archive: initial, serverPassphrase, onClose, onStarted}: { archive: Archive; serverPassphrase: boolean; onClose: () => void; onStarted: () => void }) {
 	const {notify} = useSession();
 	const [archive, setArchive] = useState(initial);
 	const manifest = archive.manifest;
+	const [passphraseMode, setPassphraseMode] = useState<PassphraseMode>(serverPassphrase && initial.origin === 'schedule' ? 'server' : 'typed');
 	const [passphrase, setPassphrase] = useState('');
 	const [mode, setMode] = useState<BackupKind>('repositories');
 	const [selected, setSelected] = useState<string[]>(() => manifest?.repositories.map(repository => repository.name) ?? []);
@@ -324,17 +540,19 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 	// An archive of an older server lists no subjects, they are typed by hand as user:<name> or group:<name>
 	const [typedSubjects, setTypedSubjects] = useState('');
 	const listedSubjects = manifest?.grantSubjects ?? [];
-	const [confirm, setConfirm] = useState(false);
+	const [confirmation, setConfirmation] = useState('');
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string>();
 	const full = manifest?.kind === 'full';
+	const confirmed = confirmation.trim().toLowerCase() === RESTORE_WORD;
+	const secret = archive.encrypted ? choice(passphraseMode, passphrase) : {};
 	const toggle = (name: string) => setSelected(current => current.includes(name) ? current.filter(other => other !== name) : [...current, name]);
 
 	const inspect = async () => {
 		setWorking(true);
 		setError(undefined);
 		try {
-			const inspected = await api.inspectBackup(archive.id, passphrase);
+			const inspected = await api.inspectBackup(archive.id, secret);
 			setArchive(inspected);
 			setSelected(inspected.manifest?.repositories.map(repository => repository.name) ?? []);
 		} catch (e) {
@@ -348,9 +566,8 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 		setError(undefined);
 		try {
 			await api.importBackup(archive.id, mode === 'full'
-				? {mode, confirm, passphrase: passphrase || undefined}
-				: {mode, repositories: selected, conflict, includeGrants, grantSubjects: !includeGrants ? [] : listedSubjects.length > 0 ? grantSubjects : parseSubjects(typedSubjects),
-					passphrase: passphrase || undefined});
+				? {mode, confirm: confirmed, ...secret}
+				: {mode, repositories: selected, conflict, includeGrants, grantSubjects: !includeGrants ? [] : listedSubjects.length > 0 ? grantSubjects : parseSubjects(typedSubjects), ...secret});
 			notify(mode === 'full' ? 'Restore started' : 'Import started');
 			onStarted();
 			onClose();
@@ -364,24 +581,21 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 		<Modal wide title={full ? 'Import full backup' : 'Import archive'} onClose={onClose} footer={
 			<>
 				<Button onClick={onClose} disabled={working}>Cancel</Button>
-				<Button variant={mode === 'full' ? 'danger' : 'primary'} onClick={start} disabled={working || !manifest || (mode === 'repositories' && selected.length === 0)}>
+				<Button variant={mode === 'full' ? 'danger' : 'primary'} onClick={start}
+						disabled={working || !manifest || (mode === 'repositories' && selected.length === 0) || (mode === 'full' && !confirmed)}>
 					{working ? 'Starting…' : mode === 'full' ? 'Restore the instance' : 'Import repositories'}
 				</Button>
 			</>
 		}>
 			<div className="form">
 				{archive.encrypted && (
-					<div className="form-row">
-						<Field label="Passphrase" hint="Only used for this import, it is not stored">
-							<input type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} autoComplete="off"/>
-						</Field>
-						{!manifest && <div className="backup-inspect"><Button onClick={inspect} disabled={working || passphrase === ''}>Read contents</Button></div>}
-					</div>
+					<OpenPassphrase serverPassphrase={serverPassphrase} mode={passphraseMode} onMode={setPassphraseMode} passphrase={passphrase} onPassphrase={setPassphrase}
+									action={!manifest && <Button onClick={inspect} disabled={working || (passphraseMode === 'typed' && passphrase === '')}>Read contents</Button>}/>
 				)}
-				{!manifest ? <p className="muted small">The archive is encrypted, enter its passphrase to see its repositories.</p> : (
+				{manifest && (
 					<>
 						<p className="muted small">
-							Written by server {manifest.serverVersion} (schema {manifest.schemaVersion}) {formatRelative(manifest.createdAt)}, {formatNumber(manifest.blobs)} blobs with {formatBytes(manifest.blobBytes)}.
+							Server {manifest.serverVersion}, {formatRelative(manifest.createdAt)}, {formatNumber(manifest.blobs)} blobs with {formatBytes(manifest.blobBytes)}.
 						</p>
 						{full && (
 							<Segmented<BackupKind> label="Import" value={mode} onChange={setMode} options={[
@@ -392,13 +606,11 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 						{mode === 'full' ? (
 							<>
 								<p className="warning-text small">
-									A restore replaces every repository, user, group, grant, token, webhook and setting of this instance with the backup, and everybody signs in again with the restored accounts.
-									It is meant for an empty instance, one that holds more than its initial administrator is only replaced with the confirmation.
+									Replaces every repository, user, group, grant, token, webhook and setting of this instance with the backup. Everybody signs in again with the restored accounts.
 								</p>
-								<label className="checkbox-inline">
-									<input type="checkbox" checked={confirm} onChange={event => setConfirm(event.target.checked)}/>
-									<span>Replace this instance if it is not empty</span>
-								</label>
+								<Field label={`Type ${RESTORE_WORD} to confirm`}>
+									<input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false} placeholder={RESTORE_WORD}/>
+								</Field>
 							</>
 						) : (
 							<>
@@ -417,9 +629,9 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 								<Field group label="Existing names" hint={CONFLICTS.find(option => option.value === conflict)?.hint}>
 									<Select<Conflict> label="Existing names" value={conflict} onChange={setConflict} options={CONFLICTS.map(option => ({value: option.value, label: option.label, hint: option.hint}))}/>
 								</Field>
-								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Only for the users and groups selected below, a name of another server may belong to someone else here"/>
+								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Only for the users and groups selected below, a name of another server may be someone else here"/>
 								{includeGrants && listedSubjects.length === 0 && (
-									<Field label="Grant to" hint="The archive lists no users and groups, an archive of an older server. Enter them as user:<name> or group:<name>, separated by commas or spaces, the import report names the skipped ones">
+									<Field label="Grant to" hint="As user:<name> or group:<name>, separated by commas">
 										<input type="text" value={typedSubjects} onChange={event => setTypedSubjects(event.target.value)} placeholder="user:alice, group:developers" autoComplete="off"/>
 									</Field>
 								)}
@@ -429,7 +641,7 @@ function ImportDialog({archive: initial, onClose, onStarted}: { archive: Archive
 											{listedSubjects.map(subject => (
 												<label key={subject}>
 													<input type="checkbox" checked={grantSubjects.includes(subject)}
-														onChange={() => setGrantSubjects(current => current.includes(subject) ? current.filter(other => other !== subject) : [...current, subject])}/>
+														   onChange={() => setGrantSubjects(current => current.includes(subject) ? current.filter(other => other !== subject) : [...current, subject])}/>
 													<span className="ellipsis">{subject}</span>
 												</label>
 											))}
@@ -492,7 +704,7 @@ function ReportDialog({archive, report, onClose}: { archive: Archive; report: Im
 				)}
 				{report.status === 'completed' && (
 					<p className="muted small">
-						{formatNumber(report.blobs)} blobs stored, {formatNumber(report.blobsPresent)} already present and verified. Rows: {rows.length === 0 ? 'none' : rows.map(([table, count]) => `${table} ${formatNumber(count)}`).join(', ')}.
+						{formatNumber(report.blobs)} blobs stored, {formatNumber(report.blobsPresent)} already present. Rows: {rows.length === 0 ? 'none' : rows.map(([table, count]) => `${table} ${formatNumber(count)}`).join(', ')}.
 					</p>
 				)}
 				{report.warnings.length > 0 && (
@@ -508,63 +720,57 @@ function ReportDialog({archive, report, onClose}: { archive: Archive; report: Im
 	);
 }
 
-function Scheduled({scheduledEncrypted, directory, onStarted}: { scheduledEncrypted: boolean; directory?: string; onStarted: () => void }) {
-	const {notify} = useSession();
-	const settings = useAsync(() => api.settings(), []);
-	const jobs = useAsync(() => api.jobs(), []);
-	const [current, setCurrent] = useState<Setting[]>();
-	const [working, setWorking] = useState(false);
-	useEffect(() => setCurrent(settings.data), [settings.data]);
-	const job: Job | undefined = jobs.data?.find(candidate => candidate.name === 'backup');
-	const run = job?.lastRun;
-
-	const update = async (changes: Record<string, boolean | number>, message: string) => {
-		setWorking(true);
-		try {
-			await api.updateSettings(changes);
-			notify(message);
-			jobs.reload();
-		} catch (e) {
-			notify(errorText(e), 'error');
-		} finally {
-			setWorking(false);
-		}
+/**
+ * The repositories of scheduled backups as a list to tick, none ticked writes a full backup.
+ */
+function RepositoryPicker({value, onChange}: { value: SettingValue; onChange: (value: SettingValue) => void }) {
+	const repositories = useAsync(() => api.repositories(), []);
+	const selected = typeof value === 'string' ? value.split(',').map(name => name.trim()).filter(Boolean) : [];
+	const toggle = (name: string) => {
+		const next = selected.includes(name) ? selected.filter(other => other !== name) : [...selected, name];
+		onChange(next.length === 0 ? null : next.join(','));
 	};
-
 	return (
-		<SettingsCard title="Scheduled backups" settings={(current ?? []).filter(setting => setting.group === GROUP)} onSave={async changes => {
-			setCurrent(await api.updateSettings(changes));
-			notify('Settings saved');
-		}}>
-			<p className="muted small">
-				The job writes a backup into {directory ? <code>{directory}</code> : 'the backup directory'} in its interval and deletes the oldest scheduled backups beyond the kept number.
-				{scheduledEncrypted ? ' Scheduled backups are encrypted with ARTIFACTORY_BACKUP_PASSPHRASE.' : ' Set ARTIFACTORY_BACKUP_PASSPHRASE to encrypt them.'}
-			</p>
-			{(settings.error || jobs.error) && <ErrorBox error={(settings.error ?? jobs.error)!}/>}
-			{!job ? <Spinner rows={1}/> : (
-				<div className="job-controls">
-					<Toggle checked={job.enabled} onChange={value => update({[job.enabledSetting]: value}, `Scheduled backups ${value ? 'enabled' : 'disabled'}`)} label="Enabled" disabled={working}/>
-					<span className="muted small">
-						Every {formatNumber(job.intervalMinutes)} minutes, changed in the <a className="link" href={href('settings', 'jobs')}>scheduled jobs</a> · {job.runningSince ? `running since ${formatRelative(job.runningSince)}` : job.nextRunAt ? `next run ${formatRelative(job.nextRunAt)}` : 'not scheduled'}
-						{run && ` · last run ${run.success ? 'succeeded' : 'failed'} ${formatRelative(run.finishedAt)}`}
-					</span>
-					<Button small type="button" disabled={working || job.runningSince !== null} onClick={async () => {
-						setWorking(true);
-						try {
-							await api.runJob(job.name);
-							notify('Scheduled backup started');
-							jobs.reload();
-							// The run queues its archive right away, the list shows it with its progress
-							setTimeout(onStarted, 300);
-						} catch (e) {
-							notify(errorText(e), 'error');
-						} finally {
-							setWorking(false);
-						}
-					}}><Icon name="play" size={14}/>Run now</Button>
+		<Field group label="Repositories" hint={selected.length === 0 ? 'None selected, a full backup of the instance is written.' : `${selected.length} selected.`}>
+			{!repositories.data ? <Spinner rows={1}/> : (
+				<div className="checkbox-list backup-repositories">
+					{repositories.data.map(repository => (
+						<label key={repository.name}>
+							<input type="checkbox" checked={selected.includes(repository.name)} onChange={() => toggle(repository.name)}/>
+							<span className="ellipsis">{repository.name}</span>
+							<TypeBadge type={repository.type}/>
+						</label>
+					))}
+					{/* A repository that was deleted after it was selected stays listed so it can be removed */}
+					{selected.filter(name => !repositories.data!.some(repository => repository.name === name)).map(name => (
+						<label key={name}>
+							<input type="checkbox" checked onChange={() => toggle(name)}/>
+							<span className="ellipsis">{name}</span>
+							<Badge tone="danger">missing</Badge>
+						</label>
+					))}
 				</div>
 			)}
-			{run && !run.success && run.error && <div className="danger-text small">{run.error}</div>}
-		</SettingsCard>
+		</Field>
+	);
+}
+
+function ScheduledSettings() {
+	const {notify} = useSession();
+	const settings = useAsync(() => api.settings(), []);
+	const [current, setCurrent] = useState<Setting[]>();
+	useEffect(() => setCurrent(settings.data), [settings.data]);
+	if (settings.error) {
+		return <ErrorBox error={settings.error} onRetry={settings.reload}/>;
+	}
+	if (!current) {
+		return <Spinner rows={3}/>;
+	}
+	return (
+		<SettingsCard title="Contents" settings={current.filter(setting => setting.group === GROUP)} inputs={{[REPOSITORIES_SETTING]: (value, onChange) => <RepositoryPicker value={value} onChange={onChange}/>}}
+					  onSave={async changes => {
+						  setCurrent(await api.updateSettings(changes));
+						  notify('Settings saved');
+					  }}/>
 	);
 }

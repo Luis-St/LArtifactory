@@ -65,7 +65,13 @@ export const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 				],
 			},
 			{id: 'audit', label: 'Audit log', icon: 'audit', admin: true},
-			{id: 'backup', label: 'Backup', icon: 'backup', admin: true},
+			{
+				id: 'backup', label: 'Backup', icon: 'backup', admin: true, children: [
+					{id: 'backup/manual', label: 'Manual', icon: 'download', admin: true},
+					{id: 'backup/import', label: 'Import', icon: 'upload', admin: true},
+					{id: 'backup/automatic', label: 'Automatic', icon: 'clock', admin: true},
+				],
+			},
 			{
 				id: 'settings', label: 'Settings', icon: 'settings', admin: true, children: [
 					{id: 'settings/security', label: 'Security', icon: 'shield', admin: true},

@@ -15,6 +15,7 @@ import java.util.List;
  *                      grants of others are skipped, a name of another server may be someone else here
  * @param confirm Required for a full restore of an instance that holds more than its initial administrator, the restore replaces everything
  * @param passphrase The passphrase of an encrypted archive
+ * @param useServerPassphrase Decrypts the archive with {@code ARTIFACTORY_BACKUP_PASSPHRASE}, the passphrase of the scheduled backups, instead of passphrase
  */
 public record BackupImportRequest(
 	@Nullable String mode,
@@ -23,5 +24,6 @@ public record BackupImportRequest(
 	@Nullable Boolean includeGrants,
 	@Nullable List<String> grantSubjects,
 	@Nullable Boolean confirm,
-	@Nullable String passphrase
+	@Nullable String passphrase,
+	@Nullable Boolean useServerPassphrase
 ) {}

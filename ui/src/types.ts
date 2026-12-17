@@ -470,6 +470,40 @@ export interface Backup {
 	/** The progress of the running export or import in bytes, total is 0 while it is unknown. */
 	progress: { phase: string; done: number; total: number } | null;
 	lastImport: ImportReport | null;
+	lastVerify: BackupVerification | null;
+}
+
+/** The last verification of an archive, which reads it whole without importing it. */
+export interface BackupVerification {
+	status: BackupStatus;
+	startedAt: string;
+	startedBy: string;
+	finishedAt: string | null;
+	blobs: number;
+	rows: number;
+	error: string | null;
+}
+
+/** The size of the blobs an export would write and the free space of the backup directory. */
+export interface BackupEstimate {
+	blobs: number;
+	blobBytes: number;
+	freeBytes: number;
+}
+
+/** The result of repairing every listed integrity problem. */
+export interface IntegrityBulkRepair {
+	repaired: number;
+	damaged: number;
+	skipped: number;
+	failed: number;
+	remaining: number;
+}
+
+/** A typed passphrase or the passphrase of the server, ARTIFACTORY_BACKUP_PASSPHRASE. */
+export interface PassphraseChoice {
+	passphrase?: string;
+	useServerPassphrase?: boolean;
 }
 
 export interface BackupList {

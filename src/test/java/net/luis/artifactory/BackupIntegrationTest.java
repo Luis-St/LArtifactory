@@ -47,6 +47,7 @@ class BackupIntegrationTest {
 	private static final String TARGET_PASSWORD = "target-password-123";
 	private static final String ALICE_PASSWORD = "alice-password-123";
 	private static final String PASSPHRASE = "a long backup passphrase";
+	private static final String SERVER_PASSPHRASE = "the passphrase of the server";
 	private static final String JAR = "/maven/releases/net/example/lib/1.0/lib-1.0.jar";
 	private static final String CONTENT = "the shared content";
 
@@ -76,13 +77,17 @@ class BackupIntegrationTest {
 		}
 	}
 
-	private static Application.Server start(Path storage, String database, String password) throws Exception {
-		ServerConfig config = ServerConfig.from(Env.of(Map.of(
+	private static Application.Server start(Path storage, String database, String password, String backupPassphrase) throws Exception {
+		Map<String, String> env = new HashMap<>(Map.of(
 			EnvKeys.PORT, String.valueOf(freePort()),
 			EnvKeys.STORAGE_PATH, storage.toString(),
 			EnvKeys.ADMIN_PASSWORD, password,
 			EnvKeys.DEBIAN_ARCHITECTURES, "amd64"
-		)));
+		));
+		if (backupPassphrase != null) {
+			env.put(EnvKeys.BACKUP_PASSPHRASE, backupPassphrase);
+		}
+		ServerConfig config = ServerConfig.from(Env.of(env));
 		String url = POSTGRES.getJdbcUrl().replace("/" + POSTGRES.getDatabaseName(), "/" + database);
 		return Application.start(config, new DatabaseConfig(url, POSTGRES.getUsername(), POSTGRES.getPassword(), 4), MailSender.disabled());
 	}
@@ -135,8 +140,8 @@ class BackupIntegrationTest {
 		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()); Statement statement = connection.createStatement()) {
 			statement.execute("CREATE DATABASE restored");
 		}
-		this.source = start(sourceStorage, POSTGRES.getDatabaseName(), ADMIN_PASSWORD);
-		this.target = start(targetStorage, "restored", TARGET_PASSWORD);
+		this.source = start(sourceStorage, POSTGRES.getDatabaseName(), ADMIN_PASSWORD, SERVER_PASSPHRASE);
+		this.target = start(targetStorage, "restored", TARGET_PASSWORD, null);
 		this.admin = basic("admin", ADMIN_PASSWORD);
 		this.targetAdmin = basic("admin", TARGET_PASSWORD);
 
@@ -388,6 +393,43 @@ class BackupIntegrationTest {
 	}
 
 	@Test
+	void archivesAreEncryptedAndOpenedWithThePassphraseOfTheServer() throws Exception {
+		this.expect(400, this.source, "POST", "/api/backups", this.admin, "{\"kind\":\"repositories\",\"repositories\":[\"files\"],\"passphrase\":\"" + PASSPHRASE + "\",\"useServerPassphrase\":true}");
+		// The target has no passphrase of its own, its administrator is replaced by the one of the source once the full backup was restored
+		HttpResponse<String> withoutPassphrase = this.send(this.target, "POST", "/api/backups", this.targetAdmin, "{\"kind\":\"full\",\"useServerPassphrase\":true}");
+		if (withoutPassphrase.statusCode() == 401) {
+			withoutPassphrase = this.send(this.target, "POST", "/api/backups", this.admin, "{\"kind\":\"full\",\"useServerPassphrase\":true}");
+		}
+		this.expect(400, withoutPassphrase);
+		assertTrue(withoutPassphrase.body().contains("ARTIFACTORY_BACKUP_PASSPHRASE"), withoutPassphrase.body());
+		JsonNode archive = this.export("{\"kind\":\"repositories\",\"repositories\":[\"files\"],\"useServerPassphrase\":true}");
+		String id = archive.get("id").asString();
+		assertTrue(archive.get("encrypted").asBoolean(), archive.toString());
+		this.expect(400, this.source, "POST", "/api/backups/" + id + "/inspect", this.admin, "{\"passphrase\":\"" + PASSPHRASE + "\"}");
+		this.expect(200, this.source, "POST", "/api/backups/" + id + "/inspect", this.admin, "{\"passphrase\":\"" + SERVER_PASSPHRASE + "\"}");
+		this.expect(200, this.source, "POST", "/api/backups/" + id + "/inspect", this.admin, "{\"useServerPassphrase\":true}");
+		// A verification reads the whole archive without importing it
+		this.expect(400, this.source, "POST", "/api/backups/" + id + "/verify", this.admin, null);
+		this.expect(202, this.source, "POST", "/api/backups/" + id + "/verify", this.admin, "{\"useServerPassphrase\":true}");
+		JsonNode verified = null;
+		for (int attempt = 0; attempt < 300; attempt++) {
+			verified = Json.parse(this.expect(200, this.source, "GET", "/api/backups/" + id, this.admin, null).body()).get("lastVerify");
+			if (!"queued".equals(verified.get("status").asString()) && !"running".equals(verified.get("status").asString())) {
+				break;
+			}
+			Thread.sleep(100);
+		}
+		assertEquals("completed", Objects.requireNonNull(verified).get("status").asString(), verified.toString());
+		assertTrue(verified.get("rows").asLong() > 0, verified.toString());
+		JsonNode report = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\",\"useServerPassphrase\":true}");
+		assertEquals("completed", report.get("status").asString(), report.toString());
+		for (String target : actions(report).values()) {
+			this.expect(204, this.source, "DELETE", "/api/repositories/" + target.substring(target.indexOf(':') + 1), this.admin, null);
+		}
+		this.expect(204, this.source, "DELETE", "/api/backups/" + id, this.admin, null);
+	}
+
+	@Test
 	void unencryptedRepositoryExportsLeaveOutUpstreamPasswords() throws Exception {
 		JsonNode plain = this.export("{\"kind\":\"repositories\",\"repositories\":[\"proxy\"]}");
 		assertTrue(plain.get("warnings").toString().contains("upstream password of the remote repository proxy"), plain.toString());
@@ -475,6 +517,17 @@ class BackupIntegrationTest {
 		String target = actions(report).get("quota-src").substring("renamed:".length());
 		assertTrue(report.get("warnings").toString().contains("The repository " + target + " holds 5000 bytes after the import, more than its storage quota of 1000 bytes"), report.toString());
 		this.expect(204, this.source, "DELETE", "/api/backups/" + archive.get("id").asString(), this.admin, null);
+	}
+
+	@Test
+	void theSizeOfAnExportIsEstimatedBeforeItStarts() throws Exception {
+		JsonNode estimate = Json.parse(this.expect(200, this.source, "POST", "/api/backups/estimate", this.admin, "{\"kind\":\"repositories\",\"repositories\":[\"files\"]}").body());
+		assertTrue(estimate.get("blobs").asLong() > 0, estimate.toString());
+		assertTrue(estimate.get("blobBytes").asLong() > 0, estimate.toString());
+		assertTrue(estimate.get("freeBytes").asLong() > 0, estimate.toString());
+		JsonNode full = Json.parse(this.expect(200, this.source, "POST", "/api/backups/estimate", this.admin, "{\"kind\":\"full\"}").body());
+		assertTrue(full.get("blobBytes").asLong() >= estimate.get("blobBytes").asLong(), full.toString());
+		this.expect(400, this.source, "POST", "/api/backups/estimate", this.admin, "{\"kind\":\"repositories\",\"repositories\":[\"missing\"]}");
 	}
 
 	@Test

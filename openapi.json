@@ -466,6 +466,45 @@
         }
       }
     },
+    "/api/backups/estimate" : {
+      "post" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Estimate the size of an export (admin)",
+        "description" : "The size of the blobs an export with the same body would write and the free space of the backup directory, an export that does not fit fails right at its start",
+        "operationId" : "estimateBackup",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BackupExportRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Estimate"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/backups/upload" : {
       "post" : {
         "tags" : [ "Backup" ],
@@ -743,6 +782,73 @@
           },
           "404" : {
             "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backups/{id}/verify" : {
+      "post" : {
+        "tags" : [ "Backup" ],
+        "summary" : "Verify an archive of the backup directory (admin)",
+        "description" : "Reads the whole archive in the background without importing it: decrypts it, compares every blob with its sha256 and counts the rows of every table against the manifest. Poll GET /api/backups/{id} for the result in lastVerify. Recorded in the audit log",
+        "operationId" : "verifyBackup",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BackupInspectRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "202" : {
+            "description" : "Accepted",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Not Found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Conflict",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -1179,6 +1285,13 @@
             "type" : "string"
           }
         }, {
+          "name" : "path",
+          "in" : "query",
+          "description" : "Only problems whose path contains this text, ignoring the case",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "offset",
           "in" : "query",
           "schema" : {
@@ -1212,6 +1325,67 @@
                 "schema" : {
                   "type" : "integer",
                   "format" : "int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrity/repair" : {
+      "post" : {
+        "tags" : [ "Integrity" ],
+        "summary" : "Repair every listed file the integrity check reported (admin)",
+        "description" : "Applies verify or refetch to the problems matching the query parameters, at most 100 per call, call it again while remaining is above 0. refetch skips files of repositories that are not remote, delete is only possible per file. Every repair is recorded in the audit log",
+        "operationId" : "repairIntegrityProblems",
+        "parameters" : [ {
+          "name" : "repository",
+          "in" : "query",
+          "description" : "Only problems of this repository",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "kind",
+          "in" : "query",
+          "description" : "missing, unreadable, size or digest",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "path",
+          "in" : "query",
+          "description" : "Only problems whose path contains this text, ignoring the case",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/IntegrityBulkRepairRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BulkRepair"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -1920,6 +2094,13 @@
           "name" : "kind",
           "in" : "query",
           "description" : "missing, unreadable, size or digest",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "path",
+          "in" : "query",
+          "description" : "Only problems whose path contains this text, ignoring the case",
           "schema" : {
             "type" : "string"
           }
@@ -4537,6 +4718,24 @@
         },
         "required" : [ "includeAudit", "includeStatistics", "includeCache", "includeGrants" ]
       },
+      "Estimate" : {
+        "type" : "object",
+        "properties" : {
+          "blobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "blobBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "freeBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "blobs", "blobBytes", "freeBytes" ]
+      },
       "ImportReport" : {
         "type" : "object",
         "properties" : {
@@ -4627,6 +4826,40 @@
         },
         "required" : [ "done", "total" ]
       },
+      "Verification" : {
+        "type" : "object",
+        "properties" : {
+          "busy" : {
+            "type" : "boolean"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "startedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "startedBy" : {
+            "type" : "string"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "blobs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "rows" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "error" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "busy", "blobs", "rows" ]
+      },
       "BackupExportRequest" : {
         "type" : "object",
         "properties" : {
@@ -4653,6 +4886,9 @@
           },
           "passphrase" : {
             "type" : "string"
+          },
+          "useServerPassphrase" : {
+            "type" : "boolean"
           },
           "confirmUnencrypted" : {
             "type" : "boolean"
@@ -4688,6 +4924,9 @@
           },
           "passphrase" : {
             "type" : "string"
+          },
+          "useServerPassphrase" : {
+            "type" : "boolean"
           }
         }
       },
@@ -4696,6 +4935,9 @@
         "properties" : {
           "passphrase" : {
             "type" : "string"
+          },
+          "useServerPassphrase" : {
+            "type" : "boolean"
           }
         }
       },
@@ -4872,6 +5114,14 @@
           "port" : {
             "type" : "integer",
             "format" : "int32"
+          }
+        }
+      },
+      "IntegrityBulkRepairRequest" : {
+        "type" : "object",
+        "properties" : {
+          "action" : {
+            "type" : "string"
           }
         }
       },
@@ -5287,6 +5537,9 @@
           },
           "lastImport" : {
             "$ref" : "#/components/schemas/ImportReport"
+          },
+          "lastVerify" : {
+            "$ref" : "#/components/schemas/Verification"
           }
         },
         "required" : [ "size", "encrypted" ]
@@ -6871,6 +7124,32 @@
             "type" : "string"
           }
         }
+      },
+      "BulkRepair" : {
+        "type" : "object",
+        "properties" : {
+          "repaired" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "damaged" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "skipped" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "failed" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "remaining" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "repaired", "damaged", "skipped", "failed", "remaining" ]
       },
       "FileSignature" : {
         "type" : "object",

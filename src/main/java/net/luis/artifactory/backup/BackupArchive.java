@@ -25,6 +25,7 @@ import java.util.Objects;
  * @param error Why the export or the upload failed
  * @param warnings What the export skipped, e.g. a blob missing from the storage
  * @param lastImport The last import of the archive, null if it was never imported
+ * @param lastVerify The last verification of the archive, null if it was never verified
  */
 public record BackupArchive(
 	@NonNull String id,
@@ -41,7 +42,8 @@ public record BackupArchive(
 	@Nullable BackupManifest manifest,
 	@Nullable String error,
 	@NonNull List<String> warnings,
-	@Nullable ImportReport lastImport
+	@Nullable ImportReport lastImport,
+	@Nullable Verification lastVerify
 ) {
 
 	public static final String EXPORT = "export";
@@ -62,10 +64,11 @@ public record BackupArchive(
 	}
 
 	/**
-	 * Whether an export or an import of the archive is queued or running, the archive can not be deleted or imported meanwhile.<br>
+	 * Whether an export, an import or a verification of the archive is queued or running, the archive can not be deleted or imported meanwhile.<br>
 	 */
 	public boolean busy() {
-		return QUEUED.equals(this.status) || RUNNING.equals(this.status) || this.lastImport != null && (QUEUED.equals(this.lastImport.status()) || RUNNING.equals(this.lastImport.status()));
+		return QUEUED.equals(this.status) || RUNNING.equals(this.status) || this.lastImport != null && (QUEUED.equals(this.lastImport.status()) || RUNNING.equals(this.lastImport.status()))
+			|| this.lastVerify != null && this.lastVerify.busy();
 	}
 
 	/**
@@ -79,18 +82,24 @@ public record BackupArchive(
 	@NonNull
 	public BackupArchive withStatus(@NonNull String status, @Nullable Instant finishedAt, long size, @Nullable BackupManifest manifest, @Nullable String error, @NonNull List<String> warnings) {
 		return new BackupArchive(this.id, this.origin, status, this.createdAt, this.createdBy, finishedAt, size, this.encrypted, manifest == null ? this.kind : manifest.kind(), this.repositories, this.options,
-			manifest == null ? this.manifest : manifest, error, warnings, this.lastImport);
+			manifest == null ? this.manifest : manifest, error, warnings, this.lastImport, this.lastVerify);
 	}
 
 	@NonNull
 	public BackupArchive withManifest(@NonNull BackupManifest manifest) {
 		return new BackupArchive(this.id, this.origin, this.status, this.createdAt, this.createdBy, this.finishedAt, this.size, this.encrypted, manifest.kind(), this.repositories, this.options, manifest,
-			this.error, this.warnings, this.lastImport);
+			this.error, this.warnings, this.lastImport, this.lastVerify);
 	}
 
 	@NonNull
 	public BackupArchive withImport(@Nullable ImportReport report) {
 		return new BackupArchive(this.id, this.origin, this.status, this.createdAt, this.createdBy, this.finishedAt, this.size, this.encrypted, this.kind, this.repositories, this.options, this.manifest,
-			this.error, this.warnings, report);
+			this.error, this.warnings, report, this.lastVerify);
+	}
+
+	@NonNull
+	public BackupArchive withVerification(@Nullable Verification verification) {
+		return new BackupArchive(this.id, this.origin, this.status, this.createdAt, this.createdBy, this.finishedAt, this.size, this.encrypted, this.kind, this.repositories, this.options, this.manifest,
+			this.error, this.warnings, this.lastImport, verification);
 	}
 }

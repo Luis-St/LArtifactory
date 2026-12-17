@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupList, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupEstimate, type BackupList, type IntegrityBulkRepair, type PassphraseChoice, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
 
 const STORAGE_KEY = 'lartifactory.auth';
 
@@ -229,8 +229,11 @@ export const api = {
 		versionVulnerabilities: (name: string, packageName: string, version: string) => request<VersionVulnerabilities>('GET', `/api/repositories/${enc(name)}/vulnerabilities${query({package: packageName, version})}`),
 		scanVulnerabilities: (name: string, packageName: string, version: string) => request<VersionVulnerabilities>('POST', `/api/repositories/${enc(name)}/vulnerabilities/scan`, {packageName, version}),
 		// The files the integrity check found damaged, administrators only
-		integrityProblems: (filter: { repository?: string; kind?: IntegrityKind }, page: { offset: number; limit: number }) => requestPage<IntegrityProblem>(filter.repository
-			? `/api/repositories/${enc(filter.repository)}/integrity` : '/api/integrity', {kind: filter.kind, ...page}),
+		integrityProblems: (filter: { repository?: string; kind?: IntegrityKind; path?: string }, page: { offset: number; limit: number }) => requestPage<IntegrityProblem>(filter.repository
+			? `/api/repositories/${enc(filter.repository)}/integrity` : '/api/integrity', {kind: filter.kind, path: filter.path, ...page}),
+		// Verifies or fetches again at most 100 listed problems per call, remaining tells whether to call it again
+		repairAllIntegrity: (filter: { repository?: string; kind?: IntegrityKind; path?: string }, action: 'verify' | 'refetch') =>
+			request<IntegrityBulkRepair>('POST', `/api/integrity/repair${query({repository: filter.repository, kind: filter.kind, path: filter.path})}`, {action}),
 		repairIntegrity: (name: string, path: string, action: 'verify' | 'refetch' | 'delete') => request<{ problem: IntegrityProblem | null }>('POST', `/api/repositories/${enc(name)}/integrity/repair`, {path, action}),
 	vulnerabilities: (filter: { repository?: string; type?: string; severity?: string; state?: string; q?: string }, page: { offset: number; limit: number }) =>
 		requestPage<VulnerabilityFinding>('/api/vulnerabilities', {...filter, ...page}),
@@ -303,11 +306,13 @@ export const api = {
 	
 	// Backups are written and imported in the background, the list reports their progress
 	backups: () => request<BackupList>('GET', '/api/backups'),
-	createBackup: (body: { kind: BackupKind; repositories?: string[]; includeAudit: boolean; includeStatistics: boolean; includeCache: boolean; includeGrants: boolean; passphrase?: string; confirmUnencrypted?: boolean }) =>
+	createBackup: (body: { kind: BackupKind; repositories?: string[]; includeAudit: boolean; includeStatistics: boolean; includeCache: boolean; includeGrants: boolean; confirmUnencrypted?: boolean } & PassphraseChoice) =>
 		request<Backup>('POST', '/api/backups', body),
+	estimateBackup: (body: { kind: BackupKind; repositories?: string[]; includeCache: boolean }) => request<BackupEstimate>('POST', '/api/backups/estimate', body, true),
+	verifyBackup: (id: string, passphrase: PassphraseChoice) => request<Backup>('POST', `/api/backups/${enc(id)}/verify`, passphrase),
 	deleteBackup: (id: string) => request<void>('DELETE', `/api/backups/${enc(id)}`),
-	inspectBackup: (id: string, passphrase: string) => request<Backup>('POST', `/api/backups/${enc(id)}/inspect`, {passphrase}),
-	importBackup: (id: string, body: { mode: BackupKind; repositories?: string[]; conflict?: 'skip' | 'rename' | 'replace'; includeGrants?: boolean; grantSubjects?: string[]; confirm?: boolean; passphrase?: string }) =>
+	inspectBackup: (id: string, passphrase: PassphraseChoice) => request<Backup>('POST', `/api/backups/${enc(id)}/inspect`, passphrase),
+	importBackup: (id: string, body: { mode: BackupKind; repositories?: string[]; conflict?: 'skip' | 'rename' | 'replace'; includeGrants?: boolean; grantSubjects?: string[]; confirm?: boolean } & PassphraseChoice) =>
 		request<Backup>('POST', `/api/backups/${enc(id)}/import`, body),
 };
 

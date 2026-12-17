@@ -109,12 +109,34 @@ public class BackupHandler {
 		BackupOptions defaults = BackupOptions.DEFAULT;
 		BackupOptions options = new BackupOptions(Objects.requireNonNullElse(body.includeAudit(), defaults.includeAudit()), Objects.requireNonNullElse(body.includeStatistics(), defaults.includeStatistics()),
 			Objects.requireNonNullElse(body.includeCache(), defaults.includeCache()), Objects.requireNonNullElse(body.includeGrants(), defaults.includeGrants()));
-		String passphrase = body.passphrase() == null || body.passphrase().isEmpty() ? null : body.passphrase();
+		String passphrase = this.services.backups().passphrase(body.passphrase(), Boolean.TRUE.equals(body.useServerPassphrase()));
 		BackupArchive archive = this.services.backups().export(new ExportRequest(kind, BackupManifest.FULL.equals(kind) ? List.of() : repositories, options, passphrase,
 			Boolean.TRUE.equals(body.confirmUnencrypted())), principal.username());
 		this.services.audit().record(principal.username(), AuditService.BACKUP_EXPORT, null, archive.id(), Requests.clientIp(ctx, this.services.config()),
 			"started: " + (archive.repositories().isEmpty() ? "full backup" : "repositories " + String.join(", ", archive.repositories())) + (passphrase == null ? "" : ", encrypted"));
 		ctx.status(202).json(this.response(archive));
+	}
+
+	@OpenApi(
+		summary = "Estimate the size of an export (admin)",
+		description = "The size of the blobs an export with the same body would write and the free space of the backup directory, an export that does not fit fails right at its start",
+		operationId = "estimateBackup",
+		path = "/api/backups/estimate",
+		methods = HttpMethod.POST,
+		tags = "Backup",
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = BackupExportRequest.class)),
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = BackupService.Estimate.class)),
+			@OpenApiResponse(status = "400", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void estimate(@NonNull Context ctx) throws Exception {
+		this.services.auth().requireAdmin(ctx);
+		BackupExportRequest body = ctx.bodyAsClass(BackupExportRequest.class);
+		String kind = Objects.requireNonNullElse(body.kind(), BackupManifest.FULL).strip();
+		List<String> repositories = Objects.requireNonNullElse(body.repositories(), List.<String>of()).stream().map(String::strip).filter(name -> !name.isEmpty()).distinct().toList();
+		BackupOptions options = new BackupOptions(true, true, Boolean.TRUE.equals(body.includeCache()), true);
+		ctx.json(this.services.backups().estimate(new ExportRequest(kind, BackupManifest.FULL.equals(kind) ? List.of() : repositories, options, null, true)));
 	}
 
 	@OpenApi(
@@ -212,7 +234,7 @@ public class BackupHandler {
 		this.services.auth().requireAdmin(ctx);
 		BackupArchive archive = this.require(ctx);
 		BackupInspectRequest body = ctx.bodyAsClass(BackupInspectRequest.class);
-		ctx.json(this.response(this.services.backups().inspect(archive.id(), body.passphrase())));
+		ctx.json(this.response(this.services.backups().inspect(archive.id(), this.services.backups().passphrase(body.passphrase(), Boolean.TRUE.equals(body.useServerPassphrase())))));
 	}
 
 	@OpenApi(
@@ -242,11 +264,37 @@ public class BackupHandler {
 		List<String> repositories = Objects.requireNonNullElse(body.repositories(), List.<String>of()).stream().map(String::strip).filter(name -> !name.isEmpty()).distinct().toList();
 		List<String> grantSubjects = Objects.requireNonNullElse(body.grantSubjects(), List.<String>of()).stream().map(String::strip).filter(subject -> !subject.isEmpty()).distinct().toList();
 		ImportRequest request = new ImportRequest(mode, repositories, Objects.requireNonNullElse(body.conflict(), ImportRequest.SKIP).strip(), Objects.requireNonNullElse(body.includeGrants(), true),
-			grantSubjects, Boolean.TRUE.equals(body.confirm()), body.passphrase() == null || body.passphrase().isEmpty() ? null : body.passphrase());
+			grantSubjects, Boolean.TRUE.equals(body.confirm()), this.services.backups().passphrase(body.passphrase(), Boolean.TRUE.equals(body.useServerPassphrase())));
 		BackupArchive started = this.services.backups().startImport(archive.id(), request, principal.username());
 		this.services.audit().record(principal.username(), AuditService.BACKUP_IMPORT, null, archive.id(), Requests.clientIp(ctx, this.services.config()),
 			"started: " + (BackupManifest.FULL.equals(mode) ? "full restore" + (request.confirm() ? ", confirmed" : "") : "repositories " + (repositories.isEmpty() ? "all" : String.join(", ", repositories))
 				+ ", conflict " + request.conflict()));
 		ctx.status(202).json(this.response(started));
+	}
+
+	@OpenApi(
+		summary = "Verify an archive of the backup directory (admin)",
+		description = "Reads the whole archive in the background without importing it: decrypts it, compares every blob with its sha256 and counts the rows of every table against the manifest. "
+			+ "Poll GET /api/backups/{id} for the result in lastVerify. Recorded in the audit log",
+		operationId = "verifyBackup",
+		path = "/api/backups/{id}/verify",
+		methods = HttpMethod.POST,
+		tags = "Backup",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = BackupInspectRequest.class)),
+		responses = {
+			@OpenApiResponse(status = "202", content = @OpenApiContent(from = BackupResponse.class)),
+			@OpenApiResponse(status = "400", content = @OpenApiContent(from = ErrorResponse.class)),
+			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class)),
+			@OpenApiResponse(status = "409", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void verify(@NonNull Context ctx) throws Exception {
+		Principal principal = this.services.auth().requireAdmin(ctx);
+		BackupArchive archive = this.require(ctx);
+		String body = ctx.body();
+		BackupInspectRequest request = body.isBlank() ? new BackupInspectRequest(null, null) : ctx.bodyAsClass(BackupInspectRequest.class);
+		String passphrase = this.services.backups().passphrase(request.passphrase(), Boolean.TRUE.equals(request.useServerPassphrase()));
+		ctx.status(202).json(this.response(this.services.backups().startVerify(archive.id(), passphrase, principal.username())));
 	}
 }

@@ -14,6 +14,7 @@ import java.util.List;
  * @param includeCache Whether remote repositories carry their cached files and metadata, false by default
  * @param includeGrants Whether an export of repositories carries their grants, true by default, a full backup always carries all grants
  * @param passphrase Encrypts the archive with this passphrase (at least 12 characters), the archive is not encrypted without it
+ * @param useServerPassphrase Encrypts the archive with {@code ARTIFACTORY_BACKUP_PASSPHRASE}, the passphrase of the scheduled backups, instead of passphrase
  * @param confirmUnencrypted Required for a full backup without passphrase, it carries the password pepper, the signing keys and the upstream passwords
  */
 public record BackupExportRequest(
@@ -24,5 +25,6 @@ public record BackupExportRequest(
 	@Nullable Boolean includeCache,
 	@Nullable Boolean includeGrants,
 	@Nullable String passphrase,
+	@Nullable Boolean useServerPassphrase,
 	@Nullable Boolean confirmUnencrypted
 ) {}

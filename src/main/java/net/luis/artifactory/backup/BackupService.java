@@ -121,6 +121,35 @@ public class BackupService implements AutoCloseable {
 		return this.directory;
 	}
 
+	/**
+	 * The passphrase of a request, either typed or the passphrase of the scheduled backups, which is never sent to the client,
+	 * so an administrator can encrypt or open an archive with it without knowing it.<br>
+	 *
+	 * @param given The passphrase of the request, null or empty for none
+	 * @param useServer Whether the passphrase of the scheduled backups is used
+	 * @return The passphrase, null if the request has none
+	 * @throws HttpError 400 if both are given or the server has no passphrase
+	 */
+	@Nullable
+	public String passphrase(@Nullable String given, boolean useServer) {
+		return resolvePassphrase(given, useServer, this.config.backupPassphrase());
+	}
+
+	@Nullable
+	static String resolvePassphrase(@Nullable String given, boolean useServer, @Nullable String server) {
+		boolean typed = given != null && !given.isEmpty();
+		if (!useServer) {
+			return typed ? given : null;
+		}
+		if (typed) {
+			throw HttpError.badRequest("Either enter a passphrase or use the passphrase of the server, not both");
+		}
+		if (server == null) {
+			throw HttpError.badRequest(EnvKeys.BACKUP_PASSPHRASE + " is not set, the server has no passphrase");
+		}
+		return server;
+	}
+
 	//region Archives
 	private void load() {
 		try (Stream<Path> files = Files.list(this.directory)) {
@@ -160,6 +189,10 @@ public class BackupService implements AutoCloseable {
 		if (report != null && (BackupArchive.QUEUED.equals(report.status()) || BackupArchive.RUNNING.equals(report.status()))) {
 			result = result.withImport(new ImportReport(BackupArchive.FAILED, report.mode(), report.conflict(), report.startedAt(), report.startedBy(), Instant.now(), List.of(), Map.of(), 0, 0,
 				report.warnings(), error + ", the import was rolled back"));
+		}
+		Verification verification = result.lastVerify();
+		if (verification != null && verification.busy()) {
+			result = result.withVerification(new Verification(BackupArchive.FAILED, verification.startedAt(), verification.startedBy(), Instant.now(), 0, 0, error));
 		}
 		this.save(result);
 		return result;
@@ -292,7 +325,7 @@ public class BackupService implements AutoCloseable {
 		}
 		String id = newId();
 		BackupArchive archive = new BackupArchive(id, origin, BackupArchive.QUEUED, Instant.now(), actor, null, 0, request.passphrase() != null, request.kind(), request.repositories(),
-			request.options(), null, null, List.of(), null);
+			request.options(), null, null, List.of(), null, null);
 		this.save(archive);
 		this.progress.put(id, new Progress());
 		this.executor.execute(() -> {
@@ -331,6 +364,31 @@ public class BackupService implements AutoCloseable {
 	}
 	//endregion
 
+	/**
+	 * The space an export would need and the free space of the backup directory, so an administrator sees before the start whether it fits.<br>
+	 *
+	 * @throws HttpError 400 if a requested repository does not exist
+	 */
+	@NonNull
+	public Estimate estimate(@NonNull ExportRequest request) throws Exception {
+		long[] blobs;
+		try {
+			blobs = this.exporter.estimate(request);
+		} catch (IllegalArgumentException e) {
+			throw HttpError.badRequest(message(e));
+		}
+		long free = Math.max(0, Files.getFileStore(this.directory).getUsableSpace() - BackupExporter.SPACE_RESERVE);
+		return new Estimate(blobs[0], blobs[1], free);
+	}
+
+	/**
+	 * @param blobs The number of blobs the export would write
+	 * @param blobBytes Their size, the rows add little to it
+	 * @param freeBytes The bytes available on the disk of the backup directory, the reserve that is always kept free already subtracted
+	 */
+	public record Estimate(long blobs, long blobBytes, long freeBytes) {}
+	//endregion
+
 	//region Upload
 	/**
 	 * Stores an uploaded archive in the backup directory, the content is streamed to disk.<br>
@@ -367,7 +425,7 @@ public class BackupService implements AutoCloseable {
 			}
 			Files.move(part, this.archiveFile(id), StandardCopyOption.ATOMIC_MOVE);
 			BackupArchive archive = new BackupArchive(id, BackupArchive.UPLOAD, BackupArchive.COMPLETED, Instant.now(), actor, Instant.now(), Files.size(this.archiveFile(id)), encrypted,
-				manifest == null ? null : manifest.kind(), List.of(), null, manifest, null, List.of(), null);
+				manifest == null ? null : manifest.kind(), List.of(), null, manifest, null, List.of(), null, null);
 			this.save(archive);
 			return archive;
 		} finally {
@@ -485,6 +543,55 @@ public class BackupService implements AutoCloseable {
 		}
 		ImportReport finished = report;
 		this.update(id, archive -> archive.withImport(finished));
+	}
+	//endregion
+
+	//region Verification
+	/**
+	 * Queues a verification of an archive, which reads the whole archive without importing it.<br>
+	 *
+	 * @throws HttpError 400 if the archive is encrypted and no passphrase is given, 404 if there is no such archive, 409 if the archive is not completed or in use
+	 */
+	@NonNull
+	public synchronized BackupArchive startVerify(@NonNull String id, @Nullable String passphrase, @NonNull String actor) {
+		BackupArchive archive = this.require(id);
+		if (!BackupArchive.COMPLETED.equals(archive.status())) {
+			throw HttpError.conflict("The backup " + id + " is " + archive.status());
+		}
+		if (archive.busy()) {
+			throw HttpError.conflict("The backup " + id + " is in use by an export, an import or a verification");
+		}
+		if (archive.encrypted() && (passphrase == null || passphrase.isEmpty())) {
+			throw HttpError.badRequest("The backup is encrypted, the passphrase is required");
+		}
+		if (this.closed) {
+			throw HttpError.of(503, "The server is stopping");
+		}
+		Instant started = Instant.now();
+		BackupArchive result = archive.withVerification(new Verification(BackupArchive.QUEUED, started, actor, null, 0, 0, null));
+		this.save(result);
+		this.progress.put(id, new Progress());
+		this.executor.execute(() -> this.runVerify(id, passphrase, actor, started));
+		return result;
+	}
+
+	private void runVerify(@NonNull String id, @Nullable String passphrase, @NonNull String actor, @NonNull Instant started) {
+		Progress progress = this.progress.computeIfAbsent(id, _ -> new Progress());
+		this.update(id, archive -> archive.withVerification(new Verification(BackupArchive.RUNNING, started, actor, null, 0, 0, null)));
+		Verification verification;
+		try {
+			BackupVerifier.Result result = BackupVerifier.verify(this.archiveFile(id), passphrase, progress, () -> this.closed);
+			verification = new Verification(BackupArchive.COMPLETED, started, actor, Instant.now(), result.blobs(), result.rows(), null);
+			this.update(id, archive -> archive.manifest() == null ? archive.withManifest(result.manifest()) : archive);
+		} catch (Throwable e) {
+			LOGGER.warn("The verification of the backup {} failed", id, e);
+			verification = new Verification(BackupArchive.FAILED, started, actor, Instant.now(), 0, 0, message(e));
+		} finally {
+			this.progress.remove(id);
+		}
+		Verification finished = verification;
+		this.update(id, archive -> archive.withVerification(finished));
+		this.audit.record(actor, AuditService.BACKUP_VERIFY, null, id, null, finished.error() == null ? "intact: " + finished.blobs() + " blobs, " + finished.rows() + " rows" : "damaged: " + finished.error());
 	}
 	//endregion
 
