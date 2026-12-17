@@ -136,8 +136,17 @@ and a run that is due while the same job still runs is skipped.
 The last run of every job is stored with its start, end, result, summary or error and what started it,
 so the schedule continues after a restart instead of running every job on startup.
 The first run after a start is due one interval after the stored last run, but at the earliest one minute after the start, so the jobs do not slow down the startup.
-The settings page lists the jobs with their last and next run, and `POST /api/jobs/{name}/run` (or "Run now") starts a run right away, even of a disabled job,
+The page `Settings > Scheduled jobs` is the only place of the web ui where a job is switched on, timed and started by hand,
+because the same switch on several pages made it unclear which one applies.
+It groups the jobs by area (storage, repository cleanup, security, backup and maintenance) and shows the description of each job, its interval and its last and next run.
+The interval is entered as a number of minutes, hours or days and also shown in words, because an interval of a day typed as 1440 minutes is easy to get wrong.
+A job per repository carries a note that it is also switched on in the settings of each repository, and that the cleanup jobs start there as a dry run.
+The pages of a feature, such as `Backup > Automatic`, `Storage > Integrity` and `Vulnerabilities`, only show a read-only line with the state and the last result of their job,
+with a link to `#/settings/jobs?job={name}` that scrolls to the job and highlights it, so a failed run is visible where its effect is missed.
+`POST /api/jobs/{name}/run` (or "Run now") starts a run right away, even of a disabled job,
 because an administrator may want to run a job by hand without scheduling it.
+The description of a job is one or two sentences of what it does and what a user must know before enabling it,
+because the same text is shown next to the switch of the job in the settings of a repository.
 Two jobs run at the same time at most, because the jobs are housekeeping and should not compete with the requests for the database.
 A job can also be configured per repository, its settings then appear in the settings tab of each repository while the job is enabled for the instance,
 because a repository setting of a disabled job would have no effect.
@@ -890,7 +899,9 @@ Once it is enabled, every local and remote repository of a scanned type has the 
 The versions are queried with `POST /v1/querybatch` in batches of up to 1000 versions, and the details of every reported vulnerability with `GET /v1/vulns/{id}`.
 The details are stored and only fetched again once OSV reports another modification time, because the same vulnerability affects many versions.
 Requests are spaced to `vulnerabilities.requests-per-minute`, because the public api is shared and a large instance would otherwise send bursts.
-`vulnerabilities.osv-url` points the scan to a mirror or to a fake api in tests.
+`vulnerabilities.osv-url` points the scan to a mirror or to a fake api in tests, it only accepts an http or https url with a host, because a url without a scheme would only fail once the scan runs.
+A run or a scan by hand that can not reach OSV fails with the address and the reason, e.g. a host name that can not be resolved, a refused connection, a timeout or a failed TLS handshake,
+because the http client reports an unresolved host as a `ConnectException` without a message, which gave an administrator no hint that the server had no network.
 
 | Type | OSV ecosystem and name |
 | --- | --- |

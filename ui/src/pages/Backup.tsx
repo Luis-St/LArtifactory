@@ -1,6 +1,7 @@
 import {type FormEvent, type ReactNode, useEffect, useRef, useState} from 'react';
 import {api, downloadBackup, uploadBackup} from '../api';
 import {Icon} from '../components/icons';
+import {JobStatus} from '../components/jobs';
 import {Select} from '../components/Select';
 import {SettingsCard} from '../components/settings';
 import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle, Tooltip, TypeBadge} from '../components/ui';
@@ -9,7 +10,6 @@ import {type Async, useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
 import type {Backup as Archive, BackupEstimate, BackupKind, BackupList, BackupStatus, ImportReport, PassphraseChoice, Setting, SettingValue} from '../types';
-import {JobList} from './Settings';
 
 /** The group of the settings of scheduled backups. */
 const GROUP = 'Backup';
@@ -132,7 +132,7 @@ export function BackupAutomatic() {
 						Scheduled backups are <strong>not encrypted</strong>. A full backup carries every secret of the instance, set <code>{SERVER_PASSPHRASE}</code> to encrypt them.
 					</div>
 				)}
-				<JobList names={['backup']} title="Schedule" onChanged={() => setTimeout(list.reload, 300)}/>
+				<JobStatus name="backup" disabledHint="No archive is written on a schedule."/>
 				<ScheduledSettings/>
 				<Archives list={list} origins={['schedule']} title="Scheduled archives" empty="No scheduled backups yet"/>
 			</div>

@@ -602,7 +602,7 @@ public class BackupService implements AutoCloseable {
 	@NonNull
 	public JobDefinition job() {
 		return JobDefinition.builder(JOB, "Scheduled backup", this::scheduled)
-			.description("Writes a full backup of the instance, or of the repositories of backup.repositories, into the backup directory and keeps the newest backup.keep of them")
+			.description("Writes a backup into the backup directory and deletes the oldest scheduled backups beyond the number to keep. What it contains is set on the page of the automatic backups")
 			.interval(Duration.ofDays(1))
 			.enabled(false)
 			.build();

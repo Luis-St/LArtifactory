@@ -49,8 +49,8 @@ public final class RemoteCacheExpiryJob {
 	public static JobDefinition definition(@NonNull Services services) {
 		Objects.requireNonNull(services, "Services must not be null");
 		return JobDefinition.builder(NAME, LABEL, context -> run(services, context))
-			.description("Deletes the cached files of remote repositories that were not requested for the maximum idle time, and the least recently used ones "
-				+ "beyond the maximum cache size, they are fetched again on the next request. Enabled per repository, it starts as a dry run")
+			.description("Deletes cached files that were not requested for a while or exceed the cache size, they are downloaded again on the next request. "
+				+ "It starts as a dry run that only reports")
 			.interval(Duration.ofDays(1))
 			.perRepository(false, DRY_RUN, MAX_IDLE, MAX_SIZE)
 			.appliesTo(SCOPE)

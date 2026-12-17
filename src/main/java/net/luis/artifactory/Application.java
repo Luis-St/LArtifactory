@@ -223,8 +223,8 @@ public class Application {
 				summary.append(". Skipped the unreachable storage locations ").append(String.join(", ", sweep.unreachable()));
 			}
 			return summary.toString();
-		}).description("Removes orphaned blobs, the source copies of migrated blobs, temporary files, expired sessions, expired audit entries, the download statistics of deleted files, the documents of deleted versions, "
-			+ "the signatures and signature results of deleted files, the integrity results of deleted files and the vulnerability results of deleted versions")
+		}).description("Cleans up what nothing refers to any more, such as orphaned blobs, old temporary files, expired sessions and audit entries older than the audit retention. "
+			+ "Keep it enabled, otherwise deleted content keeps using storage")
 			.interval(Duration.ofMinutes(services.config().maintenanceIntervalMinutes()))
 			.build();
 	}
@@ -236,8 +236,8 @@ public class Application {
 	@NonNull
 	static JobDefinition storageSweepJob(@NonNull Services services) {
 		return JobDefinition.builder(StorageSweepService.JOB, "Full storage sweep", context -> services.storageSweeps().run(services.artifacts()::isReferenced, context::cancelled))
-			.description("Lists the storage locations to delete stray copies, content without a record and leftover temporary files of uploads and reports missing blobs. "
-				+ "A run continues the sweeps in progress for at most " + StorageSweepService.RUN_BUDGET.toMinutes() + " minutes, a new sweep of a location starts after the setting storage.sweep.full-interval")
+			.description("Walks through every storage location, deletes files the database does not know and reports blobs that are missing. "
+				+ "A run works for at most " + StorageSweepService.RUN_BUDGET.toMinutes() + " minutes and the next run continues where it stopped, a location is swept again after the full sweep interval of the storage settings")
 			.interval(Duration.ofHours(1))
 			.build();
 	}

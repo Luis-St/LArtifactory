@@ -3068,12 +3068,29 @@ input:disabled {
 	border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
-.integrity-status {
+/* The read-only state of a job on the page of its feature, it links to the page of the scheduled jobs */
+.job-status {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 8px 16px;
+	gap: 6px 16px;
 	flex-wrap: wrap;
+}
+
+.job-status-text {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-status-error {
+	flex-basis: 100%;
+	overflow-wrap: anywhere;
+}
+
+.page-status {
+	margin-bottom: 16px;
 }
 
 .notice-warning {
@@ -3815,10 +3832,21 @@ input[aria-invalid='true'] {
 	gap: 6px;
 }
 
+.job {
+	border-radius: var(--radius-small);
+	transition: box-shadow 0.4s, background 0.4s;
+}
+
 .job + .job {
-	margin-top: 14px;
-	padding-top: 14px;
+	margin-top: 16px;
+	padding-top: 16px;
 	border-top: 1px solid var(--border);
+}
+
+/* The job a status line linked to, highlighted for a moment after the page scrolled to it */
+.job-highlight {
+	background: var(--accent-soft);
+	box-shadow: 0 0 0 8px var(--accent-soft);
 }
 
 .job-head {
@@ -3826,25 +3854,66 @@ input[aria-invalid='true'] {
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: 16px;
-	flex-wrap: wrap;
 }
 
 .job-head > div:first-child {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
+	gap: 4px;
+	min-width: 0;
+}
+
+.job-description {
+	max-width: 75ch;
+}
+
+.job-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	margin: 10px 0 0;
+	color: var(--muted);
+}
+
+.job-note > svg {
+	flex: none;
+	margin-top: 2px;
 }
 
 .job-controls {
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	gap: 12px 24px;
+	flex-wrap: wrap;
+	margin-top: 12px;
+}
+
+.job-interval {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.job-schedule {
+	display: flex;
+	align-items: baseline;
+	gap: 6px 14px;
 	flex-wrap: wrap;
 	margin-top: 10px;
 }
 
 .job-run {
-	margin-top: 10px;
+	margin-top: 8px;
+}
+
+.job-run-summary {
+	margin-top: 4px;
+	overflow-wrap: anywhere;
+}
+
+.job-run:not(.job-run-failed) .job-run-summary {
+	color: var(--muted);
 }
 
 /* README and LICENSE of a version */
@@ -4358,4 +4427,8 @@ span.upload-error {
 
 .backup-repositories {
 	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+.job-interval .input-number {
+	width: 80px;
 }

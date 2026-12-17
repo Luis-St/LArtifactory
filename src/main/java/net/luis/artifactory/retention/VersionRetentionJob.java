@@ -65,8 +65,8 @@ public final class VersionRetentionJob {
 	public static JobDefinition definition(@NonNull Services services) {
 		Objects.requireNonNull(services, "Services must not be null");
 		return JobDefinition.builder(NAME, LABEL, context -> run(services, context))
-			.description("Deletes old versions of the packages of local repositories, it keeps the most recent versions and the ones younger than the maximum age, "
-				+ "and never deletes the newest version, a tagged version or a version matching a keep pattern. Enabled per repository, it starts as a dry run")
+			.description("Deletes old package versions by the limits of the repository. "
+				+ "It starts as a dry run that only reports, and never deletes the newest version, a tagged version or a version matching a keep pattern")
 			.interval(Duration.ofDays(1))
 			.perRepository(false, DRY_RUN, KEEP_LAST, MAX_AGE, KEEP_PATTERNS)
 			.repositorySetting(SNAPSHOT_BUILDS, MAVEN_SCOPE)

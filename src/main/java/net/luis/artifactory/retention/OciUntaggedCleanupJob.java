@@ -53,8 +53,8 @@ public final class OciUntaggedCleanupJob {
 	public static JobDefinition definition(@NonNull Services services) {
 		Objects.requireNonNull(services, "Services must not be null");
 		return JobDefinition.builder(NAME, LABEL, context -> run(services, context))
-			.description("Deletes the manifests of local OCI repositories that no tag points to once they are older than the minimum age, "
-				+ "unless a kept index lists them or they refer to a kept manifest, and frees their layers. Enabled per repository, it starts as a dry run")
+			.description("Deletes image manifests that no tag points to once they are older than the minimum age and frees their layers. "
+				+ "It starts as a dry run that only reports, and keeps the manifests that belong to a tagged image, such as its platform images, signatures and attestations")
 			.interval(Duration.ofDays(1))
 			.perRepository(false, DRY_RUN, MIN_AGE)
 			.appliesTo(SCOPE)

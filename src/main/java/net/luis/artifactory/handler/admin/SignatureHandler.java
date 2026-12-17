@@ -65,7 +65,7 @@ public class SignatureHandler {
 				repositories++;
 			}
 			return "Verified " + summary.files() + " files of " + repositories + " repositories, " + summary.valid() + " of them have a valid signature";
-		}).description("Verifies the signatures of the files of repositories with a signature policy again after their trusted keys changed")
+		}).description("Checks the signatures of the files of repositories with a signature policy again, so that added or removed trusted keys are reflected in the results")
 			.interval(Duration.ofDays(1))
 			.build();
 	}

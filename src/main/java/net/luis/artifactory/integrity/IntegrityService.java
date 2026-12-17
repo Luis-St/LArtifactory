@@ -187,7 +187,7 @@ public class IntegrityService {
 	@NonNull
 	public JobDefinition job() {
 		return JobDefinition.builder(JOB, GROUP, this::run)
-			.description("Reads the stored blobs of the enabled repositories again and compares them with the sha256 and the size of their files, the least recently verified first")
+			.description("Reads the stored files again and compares them with their checksum and size, the least recently checked first. Damaged files are listed on the storage integrity page")
 			.interval(Duration.ofHours(1))
 			.enabled(false)
 			.perRepository(true)
