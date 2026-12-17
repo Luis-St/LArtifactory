@@ -4396,12 +4396,22 @@ span.upload-error {
 	pointer-events: none;
 }
 
-/* Vulnerabilities: the id with its aliases below it, resolved findings stay visible but fade out */
+/* Vulnerabilities: the id with its aliases below it, resolved findings stay visible but fade out.
+   The flex layout sits on a div inside the cell, a flex cell is no table cell and would neither fill the height of its row nor draw its border at the bottom of the row */
 .vulnerability-id {
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
 	white-space: nowrap;
+}
+
+/* The package names wrap between words and after the colon of a Maven coordinate only, a name that may break anywhere lets the column shrink to a few letters */
+.vulnerability-package {
+	min-width: 12rem;
+}
+
+.vulnerability-package .name {
+	overflow-wrap: break-word;
 }
 
 .vulnerability-id .alias {

@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {type ReactNode, useEffect, useState} from 'react';
 import {api} from '../api';
 import {formatDate, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
@@ -44,6 +44,14 @@ export function VulnerabilityBadge({summary}: { summary: VulnerabilitySummary | 
 }
 
 /** The aliases of a finding, the CVEs first. */
+/**
+ * A package name that may wrap after the colon of a Maven coordinate, so group and artifact stay whole instead of breaking inside a word.
+ */
+function breakAfterColon(name: string): ReactNode {
+	const index = name.indexOf(':');
+	return index < 0 ? name : <>{name.substring(0, index + 1)}<wbr/>{name.substring(index + 1)}</>;
+}
+
 function Aliases({aliases}: { aliases: string[] }) {
 	const sorted = [...aliases].sort((a, b) => Number(b.startsWith('CVE-')) - Number(a.startsWith('CVE-')) || a.localeCompare(b));
 	return <>{sorted.map(alias => <span key={alias} className="muted small nowrap alias">{alias}</span>)}</>;
@@ -108,9 +116,11 @@ export function VulnerabilitiesCard({repository, packageName, version}: { reposi
 						<tbody>
 						{[...open, ...resolved].map(finding => (
 							<tr key={`${finding.repository}/${finding.id}`} className={finding.resolvedAt ? 'resolved' : undefined}>
-								<td className="vulnerability-id">
-									<a className="link mono small" href={osvUrl(finding.id)} target="_blank" rel="noopener noreferrer nofollow">{finding.id}</a>
-									<Aliases aliases={finding.aliases}/>
+								<td>
+									<div className="vulnerability-id">
+										<a className="link mono small" href={osvUrl(finding.id)} target="_blank" rel="noopener noreferrer nofollow">{finding.id}</a>
+										<Aliases aliases={finding.aliases}/>
+									</div>
 								</td>
 								<td className="shrink"><SeverityBadge severity={finding.severity} score={finding.score} vector={finding.vector}/></td>
 								<td className="small">
@@ -206,13 +216,15 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 						<tbody>
 						{page.data.rows.map((finding: VulnerabilityFinding) => (
 							<tr key={`${finding.repository}/${finding.packageName}/${finding.version}/${finding.id}`} className={finding.resolvedAt ? 'resolved' : undefined}>
-								<td className="vulnerability-id">
-									<a className="link mono small" href={osvUrl(finding.id)} target="_blank" rel="noopener noreferrer nofollow">{finding.id}</a>
-									<Aliases aliases={finding.aliases}/>
+								<td>
+									<div className="vulnerability-id">
+										<a className="link mono small" href={osvUrl(finding.id)} target="_blank" rel="noopener noreferrer nofollow">{finding.id}</a>
+										<Aliases aliases={finding.aliases}/>
+									</div>
 								</td>
 								<td className="shrink"><SeverityBadge severity={finding.severity} score={finding.score} vector={finding.vector}/></td>
-								<td>
-									<a className="name strong" href={versionHref(finding.repository, finding.packageName, finding.version)}>{finding.packageName}</a> <span className="mono small">{finding.version}</span>
+								<td className="vulnerability-package">
+									<a className="name strong" href={versionHref(finding.repository, finding.packageName, finding.version)}>{breakAfterColon(finding.packageName)}</a> <span className="mono small nowrap">{finding.version}</span>
 									<div className="cell-inline small muted">{!repository && <TypeBadge type={finding.type}/>}<a className="link" href={href('repositories', finding.repository)}>{finding.repository}</a></div>
 								</td>
 								<td className="small">{finding.summary}</td>
