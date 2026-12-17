@@ -80,7 +80,7 @@ public class Application {
 	/**
 	 * The version of the server, keep it in sync with the version in build.gradle.kts.<br>
 	 */
-	public static final String VERSION = "2.3.0";
+	public static final String VERSION = "2.4.0";
 	
 	static void main() throws SqlException {
 		// Before the first lookup, a connection to an upstream must use the addresses of its check and not a cached answer
