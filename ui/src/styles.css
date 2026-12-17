@@ -2538,6 +2538,11 @@ input:disabled {
 	min-width: 0;
 }
 
+/* A code block below a details list, e.g. the public key of the signing key card */
+.details + .code-block {
+	margin-top: 14px;
+}
+
 .details-stacked {
 	grid-template-columns: minmax(0, 1fr);
 	gap: 2px;
