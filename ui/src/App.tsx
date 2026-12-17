@@ -1,3 +1,4 @@
+import {useEffect} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {Layout} from './components/Layout';
 import {Button, Empty, ErrorBox} from './components/ui';
@@ -15,7 +16,7 @@ import {VersionDetail} from './pages/VersionDetail';
 import {Permissions} from './pages/Permissions';
 import {Repositories} from './pages/Repositories';
 import {RepositoryDetail} from './pages/RepositoryDetail';
-import {Settings} from './pages/Settings';
+import {Settings, StorageSettings} from './pages/Settings';
 import {Storage} from './pages/Storage';
 import {Tokens} from './pages/Tokens';
 import {Upload} from './pages/Upload';
@@ -38,6 +39,16 @@ export function App() {
 				: !ready ? <div className="login"/> : principal || guest ? <Routes principal={principal}/> : <Login/>)}
 		</SessionProvider>
 	);
+}
+
+/**
+ * Replaces the current address with the new place of a moved page, the old address is not kept in the history so going back does not bounce.
+ */
+function Redirect({to, params}: { to: string; params: URLSearchParams }) {
+	const query = params.toString();
+	const target = query ? `${to}?${query}` : to;
+	useEffect(() => window.location.replace(target), [target]);
+	return null;
 }
 
 /**
@@ -78,7 +89,8 @@ function Routes({principal}: { principal: Principal | null }) {
 			page = <Vulnerabilities/>;
 			break;
 		case 'integrity':
-			page = admin ? <Integrity/> : null;
+			// The integrity page moved below the storage, old bookmarks are sent there
+			page = <Redirect to={href('storage', 'integrity')} params={params}/>;
 			break;
 		case 'backup':
 			page = admin ? <Backup/> : null;
@@ -99,7 +111,7 @@ function Routes({principal}: { principal: Principal | null }) {
 			page = admin ? <Webhooks/> : null;
 			break;
 		case 'storage':
-			page = admin ? <Storage/> : null;
+			page = !admin ? null : id === 'integrity' ? <Integrity/> : id === 'settings' ? <StorageSettings/> : id ? null : <Storage/>;
 			break;
 		case 'audit':
 			page = admin ? <Audit/> : null;
@@ -113,7 +125,7 @@ function Routes({principal}: { principal: Principal | null }) {
 	}
 	
 	return (
-		<Layout section={section} type={type}>
+		<Layout section={section} path={segments.join('/')} type={type}>
 			{/* Keyed by the path so every page change fades in, query changes (tabs, filters) keep the page */}
 			<div className="page" key={segments.join('/')}>
 				<ErrorBoundary>

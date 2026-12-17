@@ -1,41 +1,90 @@
-import {useEffect, useState} from 'react';
+import {type ReactNode, useEffect, useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
 import {groupSettings, SettingsCard} from '../components/settings';
-import {Badge, Button, Card, Empty, ErrorBox, errorText, PageHeader, Spinner, Toggle} from '../components/ui';
+import {Badge, Button, Card, type Crumb, ErrorBox, errorText, PageHeader, Spinner, Toggle} from '../components/ui';
 import {formatDate, formatRelative} from '../format';
 import {useAsync} from '../hooks';
+import {href} from '../router';
 import {useSession} from '../session';
 import type {Job, Setting} from '../types';
 
-/** The settings the jobs card edits itself, they are left out of the general settings. */
+/** The settings the jobs card edits itself, they are left out of the setting groups. */
 const JOB_GROUP = 'Jobs';
 
 /**
- * The runtime settings of the instance and the scheduled jobs, administrators only.
+ * A page of settings about one topic, the groups and jobs it shows are picked by name.
+ */
+interface SettingsTopic {
+	title: string;
+	subtitle: ReactNode;
+	crumbs?: Crumb[];
+	/** The setting groups shown, undefined for every group no topic page and no feature page shows. */
+	groups?: string[];
+	/** The jobs shown by name, all for every job, undefined for the jobs no topic page and no feature page shows. */
+	jobs?: string[] | 'all';
+}
+
+/** The groups and jobs shown on the pages of their feature, the backup page edits the backup settings and runs the backup job. */
+const FEATURE_GROUPS = ['Backup'];
+const FEATURE_JOBS = ['backup'];
+
+const TOPICS = {
+	general: {
+		title: 'Settings',
+		subtitle: 'Runtime settings of this instance, changes apply right away and are recorded in the audit log. Environment variables configure what the server needs to start.',
+		jobs: 'all',
+	},
+	storage: {
+		title: 'Storage settings',
+		subtitle: 'The storage quota, migrations, the temporary directory, full sweeps and the integrity check. Changes apply right away and are recorded in the audit log.',
+		crumbs: [{label: 'Storage', href: href('storage')}, {label: 'Settings'}],
+		groups: ['Storage', 'Storage integrity'],
+		jobs: ['storage-sweep', 'integrity'],
+	},
+} satisfies Record<string, SettingsTopic>;
+
+const TOPIC_LIST: SettingsTopic[] = Object.values(TOPICS);
+const CLAIMED_GROUPS = new Set([JOB_GROUP, ...FEATURE_GROUPS, ...TOPIC_LIST.flatMap(topic => topic.groups ?? [])]);
+const CLAIMED_JOBS = new Set([...FEATURE_JOBS, ...TOPIC_LIST.flatMap(topic => Array.isArray(topic.jobs) ? topic.jobs : [])]);
+
+/**
+ * The general runtime settings of the instance, administrators only.
  */
 export function Settings() {
+	return <SettingsView topic={TOPICS.general}/>;
+}
+
+/**
+ * The settings of the storage locations, migrations, sweeps and the integrity check, administrators only.
+ */
+export function StorageSettings() {
+	return <SettingsView topic={TOPICS.storage}/>;
+}
+
+function SettingsView({topic}: { topic: SettingsTopic }) {
 	const {notify} = useSession();
 	const settings = useAsync(() => api.settings(), []);
 	const [current, setCurrent] = useState<Setting[]>();
 	useEffect(() => setCurrent(settings.data), [settings.data]);
-	
+	const header = <PageHeader title={topic.title} subtitle={topic.subtitle} crumbs={topic.crumbs}/>;
+
 	if (settings.error) {
 		return (
 			<>
-				<PageHeader title="Settings"/>
+				{header}
 				<ErrorBox error={settings.error} onRetry={settings.reload}/>
 			</>
 		);
 	}
-	const groups = groupSettings((current ?? []).filter(setting => setting.group !== JOB_GROUP));
-	
+	const shown = (current ?? []).filter(setting => topic.groups ? topic.groups.includes(setting.group) : !CLAIMED_GROUPS.has(setting.group));
+	// The groups keep the order of the topic, a group the server lists in another place would otherwise jump around
+	const groups = groupSettings(shown).sort(([a], [b]) => (topic.groups?.indexOf(a) ?? 0) - (topic.groups?.indexOf(b) ?? 0));
+	const jobFilter = (job: Job) => topic.jobs === 'all' || (topic.jobs ? topic.jobs.includes(job.name) : !CLAIMED_JOBS.has(job.name));
+
 	return (
 		<>
-			<PageHeader
-				title="Settings"
-				subtitle="Runtime settings of this instance, changes apply right away and are recorded in the audit log. Environment variables configure what the server needs to start."
-			/>
+			{header}
 			{!current ? <Spinner/> : (
 				<div className="stack">
 					{groups.map(([group, entries]) => (
@@ -44,16 +93,17 @@ export function Settings() {
 							notify('Settings saved');
 						}}/>
 					))}
-					<Jobs onChanged={settings.reload}/>
+					<Jobs filter={jobFilter} onChanged={settings.reload}/>
 				</div>
 			)}
 		</>
 	);
 }
 
-function Jobs({onChanged}: { onChanged: () => void }) {
+function Jobs({filter, onChanged}: { filter: (job: Job) => boolean; onChanged: () => void }) {
 	const jobs = useAsync(() => api.jobs(), []);
-	const running = (jobs.data ?? []).some(job => job.runningSince !== null);
+	const shown = (jobs.data ?? []).filter(filter);
+	const running = shown.some(job => job.runningSince !== null);
 	// A started run happens in the background, the list is refreshed until it ended
 	useEffect(() => {
 		if (!running) {
@@ -63,11 +113,14 @@ function Jobs({onChanged}: { onChanged: () => void }) {
 		return () => clearInterval(timer);
 	}, [running, jobs.reload]);
 	
+	if (jobs.data && shown.length === 0) {
+		return null;
+	}
 	return (
 		<Card title="Scheduled jobs">
 			<p className="muted small card-intro">Jobs run in their interval, counted from the end of the previous run. A job can be started by hand whether it is enabled or not.</p>
 			{jobs.error && <ErrorBox error={jobs.error} onRetry={jobs.reload}/>}
-			{!jobs.data ? <Spinner rows={2}/> : jobs.data.length === 0 ? <Empty title="No jobs"/> : jobs.data.map(job => (
+			{!jobs.data ? (!jobs.error && <Spinner rows={2}/>) : shown.map(job => (
 				<JobRow key={job.name} job={job} onChanged={() => {
 					jobs.reload();
 					onChanged();

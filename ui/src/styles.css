@@ -710,6 +710,49 @@ input:disabled {
 	font-size: 0.88rem;
 }
 
+/* Tree of sub pages: the chevron sits on the right of the item and opens or closes its sub pages */
+.nav-tree-row {
+	position: relative;
+}
+
+.nav-tree-row:has(.nav-toggle) > .nav-link {
+	padding-right: 34px;
+}
+
+.nav-link-within {
+	color: var(--text);
+}
+
+.nav-toggle {
+	position: absolute;
+	top: 50%;
+	right: 5px;
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: none;
+	border-radius: 6px;
+	background: none;
+	color: var(--faint);
+	cursor: pointer;
+	transform: translateY(-50%);
+}
+
+.nav-toggle:hover {
+	background: var(--surface-2);
+	color: var(--text);
+}
+
+.nav-toggle .icon {
+	transition: transform 0.15s;
+}
+
+.nav-toggle[aria-expanded='false'] .icon {
+	transform: rotate(-90deg);
+}
+
 .nav-count {
 	margin-left: auto;
 	padding: 0 7px;
@@ -779,6 +822,23 @@ input:disabled {
 .collapsed .nav-sub-link {
 	min-height: 22px;
 	padding: 2px 0;
+}
+
+/* Collapsed, the sub pages of the open branch are shown as icons and the chevron is hidden */
+.collapsed .nav-toggle {
+	display: none;
+}
+
+.collapsed .nav-tree-row:has(.nav-toggle) > .nav-link {
+	padding-right: 0;
+}
+
+.collapsed .nav-sub-link .icon {
+	color: var(--faint);
+}
+
+.collapsed .nav-sub-link.active .icon {
+	color: var(--accent);
 }
 
 .nav-backdrop {
@@ -3450,6 +3510,14 @@ input[aria-invalid='true'] {
 		margin: 1px 0 3px 19px;
 		padding-left: 8px;
 		border-left: 1px solid var(--border);
+	}
+	
+	.collapsed .nav-toggle {
+		display: grid;
+	}
+	
+	.collapsed .nav-tree-row:has(.nav-toggle) > .nav-link {
+		padding-right: 34px;
 	}
 	
 	.collapse-btn {

@@ -6,7 +6,8 @@ import {canAdminister, type RepositoryType, visibleTypes} from '../types';
 import {CommandPalette} from './CommandPalette';
 import {loadSummary, typeCounts} from '../inventory';
 import {api} from '../api';
-import {NAV_GROUPS, visibleTo} from '../nav';
+import {activeId, NAV_GROUPS, visibleItems} from '../nav';
+import {NavTree} from './NavTree';
 import {Icon} from './icons';
 import {Avatar, Button, Menu, TYPE_INFO} from './ui';
 
@@ -93,7 +94,7 @@ export function ThemeToggle() {
 	);
 }
 
-export function Layout({section, type, children}: { section: string; type?: string; children: ReactNode }) {
+export function Layout({section, path, type, children}: { section: string; path: string; type?: string; children: ReactNode }) {
 	const {principal, guest, logout} = useSession();
 	const [open, setOpen] = useState(false);
 	const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -129,7 +130,8 @@ export function Layout({section, type, children}: { section: string; type?: stri
 		});
 	};
 	
-	const groups = NAV_GROUPS.map(group => ({...group, items: group.items.filter(item => visibleTo(item, principal))})).filter(group => group.items.length > 0);
+	const groups = NAV_GROUPS.map(group => ({...group, items: visibleItems(group.items, principal)})).filter(group => group.items.length > 0);
+	const active = activeId(groups.flatMap(group => group.items), path);
 	
 	return (
 		<div className={`layout${open ? ' nav-open' : ''}${collapsed ? ' collapsed' : ''}`}>
@@ -144,30 +146,23 @@ export function Layout({section, type, children}: { section: string; type?: stri
 							<div key={index} className="nav-group">
 								{group.label && <div className="nav-group-label"><span className="nav-label">{group.label}</span></div>}
 								{group.items.map(item => (
-									<div key={item.id}>
-										<a className={`nav-link${section === item.id ? ' active' : ''}`} href={href(...(item.id ? [item.id] : []))} title={collapsed ? item.label : undefined}
-										   aria-current={section === item.id ? 'page' : undefined}>
-											<Icon name={item.icon}/>
-											<span className="nav-label">{item.label}</span>
-										</a>
-										{item.id === 'artifacts' && types.length > 0 && (
-											<div className="nav-sub">
-												{types.map(repositoryType => (
-													<a
-														key={repositoryType}
-														className={`nav-link nav-sub-link${section === 'artifacts' && type === repositoryType ? ' active' : ''}`}
-														href={href('artifacts', repositoryType)}
-														title={collapsed ? `${TYPE_INFO[repositoryType].label} artifacts` : undefined}
-													>
-														<span className="dot" style={{background: TYPE_INFO[repositoryType].color}}/>
-														<span className="nav-label">{TYPE_INFO[repositoryType].label}</span>
-														{counts && <span className={`nav-label nav-count${counts[repositoryType] === 0 ? ' nav-count-zero' : ''}`}
-																		 title={repositoryType === 'generic' ? 'Files' : 'Packages'}>{counts[repositoryType]}</span>}
-													</a>
-												))}
-											</div>
-										)}
-									</div>
+									<NavTree key={item.id} item={item} path={path} active={active} collapsed={collapsed} extra={item.id === 'artifacts' && types.length > 0 && (
+										<div className="nav-sub">
+											{types.map(repositoryType => (
+												<a
+													key={repositoryType}
+													className={`nav-link nav-sub-link${section === 'artifacts' && type === repositoryType ? ' active' : ''}`}
+													href={href('artifacts', repositoryType)}
+													title={collapsed ? `${TYPE_INFO[repositoryType].label} artifacts` : undefined}
+												>
+													<span className="dot" style={{background: TYPE_INFO[repositoryType].color}}/>
+													<span className="nav-label">{TYPE_INFO[repositoryType].label}</span>
+													{counts && <span className={`nav-label nav-count${counts[repositoryType] === 0 ? ' nav-count-zero' : ''}`}
+																	 title={repositoryType === 'generic' ? 'Files' : 'Packages'}>{counts[repositoryType]}</span>}
+												</a>
+											))}
+										</div>
+									)}/>
 								))}
 							</div>
 						))}

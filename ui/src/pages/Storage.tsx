@@ -142,7 +142,7 @@ export function Storage() {
 				<TemporaryDirectory/>
 				<p className="muted small">
 					The parallelism and bandwidth limit of migrations, the minimum age of cleared temporary files and the interval of full sweeps are
-					changed in the <a className="link" href={href('settings')}>settings</a> (group Storage).
+					changed in the <a className="link" href={href('storage', 'settings')}>storage settings</a>.
 				</p>
 			</div>
 

@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {NAV_GROUPS, visibleTo} from '../nav';
+import {NAV_GROUPS, type NavItem, navHref, visibleItems} from '../nav';
 import {href, navigate} from '../router';
 import {useSession} from '../session';
 import {api} from '../api';
@@ -52,10 +52,14 @@ export function CommandPalette({onClose}: { onClose: () => void }) {
 	const entries = useMemo(() => {
 		const needle = query.trim().toLowerCase();
 		const matches = (...values: (string | null | undefined)[]) => !needle || values.some(value => value?.toLowerCase().includes(needle));
-		const pages: Entry[] = NAV_GROUPS.flatMap(group => group.items)
-			.filter(item => visibleTo(item, principal))
-			.filter(item => matches(item.label))
-			.map(item => ({key: `page:${item.id}`, label: item.label, target: href(...(item.id ? [item.id] : [])), icon: item.icon, group: 'Pages'}));
+		// Sub pages are listed with the label of their parent in front, "Integrity" alone would not say which page it is
+		const flatten = (items: NavItem[], parent?: string): { item: NavItem; label: string }[] => items.flatMap(item => {
+			const label = parent ? `${parent} › ${item.label}` : item.label;
+			return [{item, label}, ...flatten(item.children ?? [], label)];
+		});
+		const pages: Entry[] = flatten(NAV_GROUPS.flatMap(group => visibleItems(group.items, principal)))
+			.filter(({label}) => matches(label))
+			.map(({item, label}) => ({key: `page:${item.id}`, label, target: navHref(item), icon: item.icon, group: 'Pages'}));
 		const repositories: Entry[] = (repositoryList ?? [])
 			.filter(repository => matches(repository.name, repository.description, repository.type))
 			.slice(0, LIMIT)
