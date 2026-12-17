@@ -7,7 +7,7 @@ import {useSession} from '../session';
 import {canAdminister, type Repository, SCANNED_TYPES, type Severity, type VulnerabilityFinding, type VulnerabilitySummary} from '../types';
 import {Pagination, useServerPaging} from './paging';
 import {Select} from './Select';
-import {Badge, Button, Card, Empty, ErrorBox, errorText, SearchField, Spinner, TypeBadge} from './ui';
+import {Badge, Button, Card, Empty, ErrorBox, errorText, SearchField, Spinner} from './ui';
 
 const TONES: Record<Severity, 'danger' | 'warning' | 'neutral'> = {critical: 'danger', high: 'danger', medium: 'warning', low: 'neutral', unknown: 'neutral'};
 
@@ -202,12 +202,14 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 				</Empty>
 			) : (
 				<div className={`table-wrap${page.loading ? ' loading' : ''}`}>
-					<table className="table">
+					<table className="table table-compact">
 						<thead>
 						<tr>
 							<th>Vulnerability</th>
 							<th>Severity</th>
 							<th>Package</th>
+							<th>Version</th>
+							{!repository && <th>Repository</th>}
 							<th>Summary</th>
 							<th>Fixed in</th>
 							<th>Reported</th>
@@ -223,10 +225,13 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 									</div>
 								</td>
 								<td className="shrink"><SeverityBadge severity={finding.severity} score={finding.score} vector={finding.vector}/></td>
-								<td className="vulnerability-package">
-									<a className="name strong" href={versionHref(finding.repository, finding.packageName, finding.version)}>{breakAfterColon(finding.packageName)}</a> <span className="mono small nowrap">{finding.version}</span>
-									<div className="cell-inline small muted">{!repository && <TypeBadge type={finding.type}/>}<a className="link" href={href('repositories', finding.repository)}>{finding.repository}</a></div>
-								</td>
+								<td className="vulnerability-package"><a className="name strong" href={href('repositories', finding.repository, 'packages', finding.packageName)}>{breakAfterColon(finding.packageName)}</a></td>
+								<td className="nowrap"><a className="link mono small" href={versionHref(finding.repository, finding.packageName, finding.version)}>{finding.version}</a></td>
+								{!repository && (
+									<td className="nowrap small">
+										<a className="link" href={href('repositories', finding.repository)}>{finding.repository}</a>
+									</td>
+								)}
 								<td className="small">{finding.summary}</td>
 								<td className="small">{finding.fixed.join(', ')}</td>
 								<td className="small muted nowrap" title={`First ${formatDate(finding.firstSeenAt)}, last ${formatDate(finding.lastSeenAt)}`}>
