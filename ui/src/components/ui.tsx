@@ -286,13 +286,27 @@ export function CodeBlock({title, code}: { title?: string; code: string }) {
 	);
 }
 
-export function Toggle({checked, onChange, label, description, disabled}: { checked: boolean; onChange: (value: boolean) => void; label: string; description?: string; disabled?: boolean }) {
+/**
+ * A small info icon whose tooltip holds the longer explanation of a field, so the form itself only shows what is needed to fill it in.
+ */
+export function Help({children}: { children: ReactNode }) {
+	return <Tooltip content={children}><span className="help-icon" aria-label="More information" onClick={event => event.preventDefault()}><Icon name="info" size={13}/></span></Tooltip>;
+}
+
+export function Toggle({checked, onChange, label, description, help, disabled}: {
+	checked: boolean;
+	onChange: (value: boolean) => void;
+	label: string;
+	description?: string;
+	help?: ReactNode;
+	disabled?: boolean;
+}) {
 	return (
 		<label className="toggle">
 			<input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} disabled={disabled}/>
 			<span className="toggle-track" aria-hidden><span className="toggle-thumb"/></span>
 			<span className="toggle-text">
-				<span>{label}</span>
+				<span className="cell-inline">{label}{help && <Help>{help}</Help>}</span>
 				{description && <small className="muted">{description}</small>}
 			</span>
 		</label>
@@ -302,10 +316,10 @@ export function Toggle({checked, onChange, label, description, disabled}: { chec
 /**
  * A labelled form control, group renders a plain container for controls that bring their own labels (checkbox lists).
  */
-export function Field({label, hint, children, group}: { label: string; hint?: ReactNode; children: ReactNode; group?: boolean }) {
+export function Field({label, hint, help, children, group}: { label: string; hint?: ReactNode; help?: ReactNode; children: ReactNode; group?: boolean }) {
 	const content = (
 		<>
-			<span className="field-label">{label}</span>
+			<span className="field-label">{label}{help && <> <Help>{help}</Help></>}</span>
 			{children}
 			{hint && <small className="muted">{hint}</small>}
 		</>

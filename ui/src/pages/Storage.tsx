@@ -5,7 +5,6 @@ import {Select} from '../components/Select';
 import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle, Tooltip} from '../components/ui';
 import {formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
-import {href} from '../router';
 import {useSession} from '../session';
 import {type HostKey, OPEN_MIGRATION_STATES, type StorageLocation, type StorageLocationRequest, type StorageLocationState, type StorageLocationType, type StorageMarkerState, type StorageMigration, type StorageMigrationState, type TemporaryFilesCleared} from '../types';
 
@@ -109,7 +108,7 @@ export function Storage() {
 		<>
 			<PageHeader
 				title="Storage"
-				subtitle="Where the content of artifacts is stored. Every blob lives in one location, new blobs go to the write target, and migrations move blobs between locations in the background."
+				subtitle="New blobs go to the write target, migrations move blobs between locations."
 				actions={<Button variant="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16}/>New location</Button>}
 			/>
 			<div className="stack">
@@ -127,10 +126,6 @@ export function Storage() {
 				</Card>
 				<Migrations migrations={migrations.data} error={migrations.error} onRetry={reloadMigrations} onChanged={reloadAll}/>
 				<TemporaryDirectory/>
-				<p className="muted small">
-					The parallelism and bandwidth limit of migrations, the minimum age of cleared temporary files and the interval of full sweeps are
-					changed in the <a className="link" href={href('storage', 'settings')}>storage settings</a>.
-				</p>
 			</div>
 
 			{/* A saved location is tested right away, its marker and the test result decide whether it can receive blobs */}
@@ -446,27 +441,23 @@ function LocationDialog({location, onClose, onSaved}: { location?: StorageLocati
 		<Modal title={location ? `Edit ${location.name}` : 'New storage location'} onClose={onClose} wide>
 			<form className="form" onSubmit={submit}>
 				{!location && (
-					<Field group label="Type" hint={type === 'local' ? 'A directory of this server, also a network share mounted on the host (SMB/CIFS, NFS, WebDAV or FTP via rclone or davfs)' : 'A remote server reached over SSH, e.g. a Hetzner Storage Box'}>
+					<Field group label="Type" help={type === 'local' ? 'A directory of this server, also a network share mounted on the host. SMB, NFS, WebDAV and FTP are not built in, mount them and add the mount point.' : 'A remote server reached over SSH, e.g. a Hetzner Storage Box.'}>
 						<Segmented<StorageLocationType> label="Type" value={type} onChange={setType} options={[
 							{id: 'local', label: 'Local directory', icon: 'folder'},
 							{id: 'sftp', label: 'SFTP', icon: 'storage'},
 						]}/>
 					</Field>
 				)}
-				<Field label="Name" hint="Lowercase letters, digits, dots, dashes and underscores, e.g. hetzner-box or nas">
+				<Field label="Name" hint="Lowercase letters, digits, dots, dashes and underscores">
 					<input value={name} onChange={event => setName(event.target.value)} required autoFocus pattern="[a-z0-9][a-z0-9._\-]{0,63}" maxLength={64} autoComplete="off"/>
 				</Field>
 
 				{type === 'local' ? (
 					<>
-						<Field label="Directory" hint={<>{locked && <>{lockedHint}. </>}An absolute directory, blobs are stored below its <code>blobs</code> folder. Leave empty to follow <code>ARTIFACTORY_STORAGE_PATH</code>.
-							{config?.effectivePath && <> Currently used: <code>{config.effectivePath}</code></>}</>}>
+						<Field label="Directory" hint={locked ? lockedHint : 'Absolute, empty follows ARTIFACTORY_STORAGE_PATH'}
+							   help={<>Blobs are stored below its <code>blobs</code> folder.{config?.effectivePath && <> Currently used: <code>{config.effectivePath}</code></>}</>}>
 							<input value={path} onChange={event => setPath(event.target.value)} placeholder={config?.followsStoragePath && config.effectivePath ? config.effectivePath : 'Follows ARTIFACTORY_STORAGE_PATH'} autoComplete="off" spellCheck={false} readOnly={locked}/>
 						</Field>
-						<p className="muted small">
-							Network storage over SMB, NFS, WebDAV or FTP is used by mounting it on the host (or into the container) and adding the mount point as a local location.
-							Those protocols are not built in because plain FTP is unencrypted, SMB is not meant for the internet and WebDAV has no reliable rename.
-						</p>
 					</>
 				) : (
 					<>
@@ -475,15 +466,15 @@ function LocationDialog({location, onClose, onSaved}: { location?: StorageLocati
 							<Field label="Host" hint={locked ? lockedHint : undefined}>
 								<input value={host} onChange={event => setHost(event.target.value)} required placeholder="u123456.your-storagebox.de" autoComplete="off" spellCheck={false} readOnly={locked}/>
 							</Field>
-							<Field label="Port" hint="22 by default, Hetzner Storage Boxes use 23">
+							<Field label="Port" help="Hetzner Storage Boxes use 23.">
 								<input type="number" min={1} max={65535} step={1} value={port} onChange={event => setPort(event.target.value)} required className="input-number"/>
 							</Field>
 						</div>
 						<div className="form-row">
-							<Field label="Username" hint={locked ? lockedHint : 'For a Storage Box the sub account, e.g. u123456-sub1'}>
+							<Field label="Username" hint={locked ? lockedHint : undefined} help="For a Storage Box the sub account, e.g. u123456-sub1.">
 								<input value={username} onChange={event => setUsername(event.target.value)} required autoComplete="off" spellCheck={false} readOnly={locked}/>
 							</Field>
-							<Field label="Base directory" hint={locked ? lockedHint : 'Relative to the directory the user starts in, empty for that directory'}>
+							<Field label="Base directory" hint={locked ? lockedHint : undefined} help="Relative to the directory the user starts in, empty for that directory.">
 								<input value={baseDirectory} onChange={event => setBaseDirectory(event.target.value)} placeholder={locked ? '' : 'artifactory'} autoComplete="off" spellCheck={false} readOnly={locked}/>
 							</Field>
 						</div>
@@ -491,7 +482,7 @@ function LocationDialog({location, onClose, onSaved}: { location?: StorageLocati
 
 						<Field group label="Private key" hint={keyConfigured && !clearPrivateKey
 							? (inlineKey ? 'An inline key is configured, paste a new key to replace it' : 'A key file is configured, a new path or a pasted key replaces it')
-							: 'An OpenSSH private key, ed25519 recommended. A key file mounted read only into the server is safer than a pasted key, which is stored in the database.'}>
+							: 'An OpenSSH private key, ed25519 recommended'} help="A key file mounted read only into the server is safer than a pasted key, which is stored in the database.">
 							<Segmented<'file' | 'inline'> label="Key source" value={keySource} onChange={setKeySource} options={[
 								{id: 'file', label: 'Key file on the server'},
 								{id: 'inline', label: 'Paste key'},
@@ -517,7 +508,7 @@ function LocationDialog({location, onClose, onSaved}: { location?: StorageLocati
 								<span>Remove the private key and its passphrase</span>
 							</label>
 						)}
-						<Field label="Password" hint="Discouraged, a key can not be guessed and never reaches the server. Only used when no key is configured or the key is rejected.">
+						<Field label="Password" hint="Discouraged, use a key" help="Only used when no key is configured or the key is rejected.">
 							<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" disabled={clearPassword}
 								   placeholder={config?.passwordConfigured ? 'Configured, leave empty to keep' : 'None'}/>
 						</Field>
@@ -586,7 +577,7 @@ function HostKeyField({host, port, fingerprint, onChange, pinned}: { host: strin
 
 	return (
 		<>
-			<Field label="Host key fingerprint" hint="The SHA256 fingerprint of the server key, connections presenting another key are rejected. Fetch it or paste the one your provider publishes.">
+			<Field label="Host key fingerprint" help="Connections presenting another key are rejected. Fetch it or paste the one your provider publishes.">
 				<div className="inline-form">
 					<input className="storage-fingerprint" value={fingerprint} onChange={event => onChange(event.target.value)} required placeholder="SHA256:…" autoComplete="off" spellCheck={false}/>
 					<Button small onClick={lookup} disabled={fetching || !host}>{fetching ? 'Connecting…' : 'Fetch host key'}</Button>
@@ -651,10 +642,9 @@ function MigrationDialog({source, locations, onClose, onStarted}: { source: Stor
 		<Modal title={`Migrate ${source.name}`} onClose={onClose}>
 			<form className="form" onSubmit={submit}>
 				<p className="muted">
-					Moves all {formatNumber(source.blobCount)} blobs ({formatBytes(source.usedBytes)}) of <strong>{source.name}</strong> to another location in the background.
-					While it runs, {source.name} is draining: downloads keep working and nothing new is written to it. Progress is saved, a restart continues the migration.
+					Moves {formatNumber(source.blobCount)} blobs ({formatBytes(source.usedBytes)}) in the background. Downloads keep working meanwhile.
 				</p>
-				<Field label="Target" hint="Only active locations with a verified marker file and without an open migration can receive blobs, test a location to check its marker">
+				<Field label="Target" help="Only active locations with a verified marker and without an open migration can receive blobs.">
 					<Select label="Target" value={target} onChange={setTarget} placeholder="Choose a location" options={candidates.map(location => ({
 						value: location.id,
 						label: location.name,
@@ -664,12 +654,9 @@ function MigrationDialog({source, locations, onClose, onStarted}: { source: Stor
 						disabled: !usable(location),
 					}))}/>
 				</Field>
-				<p className="muted small">
-					Each blob is deleted from {source.name} one hour after it moved to {targetName}, so downloads that opened it just before still finish.
-					The migration keeps no second copy, make backups with an external tool such as restic or borg.
-				</p>
-				<Toggle checked={verify} onChange={setVerify} label="Verify every copy"
-						description={`Reads each blob back from ${targetName} and compares its SHA-256 before the location is switched. Costs a second transfer, recommended for remote targets.`}/>
+				<p className="muted small">Blobs are deleted from {source.name} an hour after they moved, no second copy is kept.</p>
+				<Toggle checked={verify} onChange={setVerify} label="Verify every copy" description="Recommended for remote targets"
+						help={`Reads each blob back from ${targetName} and compares its SHA-256 before the location is switched, which costs a second transfer.`}/>
 				{tooSmall && targetLocation && (
 					<div className="notice notice-warning small">
 						{targetName} has {formatBytes(targetLocation.freeBytes!)} free, less than the {formatBytes(source.usedBytes)} of {source.name}. The migration fails once the target is full.
@@ -708,10 +695,6 @@ function Migrations({migrations, error, onRetry, onChanged}: { migrations: Stora
 
 	return (
 		<Card title="Migrations" actions={past.length > PAST_MIGRATIONS && <Button small variant="ghost" onClick={() => setAll(value => !value)}>{all ? 'Show recent' : `Show all ${sorted.length}`}</Button>}>
-			<p className="muted small card-intro">
-				Use Migrate to… on a location to move its blobs. Single failed blobs are retried once at the end, a migration then ends as completed or failed.
-				Cancelling keeps the blobs moved so far in the target.
-			</p>
 			{error && <ErrorBox error={error} onRetry={onRetry}/>}
 			{!migrations ? (!error && <Spinner rows={2}/>) : shown.length === 0 ? <Empty title="No migrations yet"/> : shown.map(migration => (
 				<MigrationRow key={migration.id} migration={migration} onChanged={onChanged}/>
@@ -836,9 +819,7 @@ function TemporaryDirectory() {
 
 	return (
 		<Card title="Temporary directory" actions={<Button small variant="ghost" onClick={temp.reload} disabled={temp.loading}>Refresh</Button>}>
-			<p className="muted small card-intro">
-				Always local, set with <code>ARTIFACTORY_TEMP_PATH</code>. Holds uploads in progress and blobs of remote locations while they are read, files left behind by a crash can be cleared here.
-			</p>
+			<p className="muted small card-intro">Uploads in progress and remote blobs being read. Files left behind by a crash can be cleared.</p>
 			{temp.error && <ErrorBox error={temp.error} onRetry={temp.reload}/>}
 			{!temp.data ? (!temp.error && <Spinner rows={2}/>) : (
 				<div className="stack">
@@ -850,7 +831,7 @@ function TemporaryDirectory() {
 						<dt>Oldest file</dt>
 						<dd title={formatDate(temp.data.oldest)}>{temp.data.oldest ? formatRelative(temp.data.oldest) : <span className="faint">None</span>}</dd>
 						<dt>In use</dt>
-						<dd>{formatNumber(temp.data.retained)} <span className="muted">{temp.data.retained === 1 ? 'file' : 'files'} of open OCI upload sessions, never cleared</span></dd>
+						<dd>{formatNumber(temp.data.retained)} <span className="muted">{temp.data.retained === 1 ? 'file' : 'files'} of open OCI uploads, kept</span></dd>
 					</dl>
 					<form className="inline-form" onSubmit={event => {
 						event.preventDefault();
@@ -864,7 +845,7 @@ function TemporaryDirectory() {
 							minutes
 						</label>
 						<Button small variant="danger" type="submit" disabled={!valid || temp.data.files === 0}><Icon name="trash" size={14}/>Clear</Button>
-						<span className="muted small">At least {lowest} minutes, younger files may belong to uploads in progress, at most {formatNumber(MAX_CLEAR_AGE)} (a year).</span>
+						<span className="muted small">At least {lowest} minutes, younger files may still be uploading.</span>
 					</form>
 					{result && (
 						<div className="notice small">

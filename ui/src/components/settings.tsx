@@ -36,7 +36,8 @@ function defaultText(setting: Setting): string {
 export function SettingInput({setting, value, onChange}: { setting: Setting; value: SettingValue; onChange: (value: SettingValue) => void }) {
 	const [unit, setUnit] = useState<ByteUnit>(() => (typeof value === 'number' ? byteUnit(value) : 'GB'));
 	const [text, setText] = useState(() => (typeof value === 'number' && setting.unit === 'bytes' ? String(value / factorOf(unit)) : value === null ? '' : String(value)));
-	const hint = <>{setting.description}{setting.changed && setting.updatedBy ? ` · Changed by ${setting.updatedBy}` : ''}</>;
+	// The description is kept in a tooltip, a settings page with a paragraph below every field is hard to scan
+	const help = <>{setting.description}{setting.changed && setting.updatedBy ? ` Changed by ${setting.updatedBy}.` : ''}</>;
 	
 	// A value replaced from outside (saved or reset) is shown again, typing keeps the text as it is entered
 	useEffect(() => {
@@ -57,17 +58,17 @@ export function SettingInput({setting, value, onChange}: { setting: Setting; val
 	
 	switch (setting.type) {
 		case 'boolean':
-			return <Toggle checked={value === true} onChange={onChange} label={setting.label} description={setting.description}/>;
+			return <Toggle checked={value === true} onChange={onChange} label={setting.label} help={help}/>;
 		case 'choice':
 			return (
-				<Field label={setting.label} hint={hint}>
+				<Field label={setting.label} help={help}>
 					<Select label={setting.label} value={String(value ?? setting.defaultValue ?? '')} onChange={onChange}
 							options={(setting.choices ?? []).map(choice => ({value: choice, label: choice}))}/>
 				</Field>
 			);
 		case 'text':
 			return (
-				<Field label={setting.label} hint={hint}>
+				<Field label={setting.label} help={help}>
 					<input value={text} maxLength={setting.maxLength ?? undefined} placeholder={defaultText(setting)} onChange={event => {
 						setText(event.target.value);
 						onChange(event.target.value.trim() === '' ? null : event.target.value);
@@ -77,7 +78,7 @@ export function SettingInput({setting, value, onChange}: { setting: Setting; val
 		case 'number':
 			if (setting.unit === 'bytes') {
 				return (
-					<Field label={setting.label} hint={hint}>
+					<Field label={setting.label} help={help}>
 						<div className="inline-form setting-inline">
 							<input type="number" min={0} step="any" value={text} placeholder={defaultText(setting)} className="input-number" onChange={event => changeNumber(event.target.value, factorOf(unit))}/>
 							<Select<ByteUnit> label={`Unit of ${setting.label}`} value={unit} options={BYTE_UNITS.map(entry => ({value: entry.id, label: entry.id}))} onChange={next => {
@@ -91,7 +92,7 @@ export function SettingInput({setting, value, onChange}: { setting: Setting; val
 				);
 			}
 			return (
-				<Field label={setting.label} hint={hint}>
+				<Field label={setting.label} help={help}>
 					<div className="inline-form setting-inline">
 						<input type="number" step={1} min={setting.min ?? undefined} max={setting.max ?? undefined} value={text} placeholder={defaultText(setting)} className="input-number"
 							   onChange={event => changeNumber(event.target.value, 1)}/>

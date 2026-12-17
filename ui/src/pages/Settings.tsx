@@ -2,7 +2,7 @@ import {type ReactNode, useEffect, useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
 import {groupSettings, SettingsCard} from '../components/settings';
-import {Badge, Button, Card, type Crumb, ErrorBox, errorText, PageHeader, Spinner, Toggle} from '../components/ui';
+import {Badge, Button, Card, type Crumb, ErrorBox, errorText, Help, PageHeader, Spinner, Toggle} from '../components/ui';
 import {formatDate, formatRelative} from '../format';
 import {useAsync} from '../hooks';
 import {href} from '../router';
@@ -32,29 +32,25 @@ const FEATURE_JOBS = ['backup'];
 const TOPICS = {
 	general: {
 		title: 'Settings',
-		subtitle: <>
-			Runtime settings of this instance, changes apply right away and are recorded in the audit log. Environment variables configure what the server needs to start.
-			Signatures and vulnerability scans are under <a className="link" href={href('settings', 'security')}>security</a>,
-			the storage under <a className="link" href={href('storage', 'settings')}>storage settings</a> and scheduled backups under <a className="link" href={href('backup', 'automatic')}>automatic backups</a>.
-		</>,
+		subtitle: 'Changes apply right away and are recorded in the audit log.',
 	},
 	security: {
 		title: 'Security',
-		subtitle: 'Signing of artifacts, the signature policy and the vulnerability scans. Changes apply right away and are recorded in the audit log.',
+		subtitle: 'Signing, signature checks and vulnerability scans.',
 		crumbs: [{label: 'Settings', href: href('settings')}, {label: 'Security'}],
 		groups: ['Signatures', 'Vulnerabilities'],
 		jobs: ['signatures', 'vulnerabilities'],
 	},
 	jobs: {
 		title: 'Scheduled jobs',
-		subtitle: 'Every job of the instance in one place, the jobs are also shown next to the settings of their feature. A job can be started by hand whether it is enabled or not.',
+		subtitle: 'Every job of the instance. Intervals count from the end of the previous run.',
 		crumbs: [{label: 'Settings', href: href('settings')}, {label: 'Scheduled jobs'}],
 		groups: [],
 		jobs: 'all',
 	},
 	storage: {
 		title: 'Storage settings',
-		subtitle: 'The storage quota, migrations, the temporary directory, full sweeps and the integrity check. Changes apply right away and are recorded in the audit log.',
+		subtitle: 'Quota, migrations, sweeps and the integrity check.',
 		crumbs: [{label: 'Storage', href: href('storage')}, {label: 'Settings'}],
 		groups: ['Storage', 'Storage integrity'],
 		jobs: ['storage-sweep', 'integrity'],
@@ -156,7 +152,6 @@ function Jobs({filter, title = 'Scheduled jobs', onChanged}: { filter: (job: Job
 	}
 	return (
 		<Card title={title}>
-			<p className="muted small card-intro">Jobs run in their interval, counted from the end of the previous run. A job can be started by hand whether it is enabled or not.</p>
 			{jobs.error && <ErrorBox error={jobs.error} onRetry={jobs.reload}/>}
 			{!jobs.data ? (!jobs.error && <Spinner rows={2}/>) : shown.map(job => (
 				<JobRow key={job.name} job={job} onChanged={() => {
@@ -208,10 +203,10 @@ function JobRow({job, onChanged}: { job: Job; onChanged: () => void }) {
 				<div>
 					<span className="cell-inline">
 						<strong>{job.label}</strong>
+						<Help>{job.description}</Help>
 						{job.runningSince ? <Badge tone="accent">running</Badge> : job.enabled ? <Badge tone="success">enabled</Badge> : <Badge>disabled</Badge>}
 						{job.perRepository && <Badge title="Enabled and configured per repository in the repository settings">per repository</Badge>}
 					</span>
-					<span className="muted small">{job.description}</span>
 				</div>
 				<Button small onClick={start} disabled={busy || job.runningSince !== null}><Icon name="play" size={14}/>Run now</Button>
 			</div>

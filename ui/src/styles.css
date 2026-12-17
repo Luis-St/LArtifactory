@@ -2827,6 +2827,16 @@ input:disabled {
 	font-weight: 550;
 }
 
+.help-icon {
+	display: inline-flex;
+	vertical-align: -2px;
+	color: var(--faint);
+}
+
+.tooltip-anchor:hover .help-icon, .tooltip-anchor:focus-visible .help-icon {
+	color: var(--accent);
+}
+
 .field > small {
 	font-size: 0.8rem;
 }

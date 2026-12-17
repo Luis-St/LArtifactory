@@ -629,7 +629,7 @@ function ImportDialog({archive: initial, serverPassphrase, onClose, onStarted}: 
 								<Field group label="Existing names" hint={CONFLICTS.find(option => option.value === conflict)?.hint}>
 									<Select<Conflict> label="Existing names" value={conflict} onChange={setConflict} options={CONFLICTS.map(option => ({value: option.value, label: option.label, hint: option.hint}))}/>
 								</Field>
-								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" description="Only for the users and groups selected below, a name of another server may be someone else here"/>
+								<Toggle checked={includeGrants} onChange={setIncludeGrants} label="Grants" help="Only for the users and groups selected below, a name of another server may be someone else here."/>
 								{includeGrants && listedSubjects.length === 0 && (
 									<Field label="Grant to" hint="As user:<name> or group:<name>, separated by commas">
 										<input type="text" value={typedSubjects} onChange={event => setTypedSubjects(event.target.value)} placeholder="user:alice, group:developers" autoComplete="off"/>
