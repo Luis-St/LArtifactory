@@ -50,6 +50,17 @@ class PackageDocumentsTest {
 	}
 	
 	@Test
+	void rendersAMarkdownCopyrightOfADebianPackageAsMarkdown() {
+		DocumentService.Document markdown = PackageDocuments.copyright("usr/share/doc/demo/copyright", "# MIT License\n\n## Permissions\n\nText".getBytes(StandardCharsets.UTF_8));
+		assertEquals("copyright", markdown.name());
+		assertEquals(PackageDocuments.MARKDOWN, markdown.format());
+		String dep5 = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nUpstream-Name: demo\n\nFiles: *\nLicense: MIT\n # not a heading\n";
+		assertEquals(PackageDocuments.TEXT, PackageDocuments.copyright("copyright", dep5.getBytes(StandardCharsets.UTF_8)).format(), "a machine-readable copyright");
+		assertEquals(PackageDocuments.TEXT, PackageDocuments.copyright("copyright", "Copyright 2024 Jane\n\n#include is not a heading".getBytes(StandardCharsets.UTF_8)).format(), "a free form copyright");
+		assertNull(PackageDocuments.copyright("copyright", "  \n".getBytes(StandardCharsets.UTF_8)), "an empty copyright");
+	}
+	
+	@Test
 	void parsesCoreMetadata() {
 		PythonMetadata metadata = PythonMetadata.parse("Metadata-Version: 2.1\nName: demo\nVersion: 1.0\nLicense: UNKNOWN\nClassifier: A\nClassifier: B\n"
 			+ "Description-Content-Type: text/markdown; charset=UTF-8\n\n# Demo\n\nBody\n");

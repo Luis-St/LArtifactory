@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -54,6 +55,7 @@ public final class PackageDocuments {
 	private static final int MAX_COMPRESSED_SIZE = 1024 * 1024;
 	public static final String MARKDOWN = "markdown";
 	public static final String TEXT = "text";
+	private static final Pattern MARKDOWN_HEADING = Pattern.compile("^#{1,6} +\\S", Pattern.MULTILINE);
 	private static final List<String> TEXT_EXTENSIONS = List.of("", "md", "markdown", "txt", "rst", "adoc", "asciidoc", "org", "text");
 
 	private PackageDocuments() {}
@@ -511,8 +513,34 @@ public final class PackageDocuments {
 				}
 			}
 			byte[] copyright = plain.get(prefix + "copyright");
-			return new Documents(best(plain, PackageDocuments::readmeRank), copyright == null ? null : document(prefix + "copyright", copyright, TEXT));
+			return new Documents(best(plain, PackageDocuments::readmeRank), copyright == null ? null : copyright(prefix + "copyright", copyright));
 		}
 		return Documents.NONE;
+	}
+	
+	/**
+	 * The {@code copyright} of a Debian package, as markdown if it is written in markdown, otherwise as text.<br>
+	 * <p>
+	 *     The file has no extension, so its format can only be told from its content.
+	 *     A machine-readable copyright (DEP-5) starts with a {@code Format:} field and stays text, its indented paragraphs would break as markdown.
+	 *     Any other copyright with a markdown heading is rendered as markdown, a free form copyright uses no headings of this form,
+	 *     while packages built from a project often copy its {@code LICENSE.md}.
+	 * </p>
+	 */
+	@Nullable
+	static Document copyright(@NonNull String name, byte @NonNull [] content) {
+		Document document = document(name, content, TEXT);
+		if (document == null || !isMarkdownCopyright(document.content())) {
+			return document;
+		}
+		return new Document(document.name(), MARKDOWN, document.content(), document.truncated());
+	}
+	
+	static boolean isMarkdownCopyright(@NonNull String content) {
+		String text = content.stripLeading();
+		if (text.regionMatches(true, 0, "Format:", 0, "Format:".length())) {
+			return false;
+		}
+		return MARKDOWN_HEADING.matcher(text).find();
 	}
 }
