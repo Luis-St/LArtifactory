@@ -3058,6 +3058,14 @@ input:disabled {
 	border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
+.integrity-status {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 16px;
+	flex-wrap: wrap;
+}
+
 .notice-warning {
 	background: var(--warning-soft);
 	border-color: color-mix(in srgb, var(--warning) 35%, transparent);

@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {api} from '../api';
 import {fileName, formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
@@ -7,7 +7,7 @@ import {useSession} from '../session';
 import type {IntegrityKind, IntegrityProblem, Repository} from '../types';
 import {Pagination, useServerPaging} from './paging';
 import {Select} from './Select';
-import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Spinner} from './ui';
+import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, SearchField, Spinner} from './ui';
 
 const KINDS: Record<IntegrityKind, { label: string; tone: 'danger' | 'warning' }> = {
 	missing: {label: 'missing', tone: 'danger'},
@@ -44,10 +44,38 @@ function describe(problem: IntegrityProblem): string {
 export function IntegrityProblems({repository}: { repository?: Repository }) {
 	const {notify} = useSession();
 	const [kind, setKind] = useState<'' | IntegrityKind>('');
+	const [chosenRepository, setChosenRepository] = useState('');
+	const [search, setSearch] = useState('');
+	const [path, setPath] = useState('');
 	const [busy, setBusy] = useState<string>();
+	const [bulk, setBulk] = useState(false);
 	const [deleting, setDeleting] = useState<IntegrityProblem>();
-	const {offset, limit, paging} = useServerPaging([repository?.name, kind]);
-	const page = useAsync(() => api.integrityProblems({repository: repository?.name, kind: kind || undefined}, {offset, limit}), [repository?.name, kind, offset, limit]);
+	// The global list can be narrowed to one repository, the list of a repository is already
+	const repositories = useAsync(() => repository ? Promise.resolve([]) : api.repositories(), [repository?.name]);
+	const repositoryName = repository?.name ?? (chosenRepository || undefined);
+	useEffect(() => {
+		const timer = setTimeout(() => setPath(search.trim()), 250);
+		return () => clearTimeout(timer);
+	}, [search]);
+	const filter = {repository: repositoryName, kind: kind || undefined, path: path || undefined};
+	const {offset, limit, paging} = useServerPaging([repositoryName, kind, path]);
+	const page = useAsync(() => api.integrityProblems(filter, {offset, limit}), [repositoryName, kind, path, offset, limit]);
+	const refetchable = (page.data?.rows ?? []).some(problem => problem.refetchable);
+
+	// At most 100 problems per call, still damaged ones stay listed, so a second call would only read the same files again
+	const repairAll = async (action: 'verify' | 'refetch') => {
+		setBulk(true);
+		try {
+			const result = await api.repairAllIntegrity(filter, action);
+			notify(`${formatNumber(result.repaired)} intact, ${formatNumber(result.damaged)} still damaged${result.failed > 0 ? `, ${formatNumber(result.failed)} failed` : ''}${result.skipped > 0 ? `, ${formatNumber(result.skipped)} skipped` : ''}`,
+				result.damaged > 0 || result.failed > 0 ? 'error' : undefined);
+			page.reload();
+		} catch (e) {
+			notify(errorText(e), 'error');
+		} finally {
+			setBulk(false);
+		}
+	};
 
 	const repair = async (problem: IntegrityProblem, action: 'verify' | 'refetch' | 'delete') => {
 		setBusy(`${problem.repository}/${problem.path}`);
@@ -66,13 +94,24 @@ export function IntegrityProblems({repository}: { repository?: Repository }) {
 	return (
 		<>
 			<div className="toolbar">
+				<SearchField value={search} onChange={setSearch} placeholder="Search paths"/>
+				{!repository && (
+					<Select label="Repository" value={chosenRepository} onChange={setChosenRepository}
+							options={[{value: '', label: 'All repositories'}, ...(repositories.data ?? []).filter(entry => entry.kind !== 'VIRTUAL').map(entry => ({value: entry.name, label: entry.name}))]}/>
+				)}
 				<Select label="Problem" value={kind} onChange={setKind} options={KIND_FILTERS}/>
 				<div className="toolbar-spacer"/>
-				{page.data && <span className="muted small">{formatNumber(page.data.total)} {page.data.total === 1 ? 'damaged file' : 'damaged files'}</span>}
+				{page.data && page.data.total > 0 && (
+					<>
+						<span className="muted small">{formatNumber(page.data.total)} {page.data.total === 1 ? 'damaged file' : 'damaged files'}</span>
+						<Button small disabled={bulk} onClick={() => repairAll('verify')} title="Read the listed files again, at most 100 at once">{bulk ? 'Working…' : 'Verify all'}</Button>
+						{refetchable && <Button small disabled={bulk} onClick={() => repairAll('refetch')} title="Fetch the listed cached files from their upstream again, at most 100 at once">Fetch all again</Button>}
+					</>
+				)}
 			</div>
 			{page.error && <ErrorBox error={page.error} onRetry={page.reload}/>}
 			{!page.data ? (!page.error && <Spinner/>) : page.data.total === 0 ? (
-				<Empty title="No damaged files">The integrity check found no problems. It reads the stored files again once it is enabled in the settings of the instance and of the repository.</Empty>
+				<Empty title="No damaged files"/>
 			) : (
 				<div className={`table-wrap${page.loading ? ' loading' : ''}`}>
 					<table className="table">
