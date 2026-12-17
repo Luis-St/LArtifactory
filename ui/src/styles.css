@@ -1100,6 +1100,8 @@ input:disabled {
 	position: fixed;
 	z-index: 50;
 	min-width: 200px;
+	/* Long labels and the reasons of disabled items wrap inside the menu instead of running out of it */
+	max-width: min(320px, calc(100vw - 16px));
 	padding: 5px;
 	background: var(--surface);
 	border: 1px solid var(--border);
@@ -1129,11 +1131,22 @@ input:disabled {
 	font: inherit;
 	text-align: left;
 	cursor: pointer;
-	white-space: nowrap;
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 .menu-item .icon {
+	flex: none;
 	color: var(--muted);
+}
+
+/* An item with a wrapped reason keeps its icon next to the first line */
+.menu-item:has(.menu-item-text) {
+	align-items: flex-start;
+}
+
+.menu-item:has(.menu-item-text) .icon {
+	margin-top: 2px;
 }
 
 .menu-item:hover:not(:disabled) {
@@ -1148,7 +1161,8 @@ input:disabled {
 .menu-item-text {
 	display: flex;
 	flex-direction: column;
-	max-width: 260px;
+	gap: 1px;
+	min-width: 0;
 }
 
 .menu-item-text small {
