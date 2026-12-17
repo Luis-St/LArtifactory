@@ -1,7 +1,7 @@
 import {type FormEvent, type ReactNode, useEffect, useRef, useState} from 'react';
 import {api, downloadBackup, uploadBackup} from '../api';
 import {Icon} from '../components/icons';
-import {JobStatus} from '../components/jobs';
+import {JobSection, useJobs} from '../components/jobs';
 import {Select} from '../components/Select';
 import {SettingsCard} from '../components/settings';
 import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle, Tooltip, TypeBadge} from '../components/ui';
@@ -15,6 +15,9 @@ import type {Backup as Archive, BackupEstimate, BackupKind, BackupList, BackupSt
 const GROUP = 'Backup';
 /** The setting with the repositories of scheduled backups, comma separated, empty for a full backup. */
 const REPOSITORIES_SETTING = 'backup.repositories';
+/** The setting with the number of scheduled archives kept. */
+const KEEP_SETTING = 'backup.keep';
+const JOB = 'backup';
 /** The shortest passphrase the server accepts. */
 const MIN_PASSPHRASE = 12;
 const SERVER_PASSPHRASE = 'ARTIFACTORY_BACKUP_PASSPHRASE';
@@ -123,6 +126,23 @@ export function BackupImport() {
  */
 export function BackupAutomatic() {
 	const list = useBackups();
+	const jobs = useJobs();
+	const {notify} = useSession();
+	const settings = useAsync(() => api.settings(), []);
+	const [current, setCurrent] = useState<Setting[]>();
+	useEffect(() => setCurrent(settings.data), [settings.data]);
+	const job = jobs.data?.find(candidate => candidate.name === JOB);
+	const {reload: reloadList} = list;
+	// A run writes an archive, the list is loaded again once the run ended
+	useEffect(() => {
+		if (job?.lastRun) {
+			reloadList();
+		}
+	}, [job?.lastRun?.finishedAt, reloadList]);
+	const value = (key: string) => current?.find(setting => setting.key === key)?.value;
+	const repositories = String(value(REPOSITORIES_SETTING) ?? '').split(',').map(name => name.trim()).filter(Boolean);
+	const keep = value(KEEP_SETTING);
+	const last = (list.data?.archives ?? []).filter(archive => archive.origin === 'schedule').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 	return (
 		<>
 			<PageHeader title="Automatic backups" crumbs={[BACKUP_CRUMB, {label: 'Automatic'}]}/>
@@ -132,8 +152,36 @@ export function BackupAutomatic() {
 						Scheduled backups are <strong>not encrypted</strong>. A full backup carries every secret of the instance, set <code>{SERVER_PASSPHRASE}</code> to encrypt them.
 					</div>
 				)}
-				<JobStatus name="backup" disabledHint="No archive is written on a schedule."/>
-				<ScheduledSettings/>
+				{jobs.error && <ErrorBox error={jobs.error} onRetry={jobs.reload}/>}
+				{!job ? !jobs.error && <Spinner rows={2}/> : (
+					<JobSection job={job} onChanged={jobs.reload} disabledHint="No archive is written on a schedule."
+								description="Writes an archive into the backup directory and deletes the oldest scheduled archives beyond the number to keep." facts={[
+						{
+							label: 'Next backup',
+							value: job.runningSince ? 'Running now' : job.enabled && job.nextRunAt ? <span title={formatDate(job.nextRunAt)}>{formatRelative(job.nextRunAt)}</span> : <span className="muted">Not scheduled</span>,
+						},
+						{label: 'Contents', value: !current ? '…' : repositories.length === 0 ? 'Full instance' : repositories.length <= 3 ? repositories.join(', ') : `${repositories.length} repositories`},
+						{label: 'Kept archives', value: typeof keep === 'number' ? `The newest ${formatNumber(keep)}` : '…'},
+						{label: 'Encryption', value: !list.data ? '…' : list.data.scheduledEncrypted ? <Badge tone="accent">encrypted</Badge> : <Badge tone="warning">not encrypted</Badge>},
+						{
+							label: 'Last archive',
+							value: !list.data ? '…' : !last ? <span className="muted">None yet</span> : (
+								<span className="cell-inline">
+									<span title={formatDate(last.createdAt)}>{formatRelative(last.finishedAt ?? last.createdAt)}</span>
+									{last.status === 'completed' ? <span className="muted">{formatBytes(last.size)}</span> : <Badge tone={STATUS[last.status].tone}>{STATUS[last.status].label}</Badge>}
+								</span>
+							),
+						},
+					]}/>
+				)}
+				{settings.error ? <ErrorBox error={settings.error} onRetry={settings.reload}/> : !current ? <Spinner rows={3}/> : (
+					<SettingsCard title="Contents" settings={current.filter(setting => setting.group === GROUP)}
+								  inputs={{[REPOSITORIES_SETTING]: (value, onChange) => <RepositoryPicker value={value} onChange={onChange}/>}}
+								  onSave={async changes => {
+									  setCurrent(await api.updateSettings(changes));
+									  notify('Settings saved');
+								  }}/>
+				)}
 				<Archives list={list} origins={['schedule']} title="Scheduled archives" empty="No scheduled backups yet"/>
 			</div>
 		</>
@@ -755,22 +803,3 @@ function RepositoryPicker({value, onChange}: { value: SettingValue; onChange: (v
 	);
 }
 
-function ScheduledSettings() {
-	const {notify} = useSession();
-	const settings = useAsync(() => api.settings(), []);
-	const [current, setCurrent] = useState<Setting[]>();
-	useEffect(() => setCurrent(settings.data), [settings.data]);
-	if (settings.error) {
-		return <ErrorBox error={settings.error} onRetry={settings.reload}/>;
-	}
-	if (!current) {
-		return <Spinner rows={3}/>;
-	}
-	return (
-		<SettingsCard title="Contents" settings={current.filter(setting => setting.group === GROUP)} inputs={{[REPOSITORIES_SETTING]: (value, onChange) => <RepositoryPicker value={value} onChange={onChange}/>}}
-					  onSave={async changes => {
-						  setCurrent(await api.updateSettings(changes));
-						  notify('Settings saved');
-					  }}/>
-	);
-}

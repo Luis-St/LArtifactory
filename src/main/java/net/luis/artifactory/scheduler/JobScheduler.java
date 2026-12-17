@@ -84,6 +84,14 @@ public class JobScheduler implements AutoCloseable {
 	}
 	
 	/**
+	 * The repository setting of a job per repository that makes it only report what it would do, a job without one always does its work.<br>
+	 */
+	@NonNull
+	public static String dryRunKey(@NonNull String job) {
+		return "jobs." + job + ".dry-run";
+	}
+	
+	/**
 	 * Registers a job together with its settings, a job registered after {@link #start()} is scheduled right away.<br>
 	 *
 	 * @throws IllegalStateException If a job of the same name is registered
@@ -153,6 +161,27 @@ public class JobScheduler implements AutoCloseable {
 	public JobStatus job(@NonNull String name) {
 		Job job = this.jobs.get(name);
 		return job == null ? null : this.status(job);
+	}
+	
+	/**
+	 * The repositories a job per repository is switched on for in their settings, whether the job runs for the instance or not, so an administrator sees what a run would cover.<br>
+	 * Empty for a job that is not per repository or unknown, such a job is not switched on per repository.<br>
+	 */
+	@NonNull
+	public List<JobRepository> repositories(@NonNull String name) throws SqlException {
+		Job job = this.jobs.get(name);
+		if (job == null || job.repositoryEnabled == null) {
+			return List.of();
+		}
+		Setting<?> dryRun = job.definition.repositorySettings().stream().filter(setting -> setting.key().equals(dryRunKey(name))).findFirst().orElse(null);
+		List<JobRepository> result = new ArrayList<>();
+		for (RepositoryEntity repository : this.repositories.list()) {
+			if (job.definition.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.name()))
+				&& Boolean.TRUE.equals(this.repositorySettings.get(repository.name(), job.repositoryEnabled))) {
+				result.add(new JobRepository(repository.name(), repository.type(), dryRun == null ? null : !Boolean.FALSE.equals(this.repositorySettings.get(repository.name(), dryRun))));
+			}
+		}
+		return result;
 	}
 	
 	/**

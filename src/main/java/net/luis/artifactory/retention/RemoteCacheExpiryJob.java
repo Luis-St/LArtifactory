@@ -6,6 +6,7 @@ import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.scheduler.JobContext;
 import net.luis.artifactory.scheduler.JobDefinition;
+import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositoryScope;
 import net.luis.artifactory.settings.Setting;
 import org.jspecify.annotations.NonNull;
@@ -35,7 +36,7 @@ public final class RemoteCacheExpiryJob {
 	public static final String NAME = "remote-cache-expiry";
 	public static final String LABEL = "Remote cache expiry";
 	public static final RepositoryScope SCOPE = RepositoryScope.of(RepositoryClass.REMOTE);
-	public static final Setting<Boolean> DRY_RUN = Setting.flag("jobs." + NAME + ".dry-run", LABEL, "Dry run",
+	public static final Setting<Boolean> DRY_RUN = Setting.flag(JobScheduler.dryRunKey(NAME), LABEL, "Dry run",
 		"Only report in the job summary which cached files would be deleted, nothing is deleted", true);
 	public static final Setting<Long> MAX_IDLE = Setting.number("jobs." + NAME + ".max-idle", LABEL, "Maximum idle time",
 		"Days since the last request served from the cache (or since it was cached, if it was never requested) after which a cached file is deleted, 0 for no limit",

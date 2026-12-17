@@ -6,6 +6,7 @@ import net.luis.artifactory.handler.format.OciHandler;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.scheduler.JobContext;
 import net.luis.artifactory.scheduler.JobDefinition;
+import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositoryScope;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.util.Json;
@@ -36,7 +37,7 @@ public final class OciUntaggedCleanupJob {
 	public static final String NAME = "oci-untagged-cleanup";
 	public static final String LABEL = "OCI untagged manifest cleanup";
 	public static final RepositoryScope SCOPE = RepositoryScope.of(RepositoryClass.LOCAL).types(RepositoryType.OCI);
-	public static final Setting<Boolean> DRY_RUN = Setting.flag("jobs." + NAME + ".dry-run", LABEL, "Dry run",
+	public static final Setting<Boolean> DRY_RUN = Setting.flag(JobScheduler.dryRunKey(NAME), LABEL, "Dry run",
 		"Only report in the job summary which manifests would be deleted, nothing is deleted", true);
 	public static final Setting<Long> MIN_AGE = Setting.number("jobs." + NAME + ".min-age", LABEL, "Minimum age",
 		"Days since its push after which a manifest that no tag points to is deleted, younger manifests may belong to a push in progress",

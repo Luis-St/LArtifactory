@@ -3,7 +3,8 @@ import {NAV_GROUPS, type NavItem, navHref, visibleItems} from '../nav';
 import {href, navigate} from '../router';
 import {useSession} from '../session';
 import {api} from '../api';
-import type {Repository, RepositoryType, SearchResult} from '../types';
+import {canAdminister, type Repository, type RepositoryType, type SearchResult} from '../types';
+import {JOB_PAGES, jobHref} from './jobs';
 import {Icon, type IconName} from './icons';
 import {TypeBadge} from './ui';
 
@@ -60,6 +61,10 @@ export function CommandPalette({onClose}: { onClose: () => void }) {
 		const pages: Entry[] = flatten(NAV_GROUPS.flatMap(group => visibleItems(group.items, principal)))
 			.filter(({label}) => matches(label))
 			.map(({item, label}) => ({key: `page:${item.id}`, label, target: navHref(item), icon: item.icon, group: 'Pages'}));
+		// The scheduled jobs live on the pages of their features, a search for a job opens that page at the job
+		const jobs: Entry[] = !canAdminister(principal) ? [] : Object.entries(JOB_PAGES)
+			.filter(([, job]) => matches(job.label, job.page, 'scheduled jobs'))
+			.map(([name, job]) => ({key: `job:${name}`, label: job.label, detail: job.page, target: jobHref(name), icon: 'clock' as const, group: 'Jobs'}));
 		const repositories: Entry[] = (repositoryList ?? [])
 			.filter(repository => matches(repository.name, repository.description, repository.type))
 			.slice(0, LIMIT)
@@ -72,7 +77,7 @@ export function CommandPalette({onClose}: { onClose: () => void }) {
 			type: hit.type,
 			group: 'Packages',
 		})) : [];
-		return [...(needle ? [...packages, ...repositories] : repositories), ...pages];
+		return [...(needle ? [...packages, ...repositories] : repositories), ...pages, ...(needle ? jobs : [])];
 	}, [query, repositoryList, packageHits, principal]);
 	
 	useEffect(() => setActive(0), [query]);

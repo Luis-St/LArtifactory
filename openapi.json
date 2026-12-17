@@ -1332,6 +1332,26 @@
         }
       }
     },
+    "/api/integrity/coverage" : {
+      "get" : {
+        "tags" : [ "Integrity" ],
+        "summary" : "How much of the stored content the integrity check covers (admin)",
+        "description" : "The repositories the check is switched on for, their files counted by content, the files verified within the reverify interval and the open problems",
+        "operationId" : "integrityCoverage",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Coverage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrity/repair" : {
       "post" : {
         "tags" : [ "Integrity" ],
@@ -5774,6 +5794,12 @@
           },
           "lastRun" : {
             "$ref" : "#/components/schemas/Run"
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/JobRepository"
+            }
           }
         },
         "required" : [ "enabled", "intervalMinutes", "perRepository" ]
@@ -7150,6 +7176,46 @@
           }
         },
         "required" : [ "repaired", "damaged", "skipped", "failed", "remaining" ]
+      },
+      "Coverage" : {
+        "type" : "object",
+        "properties" : {
+          "repositories" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "files" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "checked" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "problems" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "reverifyDays" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "repositories", "files", "checked", "problems", "reverifyDays" ]
+      },
+      "JobRepository" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "dryRun" : {
+            "type" : "boolean"
+          }
+        }
       },
       "FileSignature" : {
         "type" : "object",

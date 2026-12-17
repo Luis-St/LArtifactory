@@ -93,6 +93,7 @@ public class IntegrityService {
 	private final AuditService audit;
 	private final WebhookService webhooks;
 	private final RepositorySettingsService repositorySettings;
+	private final SettingsService settings;
 
 	public IntegrityService(@NonNull SqlDatabase database, @NonNull ArtifactService artifacts, @NonNull PackageService packages, @NonNull RepositoryService repositories, @NonNull ProxyService proxy,
 							@NonNull AuditService audit, @NonNull WebhookService webhooks, @NonNull SettingsService settings, @NonNull RepositorySettingsService repositorySettings) {
@@ -104,7 +105,7 @@ public class IntegrityService {
 		this.audit = Objects.requireNonNull(audit, "Audit service must not be null");
 		this.webhooks = Objects.requireNonNull(webhooks, "Webhook service must not be null");
 		this.repositorySettings = Objects.requireNonNull(repositorySettings, "Repository settings must not be null");
-		Objects.requireNonNull(settings, "Settings must not be null");
+		this.settings = Objects.requireNonNull(settings, "Settings must not be null");
 		settings.register(TIME_BUDGET);
 		settings.register(RATE);
 		settings.register(REVERIFY);
@@ -252,6 +253,26 @@ public class IntegrityService {
 			.orderBy(checked.ascending(), FILE_SHA256.ascending())
 			.limit(limit)
 			.fetch().stream().map(row -> row.first()).toList();
+	}
+
+	/**
+	 * How much of the stored content of the repositories the check covers: the files, those verified within {@link #REVERIFY} and the open problems of all repositories.<br>
+	 * The files are counted by their content, a blob stored in several repositories is read once and counts once.<br>
+	 *
+	 * @param repositories The repositories the check is switched on for
+	 */
+	@NonNull
+	public Coverage coverage(@NonNull List<String> repositories) throws SqlException {
+		long days = Objects.requireNonNullElse(this.settings.get(REVERIFY), 30L);
+		String[] names = repositories.toArray(String[]::new);
+		long files = 0;
+		long due = 0;
+		if (names.length > 0) {
+			Long count = this.database.from(FILES).select(Sql.count(FILE_SHA256, true)).where(Sql.in(FILE_REPOSITORY, names)).fetchOneOrNull();
+			files = count == null ? 0 : count;
+			due = this.remaining(names, Instant.now().minus(Duration.ofDays(days)));
+		}
+		return new Coverage(names.length, files, Math.max(0, files - due), this.count(null, null, null), days);
 	}
 
 	/**
@@ -574,6 +595,17 @@ public class IntegrityService {
 		}
 		return new BulkRepair(repaired, damaged, skipped, failed, this.count(repository, kind, path));
 	}
+
+	/**
+	 * How much of the stored content the integrity check covers.<br>
+	 *
+	 * @param repositories The number of repositories the check is switched on for
+	 * @param files The distinct blobs of these repositories
+	 * @param checked The blobs among them verified within the reverify interval
+	 * @param problems The open problems of all repositories
+	 * @param reverifyDays The days after which a verified blob is due again
+	 */
+	public record Coverage(int repositories, long files, long checked, long problems, long reverifyDays) {}
 
 	/**
 	 * The result of {@link #repairAll}.<br>

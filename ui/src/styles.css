@@ -3832,21 +3832,15 @@ input[aria-invalid='true'] {
 	gap: 6px;
 }
 
-.job {
-	border-radius: var(--radius-small);
-	transition: box-shadow 0.4s, background 0.4s;
-}
-
+/* A row of a list inside a card, e.g. a migration, rows are divided by a straight line across the whole card */
 .job + .job {
-	margin-top: 16px;
-	padding-top: 16px;
+	margin: 16px -18px 0;
+	padding: 16px 18px 0;
 	border-top: 1px solid var(--border);
 }
 
-/* The job a status line linked to, highlighted for a moment after the page scrolled to it */
-.job-highlight {
-	background: var(--accent-soft);
-	box-shadow: 0 0 0 8px var(--accent-soft);
+.job-run {
+	margin-top: 8px;
 }
 
 .job-head {
@@ -3863,21 +3857,24 @@ input[aria-invalid='true'] {
 	min-width: 0;
 }
 
+/* A job on the page where it lives: its status line and the card with its controls and facts */
+.job-section {
+	gap: 10px;
+	scroll-margin-top: calc(var(--topbar-height) + 16px);
+}
+
+.job-card {
+	transition: box-shadow 0.4s;
+}
+
+/* The job a link pointed to, highlighted for a moment after the page scrolled to it */
+.job-highlight {
+	box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+
 .job-description {
-	max-width: 75ch;
-}
-
-.job-note {
-	display: flex;
-	align-items: flex-start;
-	gap: 6px;
-	margin: 10px 0 0;
-	color: var(--muted);
-}
-
-.job-note > svg {
-	flex: none;
-	margin-top: 2px;
+	max-width: 80ch;
+	margin: -4px 0 0;
 }
 
 .job-controls {
@@ -3895,25 +3892,52 @@ input[aria-invalid='true'] {
 	flex-wrap: wrap;
 }
 
-.job-schedule {
-	display: flex;
-	align-items: baseline;
-	gap: 6px 14px;
-	flex-wrap: wrap;
-	margin-top: 10px;
+/* What a job covers and found, below its controls and divided from them by a straight line across the card */
+.job-facts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 10px 24px;
+	margin: 14px -18px 0;
+	padding: 14px 18px 0;
+	border-top: 1px solid var(--border);
 }
 
-.job-run {
-	margin-top: 8px;
+.job-facts dt {
+	margin-bottom: 3px;
+	color: var(--faint);
+	font-size: 0.74rem;
+	font-weight: 650;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
 }
 
-.job-run-summary {
-	margin-top: 4px;
+.job-facts dd {
+	margin: 0;
+	min-width: 0;
 	overflow-wrap: anywhere;
 }
 
-.job-run:not(.job-run-failed) .job-run-summary {
-	color: var(--muted);
+.job-result {
+	margin: 12px 0 0;
+	overflow-wrap: anywhere;
+}
+
+.job-repositories {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 10px;
+}
+
+.job-repository {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--accent);
+}
+
+.job-repository:hover > span:first-child {
+	text-decoration: underline;
 }
 
 /* README and LICENSE of a version */

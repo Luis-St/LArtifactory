@@ -1,6 +1,7 @@
 import {type FormEvent, useEffect, useRef, useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
+import {JobSection, useJobs} from '../components/jobs';
 import {Select} from '../components/Select';
 import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle, Tooltip} from '../components/ui';
 import {formatBytes, formatDate, formatNumber, formatRelative} from '../format';
@@ -14,6 +15,8 @@ const POLL_MILLIS = 3000;
 const PAST_MIGRATIONS = 5;
 /** The highest minimum age of cleared temporary files the server accepts, a year in minutes. */
 const MAX_CLEAR_AGE = 525_600;
+/** The job that sweeps the locations. */
+const SWEEP_JOB = 'storage-sweep';
 
 /**
  * The storage locations of the blobs, the migrations between them and the temporary directory, administrators only.
@@ -27,9 +30,11 @@ export function Storage() {
 	const [deleting, setDeleting] = useState<StorageLocation | null>(null);
 	const [migrating, setMigrating] = useState<StorageLocation | null>(null);
 	const [testing, setTesting] = useState<string | null>(null);
+	const jobs = useJobs();
+	const sweepJob = jobs.data?.find(job => job.name === SWEEP_JOB);
 
 	// A migration runs in the background, its progress is polled until it is paused or ended
-	// A sweep runs in the job storage-sweep, its progress is polled the same way
+	// A sweep runs in the full storage sweep job, its progress is polled the same way
 	const moving = (migrations.data ?? []).some(migration => migration.state === 'queued' || migration.state === 'running')
 		|| (locations.data ?? []).some(location => location.fullSweep?.running === true || location.fullSweep?.requested === true);
 	const {reload: reloadLocations} = locations;
@@ -45,6 +50,12 @@ export function Storage() {
 		return () => clearInterval(timer);
 	}, [moving, reloadMigrations, reloadLocations]);
 	// The locations change once more when a migration ends (state, write target, usage), they are loaded again after the last poll
+	// A run of the sweep job moves the sweeps of the locations on, they are loaded again once it ended
+	useEffect(() => {
+		if (sweepJob?.lastRun) {
+			reloadLocations();
+		}
+	}, [sweepJob?.lastRun?.finishedAt, reloadLocations]);
 	const wasMoving = useRef(false);
 	useEffect(() => {
 		if (wasMoving.current && !moving) {
@@ -85,8 +96,9 @@ export function Storage() {
 	const sweep = async (location: StorageLocation) => {
 		try {
 			await api.sweepStorageLocation(location.id);
-			notify(`Full sweep of ${location.name} started, its result is shown in the location and in the summary of the job storage-sweep`);
+			notify(`Full sweep of ${location.name} started`);
 			reloadLocations();
+			jobs.reload();
 		} catch (e) {
 			notify(errorText(e), 'error');
 		}
@@ -124,6 +136,12 @@ export function Storage() {
 						</div>
 					)}
 				</Card>
+				{jobs.error && <ErrorBox error={jobs.error} onRetry={jobs.reload}/>}
+				{sweepJob && (
+					<JobSection job={sweepJob} onChanged={jobs.reload} disabledHint="Stray files are not deleted and missing blobs are not noticed."
+								description="Walks through each location prefix by prefix, deletes files the database does not know and reports missing blobs. A run continues where the last one stopped."
+								facts={list.map(location => ({label: location.name, value: <SweepCell location={location}/>}))}/>
+				)}
 				<Migrations migrations={migrations.data} error={migrations.error} onRetry={reloadMigrations} onChanged={reloadAll}/>
 				<TemporaryDirectory/>
 			</div>
@@ -290,10 +308,6 @@ function LocationCard({location, locations, testing, onTest, onEdit, onWriteTarg
 						)}
 					</dd>
 				</div>
-				<div>
-					<dt>Full sweep</dt>
-					<dd className="small"><SweepCell location={location}/></dd>
-				</div>
 			</dl>
 		</div>
 	);
@@ -312,12 +326,12 @@ function SweepCell({location}: { location: StorageLocation }) {
 	return (
 		<div className="storage-test">
 			<span className="cell-inline">
-				<Tooltip content={sweep.running ? `The sweep lists the location prefix by prefix, it continues with every run of the job storage-sweep. So far ${counts}.`
-					: sweep.requested ? 'The sweep starts with the next run of the job storage-sweep.' : `The last full sweep ended: ${counts}.`}>
+				<Tooltip content={sweep.running ? `It continues with every run. So far ${counts}.`
+					: sweep.requested ? 'It starts with the next run.' : `The last full sweep ended: ${counts}.`}>
 					{sweep.running ? <Badge tone="accent">running</Badge> : sweep.requested ? <Badge tone="neutral">queued</Badge> : <Badge tone="success">done</Badge>}
 				</Tooltip>
 				<span className="muted nowrap">
-					{sweep.running ? `${sweep.sweptPrefixes} of ${sweep.totalPrefixes} prefixes` : sweep.finishedAt ? formatRelative(sweep.finishedAt) : 'waits for the job'}
+					{sweep.running ? `${sweep.sweptPrefixes} of ${sweep.totalPrefixes} prefixes` : sweep.finishedAt ? formatRelative(sweep.finishedAt) : 'waits for the next run'}
 				</span>
 			</span>
 			{sweep.missingBlobs > 0 && <span className="danger-text">{formatNumber(sweep.missingBlobs)} blobs missing</span>}

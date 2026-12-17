@@ -143,13 +143,22 @@ and a run that is due while the same job still runs is skipped.
 The last run of every job is stored with its start, end, result, summary or error and what started it,
 so the schedule continues after a restart instead of running every job on startup.
 The first run after a start is due one interval after the stored last run, but at the earliest one minute after the start, so the jobs do not slow down the startup.
-The page `Settings > Scheduled jobs` is the only place of the web ui where a job is switched on, timed and started by hand,
-because the same switch on several pages made it unclear which one applies.
-It groups the jobs by area (storage, repository cleanup, security, backup and maintenance) and shows the description of each job, its interval and its last and next run.
-The interval is entered as a number of minutes, hours or days and also shown in words, because an interval of a day typed as 1440 minutes is easy to get wrong.
-A job per repository carries a note that it is also switched on in the settings of each repository, and that the cleanup jobs start there as a dry run.
-The pages of a feature, such as `Backup > Automatic`, `Storage > Integrity` and `Vulnerabilities`, only show a read-only line with the state and the last result of their job,
-with a link to `#/settings/jobs?job={name}` that scrolls to the job and highlights it, so a failed run is visible where its effect is missed.
+Each job lives on the page where its result is shown or its subject is configured, because that is where an administrator looks for it.
+The scheduled backup is on `Backup > Automatic`, the integrity check on `Storage > Integrity`, the full storage sweep on `Storage`,
+the vulnerability scan on `Vulnerabilities`, the signature verification on `Settings > Security`, the maintenance on `Settings`
+and the three [retention jobs](#retention-jobs) on `Settings > Repository cleanup`.
+There a job shows a status line with its state, its next run and the result of its last run, and below it a card with the switch, the interval and "Run now",
+because the switch of a job exists once, so it is always clear which one applies.
+The card lists what matters for that job in its own terms, such as the next backup, the kept archives and whether they are encrypted,
+the checked and the damaged files of the integrity check, the progress of the sweep per storage location
+or the repositories a cleanup job is switched on for and whether they are in a dry run,
+because a bare job summary does not tell an administrator whether to act.
+The interval is entered as a number of minutes, hours or days, because an interval of a day typed as 1440 minutes is easy to get wrong.
+Other pages that belong to a job, such as `Storage > Settings` and the settings tab of a repository, only show its status line with a link to its page,
+so a failed run is visible where its effect is missed without a second set of controls.
+The former page `#/settings/jobs` and its links `#/settings/jobs?job={name}` redirect to the page of the job, so old bookmarks keep working.
+`GET /api/jobs` lists with every job per repository the repositories it is switched on for and whether it runs as a dry run in each of them,
+because the cleanup page shows them without reading the settings of every repository.
 `POST /api/jobs/{name}/run` (or "Run now") starts a run right away, even of a disabled job,
 because an administrator may want to run a job by hand without scheduling it.
 The description of a job is one or two sentences of what it does and what a user must know before enabling it,
@@ -405,7 +414,7 @@ It can be at most a year, a larger value is answered with `400`.
 The server ships a web ui at `/ui/` (`/` redirects there). It shows an overview of the stored artifacts per repository type,
 lets you browse packages, versions and files with their download counts, and covers the configuration of repositories, users, groups, permissions and tokens,
 including copy-ready client setup snippets for every repository.
-Administrators also get the audit log, the [runtime settings](#runtime-settings) with the scheduled jobs, the damaged files of the [integrity check](#storage-integrity), the [backups](#backup-and-restore) and can manage webhooks.
+Administrators also get the audit log, the [runtime settings](#runtime-settings), the scheduled jobs on the pages of their features, the damaged files of the [integrity check](#storage-integrity), the [backups](#backup-and-restore) and can manage webhooks.
 Every reader sees the known [vulnerabilities](#vulnerabilities) of the versions it can read.
 Users with the `WRITE` level upload artifacts of every type without a client tool, see [Uploads of the web ui](#uploads-of-the-web-ui),
 promote versions between repositories, see [Promotion](#promotion), and read the README and LICENSE of a version on its page, see [README and LICENSE](#readme-and-license).
@@ -887,6 +896,8 @@ A problem that a later run confirms is not announced again, and a problem disapp
 Blobs that no file references are not verified, the maintenance job deletes them, see [Configuration](#configuration).
 
 The page `Storage > Integrity` of the administration and the tab `Integrity` of a repository list the damaged files, `GET /api/integrity` and `GET /api/repositories/{name}/integrity` return them.
+`GET /api/integrity/coverage` returns how many repositories the check covers, their files counted by content, how many of them were verified within the reverify interval and the open problems,
+because the page `Storage > Integrity` shows how far the check got next to its switch.
 Both filter by `kind` and by `path`, which matches any part of the path ignoring the case, so the files of one package are found without paging through the whole list.
 Each file can be repaired with `POST /api/repositories/{name}/integrity/repair` and the body `{"path": ..., "action": ...}`, every repair is audited as `integrity.repair`.
 
@@ -1405,6 +1416,7 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `POST`                 | `/api/storage/temp/clear`                     | Delete temporary files older than `?minAgeMinutes=` (admin)                               |
 | `GET`                  | `/api/integrity`                              | Damaged files of all repositories (admin, `?repository=&kind=&path=&offset=&limit=`), see [Storage integrity](#storage-integrity) |
 | `POST`                 | `/api/integrity/repair`                       | Verify or fetch again every listed damaged file, at most 100 per call (admin, `?repository=&kind=&path=`) |
+| `GET`                  | `/api/integrity/coverage`                     | Checked files and open problems of the integrity check (admin)                            |
 | `GET`                  | `/api/repositories/{name}/integrity`          | Damaged files of a repository (admin, `?kind=&path=&offset=&limit=`)                      |
 | `POST`                 | `/api/repositories/{name}/integrity/repair`   | Verify, fetch again or delete a damaged file (admin)                                      |
 | `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |

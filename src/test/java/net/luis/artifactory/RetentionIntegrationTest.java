@@ -243,11 +243,13 @@ class RetentionIntegrationTest {
 		assertEquals(200, this.send("PATCH", "/api/repositories/npm-local/settings",
 			"{\"jobs.version-retention.enabled\":true,\"jobs.version-retention.keep-last\":1,\"jobs.version-retention.keep-patterns\":\"1.2.*\"}").statusCode());
 
+		assertEquals(Boolean.TRUE, this.jobRepositories("version-retention").get("npm-local"), "the job lists the repository it is switched on for, in a dry run");
 		JsonNode dryRun = this.runJob("version-retention");
 		assertTrue(dryRun.get("summary").asString().contains("npm-local (dry run): 2 "), dryRun.toString());
 		assertEquals(5, this.versions("npm-local", "lib").size(), "a dry run deletes nothing");
 
 		assertEquals(200, this.send("PATCH", "/api/repositories/npm-local/settings", "{\"jobs.version-retention.dry-run\":false}").statusCode());
+		assertEquals(Boolean.FALSE, this.jobRepositories("version-retention").get("npm-local"));
 		JsonNode run = this.runJob("version-retention");
 		assertTrue(run.get("success").asBoolean(), run.toString());
 		assertTrue(run.get("summary").asString().contains("npm-local: 2 "), run.toString());
@@ -572,6 +574,15 @@ class RetentionIntegrationTest {
 			}
 		}
 		throw new AssertionError("No job " + name);
+	}
+
+	/**
+	 * The repositories a job is switched on for with whether it runs as a dry run in them.<br>
+	 */
+	private Map<String, Boolean> jobRepositories(String name) throws Exception {
+		Map<String, Boolean> repositories = new HashMap<>();
+		this.job(name).get("repositories").forEach(repository -> repositories.put(repository.get("name").asString(), repository.get("dryRun").asBoolean()));
+		return repositories;
 	}
 
 	private JsonNode settings(String repository) throws Exception {

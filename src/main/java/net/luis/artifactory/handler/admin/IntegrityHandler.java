@@ -15,6 +15,7 @@ import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.integrity.IntegrityService;
 import net.luis.artifactory.repository.RepositoryClass;
+import net.luis.artifactory.scheduler.JobRepository;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -112,6 +113,21 @@ public class IntegrityHandler {
 		this.services.auth().requireAdmin(ctx);
 		String repository = Objects.requireNonNullElse(ctx.queryParam("repository"), "").strip();
 		this.page(ctx, repository.isEmpty() ? null : repository);
+	}
+
+	@OpenApi(
+		summary = "How much of the stored content the integrity check covers (admin)",
+		description = "The repositories the check is switched on for, their files counted by content, the files verified within the reverify interval and the open problems",
+		operationId = "integrityCoverage",
+		path = "/api/integrity/coverage",
+		methods = HttpMethod.GET,
+		tags = "Integrity",
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = IntegrityService.Coverage.class))
+	)
+	public void coverage(@NonNull Context ctx) throws Exception {
+		this.services.auth().requireAdmin(ctx);
+		List<String> repositories = this.services.scheduler().repositories(IntegrityService.JOB).stream().map(JobRepository::name).toList();
+		ctx.json(this.services.integrity().coverage(repositories));
 	}
 
 	@OpenApi(

@@ -1,7 +1,8 @@
-import {type FormEvent, type ReactNode, useEffect, useMemo, useState} from 'react';
+import {Fragment, type FormEvent, type ReactNode, useEffect, useMemo, useState} from 'react';
 import {api, deleteFile, downloadFile} from '../api';
 import {DocumentsCard} from '../components/documents';
 import {Icon} from '../components/icons';
+import {JobBanner} from '../components/jobs';
 import {PromoteDialog} from '../components/promote';
 import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, errorText, Field, PageHeader, SearchField, SnippetTabs, Spinner, Stat, Stats, Tabs, Toggle, TYPE_INFO, TypeBadge} from '../components/ui';
 import {compareVersions, fileName, formatBytes, formatDate, formatDownloads, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
@@ -642,6 +643,8 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
 function RepositorySettings({repository, used, onSaved}: { repository: Repository; used: number | undefined; onSaved: () => void }) {
 	const {notify} = useSession();
 	const settings = useAsync(() => api.repositorySettings(repository.name), [repository.name]);
+	// The settings of a job per repository are grouped by the name of the job, its status line links to the page where it is switched on for the instance
+	const jobs = useAsync(() => api.jobs(), []);
 	const [current, setCurrent] = useState<Setting[]>();
 	useEffect(() => setCurrent(settings.data), [settings.data]);
 	
@@ -654,7 +657,9 @@ function RepositorySettings({repository, used, onSaved}: { repository: Repositor
 	return (
 		<>
 			{groupSettings(current).map(([group, entries]) => (
-				<SettingsCard key={group} title={group} settings={entries} onSave={async changes => {
+				<Fragment key={group}>
+				{jobs.data?.filter(job => job.perRepository && job.label === group).map(job => <JobBanner key={job.name} job={job} link/>)}
+				<SettingsCard title={group} settings={entries} onSave={async changes => {
 					setCurrent(await api.updateRepositorySettings(repository.name, changes));
 					notify(`${group} settings saved`);
 					onSaved();
@@ -666,6 +671,7 @@ function RepositorySettings({repository, used, onSaved}: { repository: Repositor
 						</>
 					)}
 				</SettingsCard>
+				</Fragment>
 			))}
 		</>
 	);

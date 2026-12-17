@@ -14,6 +14,7 @@ import net.luis.artifactory.repository.AuditService;
 import net.luis.artifactory.scheduler.JobStatus;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.settings.SettingChange;
+import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import tools.jackson.databind.JsonNode;
 
@@ -99,7 +100,11 @@ public class SettingsAdminHandler {
 	)
 	public void jobs(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		ctx.json(this.services.scheduler().jobs().stream().map(JobResponse::of).toList());
+		List<JobResponse> jobs = new ArrayList<>();
+		for (JobStatus status : this.services.scheduler().jobs()) {
+			jobs.add(this.response(status));
+		}
+		ctx.json(jobs);
 	}
 	
 	@OpenApi(
@@ -127,6 +132,11 @@ public class SettingsAdminHandler {
 		}
 		this.services.audit().record(principal.username(), AuditService.JOB_RUN, null, name, Requests.clientIp(ctx, this.services.config()), null);
 		JobStatus status = Objects.requireNonNull(this.services.scheduler().job(name));
-		ctx.status(202).json(JobResponse.of(status));
+		ctx.status(202).json(this.response(status));
+	}
+	
+	@NonNull
+	private JobResponse response(@NonNull JobStatus status) throws SqlException {
+		return JobResponse.of(status, this.services.scheduler().repositories(status.job().name()));
 	}
 }

@@ -8,6 +8,7 @@ import net.luis.artifactory.handler.format.MavenHandler;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.scheduler.JobContext;
 import net.luis.artifactory.scheduler.JobDefinition;
+import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositoryScope;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.util.Json;
@@ -43,7 +44,7 @@ public final class VersionRetentionJob {
 	public static final String LABEL = "Version retention";
 	public static final RepositoryScope SCOPE = RepositoryScope.of(RepositoryClass.LOCAL).excludingTypes(RepositoryType.GENERIC, RepositoryType.OCI);
 	public static final RepositoryScope MAVEN_SCOPE = RepositoryScope.ALL.types(RepositoryType.MAVEN);
-	public static final Setting<Boolean> DRY_RUN = Setting.flag("jobs." + NAME + ".dry-run", LABEL, "Dry run",
+	public static final Setting<Boolean> DRY_RUN = Setting.flag(JobScheduler.dryRunKey(NAME), LABEL, "Dry run",
 		"Only report in the job summary which versions would be deleted, nothing is deleted", true);
 	public static final Setting<Long> KEEP_LAST = Setting.number("jobs." + NAME + ".keep-last", LABEL, "Versions to keep",
 		"The most recently uploaded versions of each package that are always kept, 0 for no limit, with a maximum age only versions beyond these and older than it are deleted",

@@ -16,8 +16,8 @@ import {VersionDetail} from './pages/VersionDetail';
 import {Permissions} from './pages/Permissions';
 import {Repositories} from './pages/Repositories';
 import {RepositoryDetail} from './pages/RepositoryDetail';
-import {SecuritySettings, Settings, StorageSettings} from './pages/Settings';
-import {JobSettings} from './pages/Jobs';
+import {RepositoryCleanup, SecuritySettings, Settings, StorageSettings} from './pages/Settings';
+import {jobHref} from './components/jobs';
 import {Storage} from './pages/Storage';
 import {Tokens} from './pages/Tokens';
 import {Upload} from './pages/Upload';
@@ -120,7 +120,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			page = admin ? <Audit/> : null;
 			break;
 		case 'settings':
-			page = !admin ? null : id === 'security' ? <SecuritySettings/> : id === 'jobs' ? <JobSettings params={params}/> : id ? null : <Settings/>;
+			// The page of the scheduled jobs was removed, every job lives on the page of its feature, a link to a job is sent there
+			page = !admin ? null : id === 'security' ? <SecuritySettings/> : id === 'cleanup' ? <RepositoryCleanup/>
+				: id === 'jobs' ? <Redirect to={params.get('job') ? jobHref(params.get('job')!) : href('settings')} params={new URLSearchParams()}/> : id ? null : <Settings/>;
 			break;
 		case 'account':
 			page = principal ? <Account/> : null;

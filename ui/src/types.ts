@@ -403,6 +403,26 @@ export interface Job {
 	runningSince: string | null;
 	nextRunAt: string | null;
 	lastRun: JobRun | null;
+	/** The repositories a job per repository is switched on for, whether it runs for the instance or not, empty for any other job. */
+	repositories: JobRepository[];
+}
+
+export interface JobRepository {
+	name: string;
+	type: RepositoryType;
+	/** Whether the job only reports what it would delete in the repository, null for a job without a dry run. */
+	dryRun: boolean | null;
+}
+
+/** How much of the stored content the integrity check covers, the files are counted by their content. */
+export interface IntegrityCoverage {
+	repositories: number;
+	files: number;
+	/** The files verified within the reverify interval. */
+	checked: number;
+	/** The open problems of all repositories. */
+	problems: number;
+	reverifyDays: number;
 }
 
 export type BackupKind = 'full' | 'repositories';

@@ -185,8 +185,26 @@ class IntegrityIntegrationTest {
 		this.expect(400, "PATCH", "/api/repositories/int-virtual/settings", this.admin, "{\"jobs.integrity.enabled\":true}");
 		this.expect(200, "PATCH", "/api/repositories/int-other/settings", this.admin, "{\"jobs.integrity.enabled\":false}");
 
+		// The job lists the repositories it is switched on for, without a dry run, which the integrity check does not have
+		Set<String> enabled = new HashSet<>();
+		for (JsonNode repository : this.job().get("repositories")) {
+			enabled.add(repository.get("name").asString());
+			assertTrue(repository.get("dryRun").isNull(), repository.toString());
+		}
+		assertTrue(enabled.contains("int-local"), enabled.toString());
+		assertFalse(enabled.contains("int-other"), "switched off in its settings");
+		assertFalse(enabled.contains("int-virtual"), "a virtual repository is never checked");
+		JsonNode before = Json.parse(this.expect(200, "GET", "/api/integrity/coverage", this.admin, null).body());
+		assertEquals(enabled.size(), before.get("repositories").asInt(), before.toString());
+		assertTrue(before.get("files").asLong() >= 4, before.toString());
+		assertEquals(30, before.get("reverifyDays").asLong());
+		this.expect(401, "GET", "/api/integrity/coverage", null, null);
+
 		JsonNode first = this.run();
 		assertTrue(first.get("summary").asString().matches("Verified [1-9]\\d* blobs .*"), first.toString());
+		JsonNode covered = Json.parse(this.expect(200, "GET", "/api/integrity/coverage", this.admin, null).body());
+		assertEquals(covered.get("files").asLong(), covered.get("checked").asLong(), "every file was verified by the run: " + covered);
+		assertEquals(0, covered.get("problems").asLong());
 		assertEquals(0, this.problems("int-local").size(), "intact blobs are no problem");
 
 		// Damage the blobs on disk: another content of the same size, a truncated blob and a deleted blob

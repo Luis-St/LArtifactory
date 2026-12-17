@@ -75,7 +75,7 @@ export const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 			{
 				id: 'settings', label: 'Settings', icon: 'settings', admin: true, children: [
 					{id: 'settings/security', label: 'Security', icon: 'shield', admin: true},
-					{id: 'settings/jobs', label: 'Scheduled jobs', icon: 'clock', admin: true},
+					{id: 'settings/cleanup', label: 'Repository cleanup', icon: 'trash', admin: true},
 				],
 			},
 		],
