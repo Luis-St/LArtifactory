@@ -6,6 +6,7 @@ import {SettingsCard} from '../components/settings';
 import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Modal, PageHeader, Segmented, Spinner, Toggle, TypeBadge} from '../components/ui';
 import {formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {type Async, useAsync} from '../hooks';
+import {href} from '../router';
 import {useSession} from '../session';
 import type {Backup as Archive, BackupKind, BackupList, BackupStatus, ImportReport, Job, Setting} from '../types';
 
@@ -544,7 +545,7 @@ function Scheduled({scheduledEncrypted, directory, onStarted}: { scheduledEncryp
 				<div className="job-controls">
 					<Toggle checked={job.enabled} onChange={value => update({[job.enabledSetting]: value}, `Scheduled backups ${value ? 'enabled' : 'disabled'}`)} label="Enabled" disabled={working}/>
 					<span className="muted small">
-						Every {formatNumber(job.intervalMinutes)} minutes, changed on the settings page · {job.runningSince ? `running since ${formatRelative(job.runningSince)}` : job.nextRunAt ? `next run ${formatRelative(job.nextRunAt)}` : 'not scheduled'}
+						Every {formatNumber(job.intervalMinutes)} minutes, changed in the <a className="link" href={href('settings', 'jobs')}>scheduled jobs</a> · {job.runningSince ? `running since ${formatRelative(job.runningSince)}` : job.nextRunAt ? `next run ${formatRelative(job.nextRunAt)}` : 'not scheduled'}
 						{run && ` · last run ${run.success ? 'succeeded' : 'failed'} ${formatRelative(run.finishedAt)}`}
 					</span>
 					<Button small type="button" disabled={working || job.runningSince !== null} onClick={async () => {

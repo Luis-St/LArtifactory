@@ -32,7 +32,24 @@ const FEATURE_JOBS = ['backup'];
 const TOPICS = {
 	general: {
 		title: 'Settings',
-		subtitle: 'Runtime settings of this instance, changes apply right away and are recorded in the audit log. Environment variables configure what the server needs to start.',
+		subtitle: <>
+			Runtime settings of this instance, changes apply right away and are recorded in the audit log. Environment variables configure what the server needs to start.
+			Signatures and vulnerability scans are under <a className="link" href={href('settings', 'security')}>security</a>,
+			the storage under <a className="link" href={href('storage', 'settings')}>storage settings</a> and scheduled backups on the <a className="link" href={href('backup')}>backup</a> page.
+		</>,
+	},
+	security: {
+		title: 'Security',
+		subtitle: 'Signing of artifacts, the signature policy and the vulnerability scans. Changes apply right away and are recorded in the audit log.',
+		crumbs: [{label: 'Settings', href: href('settings')}, {label: 'Security'}],
+		groups: ['Signatures', 'Vulnerabilities'],
+		jobs: ['signatures', 'vulnerabilities'],
+	},
+	jobs: {
+		title: 'Scheduled jobs',
+		subtitle: 'Every job of the instance in one place, the jobs are also shown next to the settings of their feature. A job can be started by hand whether it is enabled or not.',
+		crumbs: [{label: 'Settings', href: href('settings')}, {label: 'Scheduled jobs'}],
+		groups: [],
 		jobs: 'all',
 	},
 	storage: {
@@ -53,6 +70,20 @@ const CLAIMED_JOBS = new Set([...FEATURE_JOBS, ...TOPIC_LIST.flatMap(topic => Ar
  */
 export function Settings() {
 	return <SettingsView topic={TOPICS.general}/>;
+}
+
+/**
+ * The settings of signatures and vulnerability scans, administrators only.
+ */
+export function SecuritySettings() {
+	return <SettingsView topic={TOPICS.security}/>;
+}
+
+/**
+ * All scheduled jobs of the instance, administrators only.
+ */
+export function JobSettings() {
+	return <SettingsView topic={TOPICS.jobs}/>;
 }
 
 /**

@@ -16,7 +16,7 @@ import {VersionDetail} from './pages/VersionDetail';
 import {Permissions} from './pages/Permissions';
 import {Repositories} from './pages/Repositories';
 import {RepositoryDetail} from './pages/RepositoryDetail';
-import {Settings, StorageSettings} from './pages/Settings';
+import {JobSettings, SecuritySettings, Settings, StorageSettings} from './pages/Settings';
 import {Storage} from './pages/Storage';
 import {Tokens} from './pages/Tokens';
 import {Upload} from './pages/Upload';
@@ -117,7 +117,7 @@ function Routes({principal}: { principal: Principal | null }) {
 			page = admin ? <Audit/> : null;
 			break;
 		case 'settings':
-			page = admin ? <Settings/> : null;
+			page = !admin ? null : id === 'security' ? <SecuritySettings/> : id === 'jobs' ? <JobSettings/> : id ? null : <Settings/>;
 			break;
 		case 'account':
 			page = principal ? <Account/> : null;
