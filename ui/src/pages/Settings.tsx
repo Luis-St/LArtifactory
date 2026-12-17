@@ -6,6 +6,7 @@ import {type Crumb, ErrorBox, PageHeader, Spinner} from '../components/ui';
 import {useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
+import {VulnerabilityScanJob} from './Vulnerabilities';
 import type {Job, Setting} from '../types';
 
 /** The settings of the jobs, the job sections of the pages edit them, they are left out of the setting groups. */
@@ -40,8 +41,7 @@ const TOPICS = {
 		subtitle: 'Signing, signature checks and vulnerability scans.',
 		crumbs: [{label: 'Settings', href: href('settings')}, {label: 'Security'}],
 		groups: ['Signatures', 'Vulnerabilities'],
-		sections: ['signatures'],
-		jobs: {vulnerabilities: 'Vulnerabilities'},
+		sections: ['signatures', 'vulnerabilities'],
 	},
 	storage: {
 		title: 'Storage settings',
@@ -135,6 +135,9 @@ function SettingsView({topic}: { topic: SettingsTopic }) {
 				<div className="stack">
 					{topic.sections?.map(name => {
 						const section = job(name);
+						if (section && name === 'vulnerabilities') {
+							return <VulnerabilityScanJob key={name} job={section} onChanged={jobs.reload}/>;
+						}
 						return section && <JobSection key={name} job={section} onChanged={jobs.reload} description={SECTIONS[name]?.description}
 													  disabledHint={SECTIONS[name]?.disabledHint} result={resultOf(section, SECTIONS[name]?.result)}/>;
 					})}

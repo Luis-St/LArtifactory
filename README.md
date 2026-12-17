@@ -145,7 +145,7 @@ so the schedule continues after a restart instead of running every job on startu
 The first run after a start is due one interval after the stored last run, but at the earliest one minute after the start, so the jobs do not slow down the startup.
 Each job lives on the page where its result is shown or its subject is configured, because that is where an administrator looks for it.
 The scheduled backup is on `Backup > Automatic`, the integrity check on `Storage > Integrity`, the full storage sweep on `Storage`,
-the vulnerability scan on `Vulnerabilities`, the signature verification on `Settings > Security`, the maintenance on `Settings`
+the vulnerability scan and the signature verification on `Settings > Security`, the maintenance on `Settings`
 and the three [retention jobs](#retention-jobs) on `Settings > Repository cleanup`.
 There a job shows a status line with its state, its next run and the result of its last run, and below it a card with the switch, the interval and "Run now",
 because the switch of a job exists once, so it is always clear which one applies.
@@ -960,6 +960,8 @@ A vulnerability that OSV no longer reports for a version is marked as resolved i
 
 The lists of packages and versions show the number of open vulnerabilities in the color of the highest severity, and the page of a version lists them with links to osv.dev.
 The page `Vulnerabilities` lists the findings of every readable repository, filtered by repository, severity and state, and `GET /api/vulnerabilities` returns them.
+For administrators it shows the status of the scan above the findings, while the scan is switched on and timed on `Settings > Security` next to its settings,
+because a failed or switched off scan would otherwise only show as a list that stays empty.
 `GET /api/repositories/{name}/vulnerabilities?package=&version=` returns the findings of one version.
 Every list only contains the versions the caller may read with the patterns of its grants.
 New findings at or above the minimum severity fire the webhook event `vulnerability.found` with `package@version` as target and the ids, severities and aliases as `details`, once per scan of a version.

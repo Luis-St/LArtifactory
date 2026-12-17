@@ -30,7 +30,7 @@ export const JOB_PAGES: Record<string, { label: string; page: string; path: stri
 	'storage-sweep': {label: 'Full storage sweep', page: 'Storage', path: ['storage']},
 	maintenance: {label: 'Maintenance', page: 'Settings', path: ['settings']},
 	signatures: {label: 'Signature verification', page: 'Settings › Security', path: ['settings', 'security']},
-	vulnerabilities: {label: 'Vulnerability scan', page: 'Vulnerabilities', path: ['vulnerabilities']},
+	vulnerabilities: {label: 'Vulnerability scan', page: 'Settings › Security', path: ['settings', 'security']},
 	'version-retention': {label: 'Version retention', page: 'Settings › Repository cleanup', path: ['settings', 'cleanup']},
 	'oci-untagged-cleanup': {label: 'OCI untagged manifest cleanup', page: 'Settings › Repository cleanup', path: ['settings', 'cleanup']},
 	'remote-cache-expiry': {label: 'Remote cache expiry', page: 'Settings › Repository cleanup', path: ['settings', 'cleanup']},
