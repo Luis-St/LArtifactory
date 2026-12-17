@@ -1,5 +1,6 @@
 package net.luis.artifactory.repository;
 
+import net.luis.artifactory.auth.CredentialCipher;
 import net.luis.artifactory.database.Conditions;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
@@ -26,6 +27,7 @@ public class RepositoryService {
 	private static final int MAX_CACHE_ENTRIES = 10_000;
 	public static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}");
 	private final SqlDatabase database;
+	private final CredentialCipher credentials;
 	private final ArtifactService artifactService;
 	private final RepositorySettingsService settings;
 	private final DownloadStatisticsService downloads;
@@ -42,8 +44,9 @@ public class RepositoryService {
 	});
 	
 	public RepositoryService(@NonNull SqlDatabase database, @NonNull ArtifactService artifactService, @NonNull RepositorySettingsService settings, @NonNull DownloadStatisticsService downloads, @NonNull DocumentService documents,
-							 @NonNull SignatureService signatures) {
+							 @NonNull SignatureService signatures, @NonNull CredentialCipher credentials) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
+		this.credentials = Objects.requireNonNull(credentials, "Credential cipher must not be null");
 		this.artifactService = Objects.requireNonNull(artifactService, "Artifact service must not be null");
 		this.settings = Objects.requireNonNull(settings, "Repository settings must not be null");
 		this.downloads = Objects.requireNonNull(downloads, "Download statistics must not be null");
@@ -51,10 +54,29 @@ public class RepositoryService {
 		this.signatures = Objects.requireNonNull(signatures, "Signature service must not be null");
 	}
 	
+	/**
+	 * The row of the upstream configuration, with the trailing slash of the url removed and the password encrypted.<br>
+	 */
 	@NonNull
-	private static RemoteConfigEntity normalize(@NonNull RemoteConfigEntity remote) {
+	private RemoteConfigEntity normalize(@NonNull RemoteConfigEntity remote) {
 		String url = remote.url().endsWith("/") ? remote.url().substring(0, remote.url().length() - 1) : remote.url();
-		return new RemoteConfigEntity(remote.repository(), url, remote.cacheEnabled(), remote.username(), remote.password(), remote.upstreamKey());
+		return new RemoteConfigEntity(remote.repository(), url, remote.cacheEnabled(), remote.username(), this.credentials.seal(remote.password()), remote.upstreamKey());
+	}
+	
+	/**
+	 * Encrypts the upstream passwords that are still stored as plain text, those stored before the encryption was introduced and those of an imported backup.<br>
+	 *
+	 * @return The number of passwords that were encrypted
+	 */
+	public int sealCredentials() throws SqlException {
+		int sealed = 0;
+		for (RemoteConfigEntity remote : this.database.from(REMOTE_REPOSITORIES).select().fetch()) {
+			if (!this.credentials.isSealed(remote.password())) {
+				this.database.from(REMOTE_REPOSITORIES).update().set(REMOTE_PASSWORD, this.credentials.seal(remote.password())).where(Sql.equalTo(REMOTE_REPOSITORY, remote.repository())).execute();
+				sealed++;
+			}
+		}
+		return sealed;
 	}
 	
 	@NonNull
@@ -276,7 +298,8 @@ public class RepositoryService {
 	//region Remote (proxy) repositories
 	@Nullable
 	public RemoteConfigEntity remoteConfig(@NonNull String name) throws SqlException {
-		return this.database.from(REMOTE_REPOSITORIES).select().where(Sql.equalTo(REMOTE_REPOSITORY, name)).fetchOneOrNull();
+		RemoteConfigEntity stored = this.database.from(REMOTE_REPOSITORIES).select().where(Sql.equalTo(REMOTE_REPOSITORY, name)).fetchOneOrNull();
+		return stored == null ? null : new RemoteConfigEntity(stored.repository(), stored.url(), stored.cacheEnabled(), stored.username(), this.credentials.open(stored.password()), stored.upstreamKey());
 	}
 	
 	/**

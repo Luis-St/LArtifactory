@@ -76,6 +76,11 @@ public class OciHandler extends FormatHandler {
 	 */
 	private static final long MAX_MANIFEST_SIZE = 4 * 1024 * 1024;
 	private static final int MAX_UPLOAD_SESSIONS = 1024;
+	/**
+	 * The open upload sessions of one user, so a single user can not use up the sessions of the server.<br>
+	 * Docker pushes 5 layers of an image at once by default, this leaves room for many parallel pushes of one CI account.<br>
+	 */
+	private static final int MAX_UPLOAD_SESSIONS_PER_USER = 64;
 	private static final int DEFAULT_PAGE_SIZE = 1000;
 	/**
 	 * The tag list of an upstream is read in pages, a virtual repository merges at most this many pages per member.<br>
@@ -1254,6 +1259,10 @@ public class OciHandler extends FormatHandler {
 		this.pruneUploads();
 		if (this.uploads.size() >= MAX_UPLOAD_SESSIONS) {
 			throw error(429, "TOOMANYREQUESTS", "Too many concurrent uploads, try again later");
+		}
+		String owner = username(principal);
+		if (this.uploads.values().stream().filter(session -> Objects.equals(session.username, owner)).count() >= MAX_UPLOAD_SESSIONS_PER_USER) {
+			throw error(429, "TOOMANYREQUESTS", "Too many concurrent uploads of this user, finish or cancel some of them first");
 		}
 		String id = UUID.randomUUID().toString();
 		Path file = this.services.artifacts().blobStore().createTemporaryFile("oci-upload-");

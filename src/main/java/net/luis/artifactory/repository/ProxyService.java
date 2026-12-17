@@ -43,11 +43,20 @@ public class ProxyService {
 	private final long maxBytes;
 	
 	public ProxyService(long maxBytes) {
+		this(maxBytes, null);
+	}
+	
+	/**
+	 * @param upstreamProxy The http proxy of the upstream requests, null to connect directly.
+	 * The proxy of the JVM ({@code https.proxyHost}) is never used: a proxy resolves the host itself, so the {@link UpstreamPolicy} could not pin the checked addresses
+	 * and a configured proxy has to refuse internal addresses on its own
+	 */
+	public ProxyService(long maxBytes, @Nullable InetSocketAddress upstreamProxy) {
 		this.maxBytes = maxBytes;
 		// Redirects are followed by hand, so every hop is checked against the upstream policy and the credentials stay with the upstream
 		this.httpClient = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(10))
-			.proxy(ProxySelector.getDefault())
+			.proxy(upstreamProxy == null ? HttpClient.Builder.NO_PROXY : ProxySelector.of(upstreamProxy))
 			.followRedirects(HttpClient.Redirect.NEVER)
 			.build();
 	}

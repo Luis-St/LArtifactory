@@ -21,7 +21,7 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_MAX_UPLOAD_SIZE_MB`           | `1024`                                         | Maximum size of a single artifact                                                          |
 | `ARTIFACTORY_MAX_BUFFERED_UPLOAD_SIZE_MB`  | `256`                                          | Maximum size of an npm or Cargo publish request, these are parsed in memory                |
 | `ARTIFACTORY_ADMIN_USERNAME`               | `admin`                                        | Name of the initial administrator                                                          |
-| `ARTIFACTORY_ADMIN_PASSWORD`               | generated and logged on first start            | Password of the initial administrator (only used if no user exists yet)                    |
+| `ARTIFACTORY_ADMIN_PASSWORD`               | generated into `<storage>/initial-admin-password` | Password of the initial administrator (only used if no user exists yet)                 |
 | `ARTIFACTORY_LOGIN_MAX_FAILURES`           | `10`                                           | Failed password logins per client address and user before the login is locked              |
 | `ARTIFACTORY_LOGIN_LOCKOUT_MINUTES`        | `15`                                           | Duration of a login lockout                                                                |
 | `ARTIFACTORY_SESSION_HOURS`                | `12`                                           | Lifetime of a web ui session                                                               |
@@ -46,6 +46,7 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_AUDIT_RETENTION_DAYS`         | `365`                                          | Age after which audit log entries are deleted by the maintenance job, `0` keeps them       |
 | `ARTIFACTORY_BACKUP_PATH`                  | `<storage>/backups`                            | Directory of the backup archives, see [Backup and restore](#backup-and-restore)            |
 | `ARTIFACTORY_BACKUP_PASSPHRASE`            | scheduled backups not encrypted                | Passphrase of the scheduled backups, at least 12 characters                                |
+| `ARTIFACTORY_UPSTREAM_PROXY`               | direct connections                             | `host:port` of an http proxy for remote repositories, see [Remote and virtual package repositories](#remote-and-virtual-package-repositories) |
 | `ARTIFACTORY_DB_URL`                       | `jdbc:postgresql://localhost:5432/artifactory` | JDBC url                                                                                   |
 | `ARTIFACTORY_DB_USERNAME`                  | required (`artifactory` in the image)          | Database user                                                                              |
 | `ARTIFACTORY_DB_PASSWORD`                  | required                                       | Database password                                                                          |
@@ -70,10 +71,16 @@ The maintenance job removes such blobs in every storage location, temporary file
 audit log entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS`, the download statistics of deleted files, the stored signatures and signature results of deleted files,
 the integrity results of deleted files and blobs and the vulnerability results of deleted versions.
 It finds the orphaned blobs in the database without listing a location, the listing is left to the less frequent full sweep, see [Storage sweeps](#storage-sweeps).
-The database holds the upstream password of remote repositories and the signing secret of webhooks in plain text,
-because both are needed in plain form to authenticate to the upstream and to sign deliveries, so they can not be hashed like passwords and tokens.
-A database dump is therefore as sensitive as these credentials and has to be protected accordingly, and so is a full backup, see [Backup and restore](#backup-and-restore).
+The upstream password of remote repositories, the signing secret of webhooks and the secrets of sftp storage locations are needed in plain form to authenticate and to sign,
+so they can not be hashed like passwords and tokens.
+They are stored encrypted with AES-GCM under a key derived from the pepper, see [Passwords, two-factor authentication and recovery](#passwords-two-factor-authentication-and-recovery),
+because the pepper is kept out of the database and a database dump alone then does not expose the credentials for other systems.
+Credentials stored in plain text by an earlier version are encrypted on the next start.
+A full backup carries the pepper and is therefore as sensitive as the server itself, see [Backup and restore](#backup-and-restore).
 `GET /health` responds with `503` while the database is unreachable, so load balancers and orchestrators can detect it.
+Without `ARTIFACTORY_ADMIN_PASSWORD` the password of the initial administrator is generated into `initial-admin-password` in `ARTIFACTORY_STORAGE_PATH`, readable only by the owner,
+and not written to the log, because logs are often collected centrally and kept longer than the initial password stays unchanged.
+Change the password after the first sign in and delete the file.
 For production deployments, set a strong `ARTIFACTORY_ADMIN_PASSWORD` (user passwords created through the API must be at least 12 characters), a dedicated `ARTIFACTORY_DB_PASSWORD`, and leave `ARTIFACTORY_ENABLE_API_DOCS` disabled. Uploaded
 artifacts are always served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff` so they can not execute in the browser.
 
@@ -306,7 +313,7 @@ Two types of locations exist:
   The configuration holds host, port (default `22`, `23` for the sftp access of a Storage Box), username, a base directory relative to the directory the user starts in,
   a private key in the OpenSSH format (ed25519 recommended) and optionally its passphrase.
   The key is given as a file path on the server, the recommended way with a secret mounted read only, or inline,
-  then it is stored in the database in plain text like the upstream passwords, because it is needed in plain form to log in.
+  then it is stored in the database encrypted with the pepper like the upstream passwords, because it is needed in plain form to log in.
   Password authentication works as well but is discouraged, because a password can be guessed and is sent to the server, while a key never leaves the server.
   Secrets are write only, the api only returns whether they are configured, and an omitted or empty secret keeps the stored one on a change.
 
@@ -403,8 +410,11 @@ Every reader sees the known [vulnerabilities](#vulnerabilities) of the versions 
 Users with the `WRITE` level upload artifacts of every type without a client tool, see [Uploads of the web ui](#uploads-of-the-web-ui),
 promote versions between repositories, see [Promotion](#promotion), and read the README and LICENSE of a version on its page, see [README and LICENSE](#readme-and-license).
 Users sign in with their password or an access token, and without signing in the ui can be browsed as a guest, which shows the public repositories only.
-Signing in creates a session (`POST /api/session`) and only the session token is kept in the browser, never the password or the access token.
-With "keep me signed in" the session is kept in `localStorage`, otherwise in `sessionStorage`, and signing out revokes it on the server.
+Signing in creates a session (`POST /api/session`), which the server sets as an `HttpOnly` cookie, so no script of the page can read it, never the password or the access token.
+With "keep me signed in" the cookie lasts as long as the session, otherwise it ends with the browser, and signing out revokes the session on the server and removes the cookie.
+The cookie is `SameSite=Strict` and only authenticates a request that also carries `X-Requested-With: XMLHttpRequest`,
+because another site can not send that header without a cors preflight, which the server never allows, so a forged request of another site stays anonymous.
+Other clients get the session token in the response and send it as `Authorization: Bearer`, they never receive the cookie.
 A session created with an access token has the level of the token, ends when the token expires or is revoked and never grants administration,
 because the token it was exchanged for does not grant it either.
 Counts, sizes, the package list, the search and the folders of the file browser are computed and paged by the server,
@@ -526,13 +536,18 @@ the flat container of a NuGet feed for a version it lists, and the `dl` template
 A client can therefore not make the server fetch an arbitrary url.
 The links may point to another host, pypi.org links files on `files.pythonhosted.org` and crates.io downloads from `static.crates.io`,
 so links and redirects to other hosts are followed,
-but a host other than the upstream host may only resolve to an internal address (loopback, private, link local such as a cloud metadata service, unique local or carrier grade NAT) if the upstream host does as well.
+but a host other than the upstream host may only resolve to an internal address (loopback, private, link local such as a cloud metadata service, unique local, carrier grade NAT or a reserved range) if the upstream host does as well.
+An IPv6 address that embeds an IPv4 address (NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-mapped and IPv4-compatible) counts as the embedded address,
+because a NAT64 gateway or a 6to4 relay would otherwise forward `64:ff9b::a9fe:a9fe` to the cloud metadata service `169.254.169.254`.
 An upstream inside the network is trusted to link other internal hosts, a public upstream is not, which prevents server side request forgery through a public index.
 The connection to a host that passed the check for a public upstream uses the addresses of the check for a minute,
 because a host could otherwise answer the check with a public address and the connection with an internal one (DNS rebinding).
 Only such public addresses are pinned, a refused check pins nothing, so a parallel request can never connect to an address another check refused.
 The JVM therefore caches no DNS answers, a cached answer would take the place of the pinned addresses.
 Redirects from https to http are not followed.
+Remote repositories ignore the proxy settings of the JVM (`https.proxyHost`), because a proxy resolves the host itself and the pinned addresses would not be used.
+Where the internet is only reachable through a proxy, set `ARTIFACTORY_UPSTREAM_PROXY` to its `host:port`,
+the proxy then has to refuse internal addresses itself, and the server logs a warning on startup as a reminder.
 The upstream credentials are only sent to the scheme, host and port of the upstream url, because a file host or a redirect target must not learn them.
 An artifact has to match the checksum its metadata declares (the `integrity` or `shasum` of npm, the hash of a PyPI link, the `cksum` of a Cargo index line),
 otherwise it is rejected with `502 Bad Gateway` and not cached, because a changed artifact behind an unchanged checksum is either corrupt or tampered with.
@@ -1052,12 +1067,14 @@ a digest from a build log of another image is answered like an unknown blob.
 Deleting a manifest removes its tags, its layers stay until the maintenance job removes blobs no manifest references once they are older than a day.
 The age protects a push in progress, which uploads all blobs before its manifest.
 Chunked uploads are kept in memory and in a temporary file, an upload interrupted by a restart of the server has to be started again.
+The server keeps at most 1024 open uploads and one user at most 64 of them, so a single account can not block the pushes of everyone else.
 A blob that a manifest still references can not be deleted (`409`), because the image would be broken while its manifest is still served.
 
 The registry uses the token flow of the distribution spec: an anonymous request is answered with a `Bearer` challenge pointing to `{base}/v2/token`.
 A `Basic` challenge does not work, the Docker engine then aborts every request without stored credentials, so an anonymous pull from a `publicRead` repository would fail.
 Without credentials the token endpoint hands out an anonymous token, which reads public repositories.
 With credentials it returns the access token itself or, for a password, a session that is valid for one hour, so the password is never sent again.
+A user keeps at most 50 of these sessions, the oldest are deleted, because the Docker engine requests a new token for every pull and push and the sessions table would otherwise grow without bound.
 That session grants repository access like a token of the `DELETE` level but no administration,
 because a credential stored by the Docker engine should not be able to manage the server.
 Basic auth on the api endpoints keeps working for clients such as `curl`.
@@ -1281,7 +1298,8 @@ so the result does not depend on files the caller can not even see, and `DELETE 
   The salt makes equal passwords hash differently, and the pepper is kept out of the database,
   so a database dump alone is not enough to guess passwords offline.
   Without `ARTIFACTORY_PASSWORD_PEPPER` the server generates one into `pepper` in `ARTIFACTORY_STORAGE_PATH` on the first start.
-  Back the pepper up separately from the database, because without it no password, recovery code or authenticator secret verifies.
+  The pepper also encrypts the stored upstream passwords, webhook secrets and sftp secrets.
+  Back the pepper up separately from the database, because without it no password, recovery code or authenticator secret verifies and no stored credential can be decrypted.
   To move a generated pepper into the environment, set `ARTIFACTORY_PASSWORD_PEPPER` to `base64:` followed by the content of that file,
   because the prefix decodes the value like the file, so it stays the same pepper even after the file is lost.
   Without the prefix a configured pepper is used as plain text, so a plain pepper that happens to be valid base64 keeps working.
@@ -1631,6 +1649,8 @@ A single GCM operation over the whole archive would have to be buffered complete
 and the number of each segment and a flag on the last one are part of the nonce, so reordered, dropped or truncated segments are rejected.
 The passphrase is never stored, an import of an encrypted archive needs it again, and a lost passphrase can not be recovered.
 An unencrypted full backup is as sensitive as the server itself, because the pepper and the upstream passwords are in it in plain form.
+The archive carries the upstream passwords and webhook secrets decrypted, and an import encrypts them with the pepper of the importing server,
+because an import of repositories into another server could not decrypt them with a pepper it does not have.
 A full backup without passphrase is therefore only written with `"confirmUnencrypted": true`, so it is never written by accident.
 
 ### Upload and import
@@ -1739,6 +1759,7 @@ curl -u admin:password -X POST https://repo.example.com/api/backups/20261215-120
 `./gradlew compileJava` also regenerates `openapi.json` from the `@OpenApi` annotations.
 The GitHub workflow in `.github/workflows/build.yml` runs the type check of the ui and all tests on every push and pull request.
 The integration tests start the server against a PostgreSQL container with Testcontainers and are skipped if no docker daemon is available.
+`docker-compose.db.yml` starts the development database with the fixed password `artifactory` and publishes it on `127.0.0.1` only, because other hosts of the network must not reach it.
 Swagger UI is served at `/swagger`, the health endpoints below are served at `/health`.
 
 ### Health probes

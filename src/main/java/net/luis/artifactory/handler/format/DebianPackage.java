@@ -121,6 +121,7 @@ public final class DebianPackage {
 			case "control.tar", "data.tar" -> member;
 			case "control.tar.gz", "data.tar.gz" -> new GZIPInputStream(member);
 			case "control.tar.xz", "data.tar.xz" -> new XZInputStream(member, XZ_MEMORY_LIMIT_KIB);
+			// The decoder bounds its window buffer to 8 MiB and one block, whatever window size the frame declares, so it needs no memory limit like xz
 			case "control.tar.zst", "data.tar.zst" -> new ZstdInputStream(member);
 			default -> throw new InvalidPackageException("Unsupported archive compression: " + name);
 		};

@@ -1,6 +1,7 @@
 package net.luis.artifactory.backup;
 
 import net.luis.artifactory.Application;
+import net.luis.artifactory.auth.CredentialCipher;
 import net.luis.artifactory.auth.Pepper;
 import net.luis.artifactory.database.Migrations;
 import net.luis.artifactory.repository.SigningKey;
@@ -53,16 +54,22 @@ final class BackupExporter {
 	 * Space an export leaves free on the disk of the backup directory, the same reserve as an upload, so a backup never fills the disk the server writes to.<br>
 	 */
 	static final long SPACE_RESERVE = 256L * 1024 * 1024;
+	/**
+	 * The column of each table that holds an encrypted credential.<br>
+	 */
+	private static final Map<String, String> CREDENTIAL_COLUMNS = Map.of("remote_repositories", "password", "webhooks", "secret");
 	private final SqlDatabase database;
 	private final BlobStore blobs;
 	private final Pepper pepper;
 	private final SigningKeys signingKeys;
+	private final CredentialCipher credentials;
 
 	BackupExporter(@NonNull SqlDatabase database, @NonNull BlobStore blobs, @NonNull Pepper pepper, @NonNull SigningKeys signingKeys) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.blobs = Objects.requireNonNull(blobs, "Blob store must not be null");
 		this.pepper = Objects.requireNonNull(pepper, "Pepper must not be null");
 		this.signingKeys = Objects.requireNonNull(signingKeys, "Signing keys must not be null");
+		this.credentials = CredentialCipher.of(pepper);
 	}
 
 	/**
@@ -305,6 +312,11 @@ final class BackupExporter {
 			try (ResultSet result = statement.executeQuery()) {
 				while (result.next()) {
 					ObjectNode row = BackupRows.read(result);
+					// The credentials are encrypted with the pepper of this server, the archive carries them decrypted, so an import on another server can encrypt them with its own
+					String secretColumn = CREDENTIAL_COLUMNS.get(table.name());
+					if (secretColumn != null && row.hasNonNull(secretColumn)) {
+						row.put(secretColumn, this.credentials.open(row.get(secretColumn).asString()));
+					}
 					if (stripPasswords != null && row.hasNonNull("password")) {
 						row.putNull("password");
 						stripPasswords.add("The upstream password of the remote repository " + row.path("repository").asString("") + " was left out of the archive, it is not encrypted, "

@@ -4,6 +4,7 @@ import net.luis.artifactory.auth.Pepper;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -36,7 +37,8 @@ public record ServerConfig(
 	@Nullable String mavenSigningKey,
 	@Nullable String mavenSigningPassphrase,
 	@NonNull Path backupPath,
-	@Nullable String backupPassphrase
+	@Nullable String backupPassphrase,
+	@Nullable String upstreamProxy
 ) {
 	
 	/**
@@ -97,6 +99,14 @@ public record ServerConfig(
 		if (backupPassphrase != null && backupPassphrase.length() < MIN_BACKUP_PASSPHRASE_LENGTH) {
 			throw new ConfigException(EnvKeys.BACKUP_PASSPHRASE + " must have at least " + MIN_BACKUP_PASSPHRASE_LENGTH + " characters");
 		}
+		if (upstreamProxy != null && !upstreamProxy.isBlank()) {
+			upstreamProxy = upstreamProxy.strip();
+			if (upstreamProxyAddress(upstreamProxy) == null) {
+				throw new ConfigException(EnvKeys.UPSTREAM_PROXY + " must be host:port, got: " + upstreamProxy);
+			}
+		} else {
+			upstreamProxy = null;
+		}
 		if (baseUrl != null) {
 			baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
 		}
@@ -136,8 +146,32 @@ public record ServerConfig(
 			env.optional(EnvKeys.MAVEN_SIGNING_KEY),
 			env.optional(EnvKeys.MAVEN_SIGNING_PASSPHRASE),
 			backupPath == null ? storagePath.resolve("backups") : Path.of(backupPath).toAbsolutePath(),
-			env.optional(EnvKeys.BACKUP_PASSPHRASE)
+			env.optional(EnvKeys.BACKUP_PASSPHRASE),
+			env.optional(EnvKeys.UPSTREAM_PROXY)
 		);
+	}
+	
+	/**
+	 * Parses the http proxy of the remote repositories, {@code host:port}.<br>
+	 *
+	 * @return The unresolved address, null if the value is no valid {@code host:port}
+	 */
+	@Nullable
+	public static InetSocketAddress upstreamProxyAddress(@NonNull String value) {
+		int colon = value.lastIndexOf(':');
+		if (colon <= 0 || colon == value.length() - 1) {
+			return null;
+		}
+		String host = value.substring(0, colon);
+		if (host.startsWith("[") && host.endsWith("]")) {
+			host = host.substring(1, host.length() - 1);
+		}
+		try {
+			int port = Integer.parseInt(value.substring(colon + 1));
+			return port < 1 || port > 65535 || host.isBlank() ? null : InetSocketAddress.createUnresolved(host, port);
+		} catch (NumberFormatException e) {
+			return null;
+		}
 	}
 	
 	@NonNull

@@ -247,6 +247,67 @@ class ApplicationIntegrationTest {
 	}
 	
 	@Test
+	void webUiSessionIsHttpOnlyCookie() throws Exception {
+		Map<String, String> ui = Map.of("X-Requested-With", "XMLHttpRequest");
+		HttpResponse<String> created = this.sendWith("POST", "/api/session", basic("dev", "developer-pass-1"), "{\"remember\":true}", ui);
+		assertEquals(201, created.statusCode(), created.body());
+		assertTrue(Json.parse(created.body()).get("token").isNull(), "the web ui never sees the session token");
+		String setCookie = created.headers().firstValue("Set-Cookie").orElseThrow();
+		assertTrue(setCookie.startsWith("las_session=las_"), setCookie);
+		assertTrue(setCookie.contains("HttpOnly") && setCookie.contains("SameSite=Strict") && setCookie.contains("Path=/") && setCookie.contains("Max-Age="), setCookie);
+		String cookie = setCookie.substring(0, setCookie.indexOf(';'));
+		
+		Map<String, String> withCookie = Map.of("X-Requested-With", "XMLHttpRequest", "Cookie", cookie);
+		HttpResponse<String> me = this.sendWith("GET", "/api/me", null, null, withCookie);
+		assertEquals(200, me.statusCode(), me.body());
+		assertEquals("dev", Json.parse(me.body()).get("username").asString());
+		assertEquals(401, this.sendWith("GET", "/api/me", null, null, Map.of("Cookie", cookie)).statusCode(), "without the header of the web ui the cookie is ignored (CSRF)");
+		
+		HttpResponse<String> deleted = this.sendWith("DELETE", "/api/session", null, null, withCookie);
+		assertEquals(204, deleted.statusCode());
+		assertTrue(deleted.headers().firstValue("Set-Cookie").orElseThrow().contains("Max-Age=0"));
+		HttpResponse<String> expired = this.sendWith("GET", "/api/me", null, null, withCookie);
+		assertEquals(401, expired.statusCode(), "a revoked session cookie is anonymous");
+		assertTrue(expired.headers().firstValue("Set-Cookie").orElseThrow().contains("Max-Age=0"), "a revoked session cookie is removed");
+		
+		HttpResponse<String> api = this.send("POST", "/api/session", basic("dev", "developer-pass-1"), "{}");
+		assertTrue(Json.parse(api.body()).get("token").asString().startsWith("las_"), "other clients still get the token");
+		assertTrue(api.headers().firstValue("Set-Cookie").isEmpty());
+	}
+	
+	@Test
+	void credentialsAreEncryptedAtRest() throws Exception {
+		String admin = basic("admin", ADMIN_PASSWORD);
+		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"encrypted-remote\",\"type\":\"generic\",\"remote\":{\"url\":\"https://example.com/files\",\"username\":\"user\",\"password\":\"upstream-secret-1\"}}").statusCode());
+		assertEquals(201, this.send("POST", "/api/webhooks", admin, "{\"url\":\"https://example.com/hook\",\"secret\":\"webhook-secret-1\"}").statusCode());
+		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+			try (ResultSet result = connection.createStatement().executeQuery("SELECT password FROM remote_repositories WHERE repository = 'encrypted-remote'")) {
+				assertTrue(result.next());
+				assertTrue(result.getString(1).startsWith("v1:") && !result.getString(1).contains("upstream-secret-1"), result.getString(1));
+			}
+			try (ResultSet result = connection.createStatement().executeQuery("SELECT secret FROM webhooks WHERE url = 'https://example.com/hook'")) {
+				assertTrue(result.next());
+				assertTrue(result.getString(1).startsWith("v1:") && !result.getString(1).contains("webhook-secret-1"), result.getString(1));
+			}
+		}
+		assertEquals("upstream-secret-1", this.server.services().repositories().remoteConfig("encrypted-remote").password());
+		assertEquals(0, this.server.services().repositories().sealCredentials(), "nothing is left to encrypt");
+	}
+	
+	@Test
+	void registrySessionsAreBounded() throws Exception {
+		this.send("POST", "/api/users", basic("admin", ADMIN_PASSWORD), "{\"username\":\"registry\",\"password\":\"registry-pass-1\"}");
+		for (int i = 0; i < 55; i++) {
+			assertEquals(200, this.send("GET", "/v2/token?service=LArtifactory", basic("registry", "registry-pass-1"), null).statusCode());
+		}
+		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+			 ResultSet result = connection.createStatement().executeQuery("SELECT count(*) FROM sessions WHERE username = 'registry'")) {
+			assertTrue(result.next());
+			assertEquals(50, result.getInt(1));
+		}
+	}
+	
+	@Test
 	void tokensCanNotManageTokens() throws Exception {
 		String token = this.createToken(basic("dev", "developer-pass-1"));
 		assertEquals(403, this.send("POST", "/api/tokens", basic("__token__", token), "{\"name\":\"forever\"}").statusCode());
@@ -1148,6 +1209,19 @@ class ApplicationIntegrationTest {
 		if (body != null) {
 			builder.header("Content-Type", "application/json");
 		}
+		return this.client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+	}
+	
+	private HttpResponse<String> sendWith(String method, String path, String authorization, String body, Map<String, String> headers) throws IOException, InterruptedException {
+		HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(this.base + path))
+			.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+		if (authorization != null) {
+			builder.header("Authorization", authorization);
+		}
+		if (body != null) {
+			builder.header("Content-Type", "application/json");
+		}
+		headers.forEach(builder::header);
 		return this.client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
 	}
 	

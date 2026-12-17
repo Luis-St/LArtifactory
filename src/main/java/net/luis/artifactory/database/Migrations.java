@@ -488,6 +488,14 @@ public final class Migrations {
 			builder.dropTable(OSV_VULNERABILITIES);
 			builder.dropTable(INTEGRITY_PROBLEMS);
 			builder.dropTable(BLOB_CHECKS);
+		}),
+		migration(Version.of(2, 12, 0), "Room for the encrypted upstream passwords and webhook secrets", (builder, _) -> {
+			// The credentials are stored encrypted, which makes them longer than the plain values the columns were sized for
+			builder.alterColumn(REMOTE_PASSWORD, alter -> alter.setType(SqlTypes.TEXT));
+			builder.alterColumn(WEBHOOK_SECRET, alter -> alter.setType(SqlTypes.TEXT));
+		}, (builder, _) -> {
+			builder.alterColumn(REMOTE_PASSWORD, alter -> alter.setType(SqlTypes.STRING.configure(SqlParameter.length(512))));
+			builder.alterColumn(WEBHOOK_SECRET, alter -> alter.setType(SqlTypes.STRING.configure(SqlParameter.length(256))));
 		})
 	);
 	

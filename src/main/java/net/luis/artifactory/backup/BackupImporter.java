@@ -10,6 +10,7 @@ import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.settings.SettingsService;
 import net.luis.artifactory.storage.BlobStore;
+import net.luis.artifactory.storage.StorageService;
 import net.luis.artifactory.storage.StoredBlob;
 import net.luis.artifactory.util.Json;
 import net.luis.artifactory.util.TarReader;
@@ -68,9 +69,13 @@ final class BackupImporter {
 	private final SigningKeys signingKeys;
 	private final SettingsService settings;
 	private final AuthService auth;
+	private final StorageService storage;
+	private final WebhookService webhooks;
 
 	BackupImporter(@NonNull ServerConfig config, @NonNull SqlDatabase database, @NonNull ArtifactService artifacts, @NonNull RepositoryService repositories, @NonNull Pepper pepper, @NonNull SigningKeys signingKeys,
-				   @NonNull SettingsService settings, @NonNull AuthService auth) {
+				   @NonNull SettingsService settings, @NonNull AuthService auth, @NonNull StorageService storage, @NonNull WebhookService webhooks) {
+		this.storage = Objects.requireNonNull(storage, "Storage service must not be null");
+		this.webhooks = Objects.requireNonNull(webhooks, "Webhook service must not be null");
 		this.config = Objects.requireNonNull(config, "Config must not be null");
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.artifacts = Objects.requireNonNull(artifacts, "Artifact service must not be null");
@@ -707,6 +712,8 @@ final class BackupImporter {
 				if (!this.pepper.matches(secret)) {
 					try {
 						this.pepper.replace(secret, this.config.storagePath());
+						// The storage locations are not part of the backup, their secrets were encrypted with the replaced pepper
+						this.storage.resealCredentials();
 					} catch (IOException e) {
 						LOGGER.error("Failed to store the restored password pepper", e);
 						warnings.add("The password pepper of the backup could not be stored, the restored passwords do not verify until it is configured with " + EnvKeys.PASSWORD_PEPPER + ": " + e.getMessage());
@@ -714,6 +721,9 @@ final class BackupImporter {
 				}
 			}
 		}
+		// The archive carries the upstream passwords and webhook secrets decrypted, they are encrypted with the pepper of this server
+		this.repositories.sealCredentials();
+		this.webhooks.sealCredentials();
 		return new Result(manifest, plan.outcomes(), rows, stored, present);
 	}
 

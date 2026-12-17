@@ -63,6 +63,30 @@ class UpstreamPolicyTest {
 	}
 	
 	@Test
+	void reservedAddresses() throws Exception {
+		for (String address : new String[] { "192.0.0.8", "198.18.0.1", "198.19.255.255", "240.0.0.1", "255.255.255.255" }) {
+			assertTrue(UpstreamPolicy.isInternal(InetAddress.getByName(address)), address);
+		}
+		for (String address : new String[] { "192.0.2.1", "198.17.255.255", "198.20.0.1", "223.255.255.255" }) {
+			assertFalse(UpstreamPolicy.isInternal(InetAddress.getByName(address)), address);
+		}
+	}
+	
+	@Test
+	void embeddedIpv4Addresses() throws Exception {
+		// NAT64, 6to4, IPv4-compatible and the local use NAT64 prefix reach the embedded address through a gateway
+		for (String address : new String[] { "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "2002:a00:1::1", "2002:a9fe:a9fe::", "::a00:1", "64:ff9b:1::808:808" }) {
+			assertTrue(UpstreamPolicy.isInternal(InetAddress.getByName(address)), address);
+		}
+		for (String address : new String[] { "64:ff9b::808:808", "2002:808:808::1", "::808:808" }) {
+			assertFalse(UpstreamPolicy.isInternal(InetAddress.getByName(address)), address);
+		}
+		// An IPv4-mapped address built from bytes stays an IPv6 address
+		byte[] mapped = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xFF, (byte) 0xFF, 10, 0, 0, 1 };
+		assertTrue(UpstreamPolicy.isInternal(java.net.Inet6Address.getByAddress(null, mapped, -1)));
+	}
+	
+	@Test
 	void publicUpstreamCanNotLinkInternalHosts() throws Exception {
 		InetAddress[] upstream = addresses("151.101.0.223");
 		assertTrue(UpstreamPolicy.allows(upstream, addresses("151.101.64.223")), "a public file host");

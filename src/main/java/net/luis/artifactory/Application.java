@@ -45,6 +45,7 @@ import org.slf4j.*;
 import tools.jackson.core.JacksonException;
 
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -107,19 +108,21 @@ public class Application {
 		databaseProvider.initialize();
 		SqlDatabase database = databaseProvider.getDatabase();
 		
+		// The pepper encrypts the stored credentials, the storage locations need it to read theirs
+		Pepper pepper = Pepper.load(serverConfig.passwordPepper(), serverConfig.storagePath());
+		CredentialCipher credentials = CredentialCipher.of(pepper);
 		SettingsService settings = new SettingsService(database);
 		settings.load();
 		settings.register(StorageService.TEMP_CLEAR_MIN_AGE);
 		settings.register(SftpStorageBackend.MAX_CHANNELS);
 		StorageService storage = new StorageService(database, serverConfig.storagePath(), sftp -> new SftpStorageBackend(sftp, SftpStorageBackend.DEFAULT_TIMEOUT,
-			() -> Objects.requireNonNullElse(settings.get(SftpStorageBackend.MAX_CHANNELS), (long) SftpStorageBackend.DEFAULT_MAX_CHANNELS).intValue()));
+			() -> Objects.requireNonNullElse(settings.get(SftpStorageBackend.MAX_CHANNELS), (long) SftpStorageBackend.DEFAULT_MAX_CHANNELS).intValue()), credentials);
 		storage.load();
 		storage.checkLocalMarkers();
 		BlobStore blobStore = new BlobStore(new DatabaseBlobIndex(database), storage, serverConfig.tempPath(), serverConfig.maxUploadSize(), ORPHAN_GRACE_PERIOD);
-		Pepper pepper = Pepper.load(serverConfig.passwordPepper(), serverConfig.storagePath());
 		UserService userService = new UserService(database, new PasswordHasher(pepper));
-		userService.bootstrapAdmin(serverConfig.adminUsername(), serverConfig.adminPassword());
-		WebhookService webhookService = new WebhookService(database);
+		userService.bootstrapAdmin(serverConfig.adminUsername(), serverConfig.adminPassword(), serverConfig.storagePath());
+		WebhookService webhookService = new WebhookService(database, credentials);
 		AuditService auditService = new AuditService(database);
 		StorageMigrationService storageMigrations = new StorageMigrationService(database, storage, blobStore, settings, ORPHAN_GRACE_PERIOD);
 		StorageSweepService storageSweeps = new StorageSweepService(database, storage, blobStore, settings);
@@ -129,7 +132,11 @@ public class Application {
 		TokenUsageService tokenUsageService = new TokenUsageService(userService);
 		DocumentService documents = new DocumentService(database);
 		SignatureService signatures = new SignatureService(database, repositorySettings, new TrustedKeyService(database), blobStore);
-		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads, documents, signatures);
+		RepositoryService repositoryService = new RepositoryService(database, artifactService, repositorySettings, downloads, documents, signatures, credentials);
+		int sealed = repositoryService.sealCredentials() + webhookService.sealCredentials();
+		if (sealed > 0) {
+			LOGGER.info("Encrypted {} upstream passwords and webhook secrets that were stored as plain text", sealed);
+		}
 		int backfilled = repositoryService.backfillKinds();
 		if (backfilled > 0) {
 			LOGGER.info("Stored the class of {} existing repositories", backfilled);
@@ -137,12 +144,17 @@ public class Application {
 		PermissionService permissionService = new PermissionService(database);
 		AuthService authService = new AuthService(userService, permissionService, tokenUsageService, serverConfig, auditService);
 		PackageService packageService = new PackageService(database);
-		ProxyService proxyService = new ProxyService(serverConfig.maxUploadSize());
+		InetSocketAddress upstreamProxy = serverConfig.upstreamProxy() == null ? null : ServerConfig.upstreamProxyAddress(serverConfig.upstreamProxy());
+		if (upstreamProxy != null) {
+			LOGGER.warn("Remote repositories connect through the proxy {}, it resolves the hosts itself, so it has to refuse internal addresses, the server can not pin the addresses it checked",
+				serverConfig.upstreamProxy());
+		}
+		ProxyService proxyService = new ProxyService(serverConfig.maxUploadSize(), upstreamProxy);
 		JobScheduler scheduler = new JobScheduler(database, settings, repositorySettings, repositoryService);
 		IntegrityService integrity = new IntegrityService(database, artifactService, packageService, repositoryService, proxyService, auditService, webhookService, settings, repositorySettings);
 		VulnerabilityService vulnerabilities = new VulnerabilityService(database, settings, repositorySettings, packageService, artifactService, repositoryService, webhookService, scheduler);
 		SigningKeys signingKeys = new SigningKeys(serverConfig);
-		BackupService backups = new BackupService(serverConfig, database, artifactService, repositoryService, pepper, signingKeys, settings, authService, auditService);
+		BackupService backups = new BackupService(serverConfig, database, artifactService, repositoryService, pepper, signingKeys, settings, authService, auditService, storage, webhookService);
 		Services services = new Services(
 			serverConfig,
 			userService,

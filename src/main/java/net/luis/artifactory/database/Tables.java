@@ -111,7 +111,7 @@ public final class Tables {
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_URL = REMOTE_REPOSITORIES.column("url", SqlTypes.STRING.configure(SqlParameter.length(1024)), RemoteConfigEntity::url, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RemoteConfigEntity, Boolean> REMOTE_CACHE_ENABLED = REMOTE_REPOSITORIES.column("cache_enabled", SqlTypes.BOOLEAN, RemoteConfigEntity::cacheEnabled, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_USERNAME = REMOTE_REPOSITORIES.column("username", SqlTypes.STRING.configure(SqlParameter.length(256)), RemoteConfigEntity::username);
-	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_PASSWORD = REMOTE_REPOSITORIES.column("password", SqlTypes.STRING.configure(SqlParameter.length(512)), RemoteConfigEntity::password);
+	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_PASSWORD = REMOTE_REPOSITORIES.column("password", SqlTypes.TEXT, RemoteConfigEntity::password);
 	public static final SqlColumn<RemoteConfigEntity, String> REMOTE_UPSTREAM_KEY = REMOTE_REPOSITORIES.column("upstream_key", SqlTypes.TEXT, RemoteConfigEntity::upstreamKey);
 	
 	public static final SqlTable<RemoteMetadataEntity> REMOTE_METADATA = SqlTable.create(RemoteMetadataEntity.class, "remote_metadata");
@@ -135,7 +135,7 @@ public final class Tables {
 	public static final SqlColumn<WebhookEntity, String> WEBHOOK_ID = WEBHOOKS.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), WebhookEntity::id, col -> col.primaryKey().notNull());
 	public static final SqlColumn<WebhookEntity, String> WEBHOOK_REPOSITORY = WEBHOOKS.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), WebhookEntity::repository);
 	public static final SqlColumn<WebhookEntity, String> WEBHOOK_URL = WEBHOOKS.column("url", SqlTypes.STRING.configure(SqlParameter.length(1024)), WebhookEntity::url, SqlColumnBuilder::notNull);
-	public static final SqlColumn<WebhookEntity, String> WEBHOOK_SECRET = WEBHOOKS.column("secret", SqlTypes.STRING.configure(SqlParameter.length(256)), WebhookEntity::secret);
+	public static final SqlColumn<WebhookEntity, String> WEBHOOK_SECRET = WEBHOOKS.column("secret", SqlTypes.TEXT, WebhookEntity::secret);
 	public static final SqlColumn<WebhookEntity, String> WEBHOOK_EVENTS = WEBHOOKS.column("events", SqlTypes.TEXT, WebhookEntity::events);
 	public static final SqlColumn<WebhookEntity, Boolean> WEBHOOK_ACTIVE = WEBHOOKS.column("active", SqlTypes.BOOLEAN, WebhookEntity::active, SqlColumnBuilder::notNull);
 	public static final SqlColumn<WebhookEntity, Instant> WEBHOOK_CREATED_AT = WEBHOOKS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), WebhookEntity::createdAt, SqlColumnBuilder::notNull);

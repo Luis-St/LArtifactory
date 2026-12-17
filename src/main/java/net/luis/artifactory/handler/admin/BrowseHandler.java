@@ -11,6 +11,7 @@ import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.response.*;
 import net.luis.artifactory.handler.format.PackageDocuments;
 import net.luis.artifactory.http.HttpError;
+import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.vulnerability.VulnerabilityService;
 import net.luis.utils.io.database.Sql;
@@ -654,11 +655,47 @@ public class BrowseHandler {
 		Principal principal = this.services.auth().requireAuthenticated(ctx, "Basic realm=\"artifactory\"");
 		DownloadRequest request = ctx.bodyAsClass(DownloadRequest.class);
 		String path = request.path();
-		if (path == null || !path.startsWith("/") || path.startsWith("/api/") && !(principal.isAdmin() && BACKUP_DOWNLOAD.matcher(path).matches()) || path.contains("?") || path.length() > 4096) {
+		if (path == null || !path.startsWith("/") || path.contains("?") || path.contains("#") || path.length() > 4096 || !isNormalized(path)) {
+			throw HttpError.badRequest("path must be the absolute path of a download");
+		}
+		if (isApi(path) && !(principal.isAdmin() && BACKUP_DOWNLOAD.matcher(path).matches())) {
 			throw HttpError.badRequest("path must be the absolute path of a download");
 		}
 		String ticket = this.services.auth().createTicket(principal, path);
 		ctx.status(201).json(new DownloadResponse(path + "?" + net.luis.artifactory.auth.AuthService.TICKET_PARAMETER + "=" + ticket));
+	}
+	
+	/**
+	 * Whether a raw path has no empty segment and no {@code .} or {@code ..} segment, also not percent-encoded or behind an encoded slash, and no path parameter.<br>
+	 * The ticket is checked against the raw path but the server routes the normalized one, {@code /ui/../api/me} would otherwise pass the check of the management api.
+	 * An encoded slash itself is allowed, npm sends scoped package names with one.<br>
+	 */
+	static boolean isNormalized(@NonNull String path) {
+		for (String segment : path.substring(1).split("/", -1)) {
+			String decoded;
+			try {
+				decoded = Requests.decode(segment);
+			} catch (IllegalArgumentException e) {
+				return false;
+			}
+			if (decoded.isEmpty() || decoded.indexOf(';') >= 0) {
+				return false;
+			}
+			for (String part : decoded.split("[/\\\\]", -1)) {
+				if (".".equals(part) || "..".equals(part)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+	
+	/**
+	 * Whether the path names the management api, compared on the decoded first segment and without case.<br>
+	 */
+	static boolean isApi(@NonNull String path) {
+		String first = Requests.decode(path.substring(1).split("/", 2)[0]);
+		return first.split("[/\\\\]", 2)[0].equalsIgnoreCase("api");
 	}
 	
 	/**

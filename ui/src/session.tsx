@@ -1,5 +1,5 @@
 import {createContext, type ReactNode, useCallback, useContext, useEffect, useState} from 'react';
-import {api, ApiError, hasAuthorization, hasSession, onUnauthorized, setAuthorization} from './api';
+import {api, ApiError, hasSession, onUnauthorized, setSignedIn} from './api';
 import type {MfaChallenge, MfaMethod, Principal} from './types';
 
 interface Session {
@@ -58,8 +58,8 @@ function storeGuest(value: boolean): void {
 
 export function SessionProvider({children}: { children: (state: { ready: boolean; principal: Principal | null; guest: boolean; unreachable: Error | null; retry: () => void }) => ReactNode }) {
 	const [principal, setPrincipal] = useState<Principal | null>(null);
-	const [guest, setGuest] = useState(() => !hasAuthorization() && readGuest());
-	const [ready, setReady] = useState(!hasAuthorization());
+	const [guest, setGuest] = useState(() => !hasSession() && readGuest());
+	const [ready, setReady] = useState(!hasSession());
 	// Set while the stored session could not be checked because the server is unreachable or failing, the session is kept for a retry
 	const [unreachable, setUnreachable] = useState<Error | null>(null);
 	const [attempt, setAttempt] = useState(0);
@@ -73,18 +73,18 @@ export function SessionProvider({children}: { children: (state: { ready: boolean
 	}, []);
 	
 	const logout = useCallback(() => {
-		if (hasSession()) {
-			// Revoke the session on the server, signing out locally does not wait for it
-			api.deleteSession().catch(() => undefined);
-		}
-		setAuthorization(null);
+		// Revoke the session and remove its cookie, the page can not see whether a cookie exists, signing out locally does not wait for it
+		api.deleteSession().catch(() => undefined);
+		setSignedIn(false);
 		setPrincipal(null);
 		storeGuest(false);
 		setGuest(false);
 	}, []);
 	
 	const continueAsGuest = useCallback(() => {
-		setAuthorization(null);
+		// A leftover session cookie would otherwise authenticate the guest
+		api.deleteSession().catch(() => undefined);
+		setSignedIn(false);
 		storeGuest(true);
 		setGuest(true);
 	}, []);
@@ -97,7 +97,7 @@ export function SessionProvider({children}: { children: (state: { ready: boolean
 	}, [logout, notify]);
 	
 	useEffect(() => {
-		if (!hasAuthorization()) {
+		if (!hasSession()) {
 			return;
 		}
 		setReady(false);
@@ -110,7 +110,7 @@ export function SessionProvider({children}: { children: (state: { ready: boolean
 			error => {
 				// Only a rejected session signs out, a restarting or unreachable server keeps it so the next attempt can use it
 				if (error instanceof ApiError && error.status === 401) {
-					setAuthorization(null);
+					setSignedIn(false);
 					setUnreachable(null);
 					setReady(true);
 				} else {
@@ -120,32 +120,33 @@ export function SessionProvider({children}: { children: (state: { ready: boolean
 		);
 	}, [attempt]);
 	
-	const start = useCallback(async (token: string, remember: boolean) => {
-		setAuthorization(`Bearer ${token}`, remember);
+	const start = useCallback(async (remember: boolean) => {
+		// The server set the session as an HttpOnly cookie, the browser sends it with every request of the ui
+		setSignedIn(true, remember);
 		try {
 			setPrincipal(await api.me());
 			storeGuest(false);
 			setGuest(false);
 		} catch (error) {
-			setAuthorization(null);
+			setSignedIn(false);
 			throw error;
 		}
 	}, []);
 	
 	const login = useCallback(async (username: string, secret: string, remember: boolean) => {
-		// The password or token is only sent once to create a session, it is never stored in the browser.
+		// The password or token is only sent once to create a session, it is never stored in the browser, the session is an HttpOnly cookie.
 		// A session created from a token has the level of the token and ends when the token is revoked.
 		const session = await api.createSession(username || '__token__', secret, remember);
 		if ('mfaRequired' in session) {
 			return session;
 		}
-		await start(session.token, remember);
+		await start(remember);
 		return null;
 	}, [start]);
 	
 	const completeMfa = useCallback(async (challenge: MfaChallenge, method: MfaMethod, code: string, remember: boolean) => {
-		const session = await api.completeMfa(challenge.challenge, method, code);
-		await start(session.token, remember);
+		await api.completeMfa(challenge.challenge, method, code);
+		await start(remember);
 	}, [start]);
 	
 	return (

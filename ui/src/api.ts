@@ -1,10 +1,12 @@
 import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupEstimate, type BackupList, type IntegrityBulkRepair, type PassphraseChoice, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
 
-const STORAGE_KEY = 'lartifactory.auth';
+/** Only a hint that a session cookie was set, the session itself is an HttpOnly cookie that no script can read. */
+const SIGNED_IN_KEY = 'lartifactory.signedIn';
+/** The key the session token was stored under before it moved into a cookie. */
+const LEGACY_STORAGE_KEY = 'lartifactory.auth';
 
 interface CreatedSession {
 	username: string;
-	token: string;
 	expiresAt: string;
 }
 
@@ -14,14 +16,34 @@ export class ApiError extends Error {
 	}
 }
 
-let authorization: string | null = readStoredAuthorization();
+let signedIn = readSignedIn();
+/** Counts the sign ins, caches keyed by it never hand data loaded for one session to another. */
+let generation = 0;
 let unauthorizedListener: (() => void) | null = null;
 
-function readStoredAuthorization(): string | null {
+revokeLegacySession();
+
+function readSignedIn(): boolean {
 	try {
-		return sessionStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(STORAGE_KEY);
+		return sessionStorage.getItem(SIGNED_IN_KEY) !== null || localStorage.getItem(SIGNED_IN_KEY) !== null;
 	} catch {
-		return null;
+		return false;
+	}
+}
+
+/**
+ * A session token stored by an earlier version is revoked and removed, a script could read it from the storage.
+ */
+function revokeLegacySession(): void {
+	try {
+		const legacy = sessionStorage.getItem(LEGACY_STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
+		sessionStorage.removeItem(LEGACY_STORAGE_KEY);
+		localStorage.removeItem(LEGACY_STORAGE_KEY);
+		if (legacy?.startsWith('Bearer las_')) {
+			fetch('/api/session', {method: 'DELETE', headers: {'X-Requested-With': 'XMLHttpRequest', Authorization: legacy}}).catch(() => undefined);
+		}
+	} catch {
+		// Storage unavailable, nothing was stored
 	}
 }
 
@@ -30,31 +52,31 @@ export function basicAuthorization(username: string, secret: string): string {
 	return 'Basic ' + btoa(String.fromCharCode(...bytes));
 }
 
-export function setAuthorization(value: string | null, remember = false): void {
-	authorization = value;
+/** Records whether the browser holds a session cookie, remember keeps the hint across browser restarts like the cookie itself. */
+export function setSignedIn(value: boolean, remember = false): void {
+	signedIn = value;
+	if (value) {
+		generation++;
+	}
 	try {
-		sessionStorage.removeItem(STORAGE_KEY);
-		localStorage.removeItem(STORAGE_KEY);
+		sessionStorage.removeItem(SIGNED_IN_KEY);
+		localStorage.removeItem(SIGNED_IN_KEY);
 		if (value) {
-			(remember ? localStorage : sessionStorage).setItem(STORAGE_KEY, value);
+			(remember ? localStorage : sessionStorage).setItem(SIGNED_IN_KEY, 'true');
 		}
 	} catch {
-		// Storage is unavailable (private mode), the credentials only live in memory
+		// Storage is unavailable (private mode), the hint only lives in memory
 	}
 }
 
-/** The current credentials, caches use it to never hand data loaded for one user to another. */
+/** Identifies the current session without revealing it, caches use it to never hand data loaded for one user to another. */
 export function currentAuthorization(): string | null {
-	return authorization;
+	return signedIn ? `session-${generation}` : null;
 }
 
-export function hasAuthorization(): boolean {
-	return authorization !== null;
-}
-
-/** Whether the stored authorization is a web ui session, the ui only ever stores sessions, never passwords or tokens. */
+/** Whether the browser is signed in with a session, the ui only ever signs in with sessions, never stores passwords or tokens. */
 export function hasSession(): boolean {
-	return authorization !== null && authorization.startsWith('Bearer las_');
+	return signedIn;
 }
 
 export function onUnauthorized(listener: () => void): void {
@@ -63,11 +85,8 @@ export function onUnauthorized(listener: () => void): void {
 
 function headers(extra?: Record<string, string>): Record<string, string> {
 	// X-Requested-With prevents the server from sending a WWW-Authenticate challenge, which would open the browser login dialog
-	const result: Record<string, string> = {'X-Requested-With': 'XMLHttpRequest', ...extra};
-	if (authorization) {
-		result.Authorization = authorization;
-	}
-	return result;
+	// It also proves to the server that the request comes from the web ui, the session cookie is only accepted together with it
+	return {'X-Requested-With': 'XMLHttpRequest', ...extra};
 }
 
 async function errorMessage(response: Response): Promise<string> {
@@ -94,7 +113,7 @@ async function send(method: string, path: string, body?: unknown, silent = false
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 	if (!response.ok) {
-		if (response.status === 401 && !silent && authorization && unauthorizedListener) {
+		if (response.status === 401 && !silent && signedIn && unauthorizedListener) {
 			unauthorizedListener();
 		}
 		throw new ApiError(response.status, await errorMessage(response));
@@ -148,7 +167,7 @@ export const api = {
 	health: () => request<Health>('GET', '/health'),
 	// Silent: a failed sign in must not be reported as an expired session
 	me: () => request<Principal>('GET', '/api/me', undefined, true),
-	// Signs in with the password or an access token once, only the returned session token is kept. A session created from a token
+	// Signs in with the password or an access token once, the server sets the session as an HttpOnly cookie. A session created from a token
 	// is restricted to the level of the token and ends when the token is revoked, so the token itself never reaches browser storage.
 	// A user with two-factor authentication gets a challenge instead of a session, completeMfa answers it with a code
 	createSession: async (username: string, secret: string, remember: boolean) =>
@@ -350,7 +369,7 @@ export function uploadBackup(file: File, onProgress?: (fraction: number) => void
 				resolve(JSON.parse(xhr.responseText) as Backup);
 				return;
 			}
-			if (xhr.status === 401 && authorization && unauthorizedListener) {
+			if (xhr.status === 401 && signedIn && unauthorizedListener) {
 				unauthorizedListener();
 			}
 			let message = xhr.responseText || `${xhr.status} ${xhr.statusText}`;
@@ -421,7 +440,7 @@ export function filePath(repository: Pick<Repository, 'type' | 'name'>, file: Fi
  */
 export async function downloadFile(repository: Pick<Repository, 'type' | 'name'>, file: FileEntry): Promise<void> {
 	const path = filePath(repository, file);
-	const url = authorization ? (await request<{ url: string }>('POST', '/api/downloads', {path})).url : path;
+	const url = signedIn ? (await request<{ url: string }>('POST', '/api/downloads', {path})).url : path;
 	const link = document.createElement('a');
 	link.href = url;
 	link.download = file.path.substring(file.path.lastIndexOf('/') + 1);
@@ -467,7 +486,7 @@ export function uploadFiles(repository: string, fields: Record<string, string>, 
 				resolve(JSON.parse(xhr.responseText) as UploadResult);
 				return;
 			}
-			if (xhr.status === 401 && authorization && unauthorizedListener) {
+			if (xhr.status === 401 && signedIn && unauthorizedListener) {
 				unauthorizedListener();
 			}
 			let message = xhr.responseText || `${xhr.status} ${xhr.statusText}`;

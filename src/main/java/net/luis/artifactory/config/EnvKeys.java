@@ -19,6 +19,7 @@ public final class EnvKeys {
 	public static final String AUDIT_RETENTION_DAYS = "ARTIFACTORY_AUDIT_RETENTION_DAYS";
 	public static final String BACKUP_PATH = "ARTIFACTORY_BACKUP_PATH";
 	public static final String BACKUP_PASSPHRASE = "ARTIFACTORY_BACKUP_PASSPHRASE";
+	public static final String UPSTREAM_PROXY = "ARTIFACTORY_UPSTREAM_PROXY";
 	
 	// Security
 	public static final String ADMIN_USERNAME = "ARTIFACTORY_ADMIN_USERNAME";

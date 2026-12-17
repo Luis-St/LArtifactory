@@ -35,6 +35,19 @@ class ServerConfigTest {
 	}
 	
 	@Test
+	void parsesUpstreamProxy() {
+		assertNull(ServerConfig.from(Env.of(Map.of())).upstreamProxy(), "upstream requests connect directly by default");
+		assertEquals("proxy.internal:3128", ServerConfig.from(Env.of(Map.of(EnvKeys.UPSTREAM_PROXY, " proxy.internal:3128 "))).upstreamProxy());
+		var address = ServerConfig.upstreamProxyAddress("[::1]:8080");
+		assertNotNull(address);
+		assertEquals("::1", address.getHostString());
+		assertEquals(8080, address.getPort());
+		for (String invalid : new String[] { "proxy.internal", "proxy.internal:", ":3128", "proxy.internal:0", "proxy.internal:70000", "proxy.internal:http" }) {
+			assertThrows(ConfigException.class, () -> ServerConfig.from(Env.of(Map.of(EnvKeys.UPSTREAM_PROXY, invalid))), invalid);
+		}
+	}
+	
+	@Test
 	void allowsNpmTokensWithoutExpiry() {
 		assertEquals(0, ServerConfig.from(Env.of(Map.of(EnvKeys.NPM_TOKEN_DAYS, "0"))).npmTokenDays());
 	}

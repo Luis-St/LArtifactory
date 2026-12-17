@@ -11,6 +11,7 @@ import net.luis.artifactory.scheduler.JobDefinition;
 import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.settings.SettingsService;
+import net.luis.artifactory.storage.StorageService;
 import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.SqlDatabase;
 import org.jspecify.annotations.NonNull;
@@ -69,12 +70,13 @@ public class BackupService implements AutoCloseable {
 	private volatile boolean closed;
 
 	public BackupService(@NonNull ServerConfig config, @NonNull SqlDatabase database, @NonNull ArtifactService artifacts, @NonNull RepositoryService repositories, @NonNull Pepper pepper,
-						 @NonNull SigningKeys signingKeys, @NonNull SettingsService settings, @NonNull AuthService auth, @NonNull AuditService audit) {
+						 @NonNull SigningKeys signingKeys, @NonNull SettingsService settings, @NonNull AuthService auth, @NonNull AuditService audit, @NonNull StorageService storage,
+						 @NonNull WebhookService webhooks) {
 		this.config = Objects.requireNonNull(config, "Config must not be null");
 		this.directory = config.backupPath();
 		this.audit = Objects.requireNonNull(audit, "Audit service must not be null");
 		this.exporter = new BackupExporter(database, artifacts.blobStore(), pepper, signingKeys);
-		this.importer = new BackupImporter(config, database, artifacts, repositories, pepper, signingKeys, settings, auth);
+		this.importer = new BackupImporter(config, database, artifacts, repositories, pepper, signingKeys, settings, auth, storage, webhooks);
 		settings.register(KEEP);
 		settings.register(REPOSITORIES);
 		settings.register(AUDIT);

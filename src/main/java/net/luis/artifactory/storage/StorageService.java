@@ -1,5 +1,6 @@
 package net.luis.artifactory.storage;
 
+import net.luis.artifactory.auth.CredentialCipher;
 import net.luis.artifactory.database.Migrations;
 import net.luis.artifactory.database.entity.StorageLocationEntity;
 import net.luis.artifactory.settings.Setting;
@@ -11,6 +12,7 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -38,6 +40,10 @@ import static net.luis.artifactory.database.Tables.*;
 public class StorageService implements BlobLocations, AutoCloseable {
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(StorageService.class);
+	/**
+	 * The fields of a stored configuration that hold secrets, they are stored encrypted.<br>
+	 */
+	private static final List<String> SECRET_FIELDS = List.of("privateKey", "passphrase", "password");
 	public static final String DEFAULT_LOCATION = Migrations.DEFAULT_LOCATION;
 	public static final String ACTIVE = "active";
 	public static final String READ_ONLY = "read_only";
@@ -63,6 +69,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	private final SqlDatabase database;
 	private final Path storagePath;
 	private final Function<SftpLocationConfig, StorageBackend> sftpBackends;
+	private final CredentialCipher credentials;
 	private final Map<String, StorageLocationEntity> locations = new ConcurrentHashMap<>();
 	private final Map<String, StorageBackend> backends = new ConcurrentHashMap<>();
 	private final Map<String, TestResult> tests = new ConcurrentHashMap<>();
@@ -79,6 +86,14 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	 * @param sftpBackends Creates the backend of an sftp location
 	 */
 	public StorageService(@NonNull SqlDatabase database, @NonNull Path storagePath, @NonNull Function<SftpLocationConfig, StorageBackend> sftpBackends) {
+		this(database, storagePath, sftpBackends, CredentialCipher.plain());
+	}
+
+	/**
+	 * @param credentials Encrypts the secrets of the configurations in the database, the configurations in memory are decrypted
+	 */
+	public StorageService(@NonNull SqlDatabase database, @NonNull Path storagePath, @NonNull Function<SftpLocationConfig, StorageBackend> sftpBackends, @NonNull CredentialCipher credentials) {
+		this.credentials = Objects.requireNonNull(credentials, "Credential cipher must not be null");
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 		this.storagePath = Objects.requireNonNull(storagePath, "Storage path must not be null").toAbsolutePath().normalize();
 		this.sftpBackends = Objects.requireNonNull(sftpBackends, "Sftp backend factory must not be null");
@@ -91,8 +106,15 @@ public class StorageService implements BlobLocations, AutoCloseable {
 	 */
 	public synchronized void load() throws SqlException {
 		this.locations.clear();
-		for (StorageLocationEntity location : this.database.from(STORAGE_LOCATIONS).select().fetch()) {
-			this.locations.put(location.id(), location);
+		for (StorageLocationEntity stored : this.database.from(STORAGE_LOCATIONS).select().fetch()) {
+			String config = this.openConfig(stored.config());
+			// A configuration stored before its secrets were encrypted is encrypted now
+			String sealed = this.sealConfig(stored.config());
+			if (!sealed.equals(stored.config())) {
+				this.database.from(STORAGE_LOCATIONS).update().set(LOCATION_CONFIG, sealed).where(Sql.equalTo(LOCATION_ID, stored.id())).execute();
+			}
+			this.locations.put(stored.id(), new StorageLocationEntity(stored.id(), stored.name(), stored.type(), config, stored.state(), stored.writeTarget(), stored.createdAt(),
+				stored.createdBy(), stored.marker()));
 		}
 		if (this.locations.isEmpty()) {
 			StorageLocationEntity location = new StorageLocationEntity(DEFAULT_LOCATION, DEFAULT_LOCATION, LocationConfig.LOCAL, "{}", ACTIVE, true, Instant.now(), null, UUID.randomUUID().toString());
@@ -116,6 +138,52 @@ public class StorageService implements BlobLocations, AutoCloseable {
 		}
 	}
 	
+	/**
+	 * Encrypts the secrets of every location again with the current pepper, after a restored backup replaced the pepper they were encrypted with.<br>
+	 */
+	public synchronized void resealCredentials() throws SqlException {
+		for (StorageLocationEntity location : this.locations.values()) {
+			this.database.from(STORAGE_LOCATIONS).update().set(LOCATION_CONFIG, this.sealConfig(location.config())).where(Sql.equalTo(LOCATION_ID, location.id())).execute();
+		}
+	}
+
+	/**
+	 * Encrypts the secrets of a configuration for the database, a configuration without unencrypted secrets is returned unchanged.<br>
+	 */
+	@NonNull
+	private String sealConfig(@NonNull String json) {
+		return this.transformSecrets(json, this.credentials::seal);
+	}
+
+	/**
+	 * Decrypts the secrets of a configuration read from the database, a configuration without encrypted secrets is returned unchanged.<br>
+	 */
+	@NonNull
+	private String openConfig(@NonNull String json) {
+		return this.transformSecrets(json, this.credentials::open);
+	}
+
+	@NonNull
+	private String transformSecrets(@NonNull String json, @NonNull Function<String, String> transform) {
+		ObjectNode node;
+		try {
+			node = Json.parseObject(json);
+		} catch (RuntimeException e) {
+			// An invalid configuration is reported when the location is used, it has no secrets to transform
+			return json;
+		}
+		boolean changed = false;
+		for (String field : SECRET_FIELDS) {
+			String value = Json.text(node, field);
+			String transformed = transform.apply(value);
+			if (!Objects.equals(value, transformed)) {
+				node.put(field, transformed);
+				changed = true;
+			}
+		}
+		return changed ? Json.write(node) : json;
+	}
+
 	/**
 	 * Checks the markers of the local locations, the default location of an existing installation gets its marker on the first start.<br>
 	 * Remote locations are checked on first use, so an unreachable server never delays the startup.<br>
@@ -430,7 +498,8 @@ public class StorageService implements BlobLocations, AutoCloseable {
 		}
 		StorageLocationEntity location = new StorageLocationEntity(UUID.randomUUID().toString(), validName, config.type(), Json.write(config.toJson()), ACTIVE, false, Instant.now(), actor,
 			marker);
-		this.database.from(STORAGE_LOCATIONS).insert(location).execute();
+		this.database.from(STORAGE_LOCATIONS).insert(new StorageLocationEntity(location.id(), location.name(), location.type(), this.sealConfig(location.config()), location.state(),
+			location.writeTarget(), location.createdAt(), location.createdBy(), location.marker())).execute();
 		this.locations.put(location.id(), location);
 		this.backends.put(location.id(), backend);
 		this.checkMarker(location.id());
@@ -516,7 +585,7 @@ public class StorageService implements BlobLocations, AutoCloseable {
 			current.writeTarget(), current.createdAt(), current.createdBy(), current.marker());
 		this.database.from(STORAGE_LOCATIONS).update()
 			.set(LOCATION_NAME, updated.name())
-			.set(LOCATION_CONFIG, updated.config())
+			.set(LOCATION_CONFIG, this.sealConfig(updated.config()))
 			.set(LOCATION_STATE, updated.state())
 			.where(Sql.equalTo(LOCATION_ID, id))
 			.execute();

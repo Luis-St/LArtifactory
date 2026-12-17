@@ -1,5 +1,6 @@
 package net.luis.artifactory.repository;
 
+import net.luis.artifactory.auth.CredentialCipher;
 import net.luis.artifactory.database.entity.WebhookDeliveryEntity;
 import net.luis.artifactory.database.entity.WebhookEntity;
 import net.luis.artifactory.util.Json;
@@ -57,14 +58,16 @@ public class WebhookService {
 	//endregion
 	
 	private final SqlDatabase database;
+	private final CredentialCipher credentials;
 	private final HttpClient httpClient;
 	private final ExecutorService executor;
 	
 	private volatile List<WebhookEntity> activeCache = List.of();
 	private volatile long cacheExpiry;
 	
-	public WebhookService(@NonNull SqlDatabase database) {
+	public WebhookService(@NonNull SqlDatabase database, @NonNull CredentialCipher credentials) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
+		this.credentials = Objects.requireNonNull(credentials, "Credential cipher must not be null");
 		this.httpClient = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(5))
 			.proxy(ProxySelector.getDefault())
@@ -139,9 +142,26 @@ public class WebhookService {
 	}
 	//endregion
 	
+	/**
+	 * Encrypts the signing secrets that are still stored as plain text, those stored before the encryption was introduced and those of a restored backup.<br>
+	 *
+	 * @return The number of secrets that were encrypted
+	 */
+	public int sealCredentials() throws SqlException {
+		int sealed = 0;
+		for (WebhookEntity webhook : this.database.from(WEBHOOKS).select().fetch()) {
+			if (!this.credentials.isSealed(webhook.secret())) {
+				this.database.from(WEBHOOKS).update().set(WEBHOOK_SECRET, this.credentials.seal(webhook.secret())).where(Sql.equalTo(WEBHOOK_ID, webhook.id())).execute();
+				sealed++;
+			}
+		}
+		this.invalidate();
+		return sealed;
+	}
+	
 	@NonNull
 	public WebhookEntity create(@Nullable String repository, @NonNull String url, @Nullable String secret, @Nullable String events, boolean active, @Nullable String createdBy) throws SqlException {
-		WebhookEntity webhook = new WebhookEntity(UUID.randomUUID().toString(), repository, url, secret, events, active, Instant.now(), createdBy);
+		WebhookEntity webhook = new WebhookEntity(UUID.randomUUID().toString(), repository, url, this.credentials.seal(secret), events, active, Instant.now(), createdBy);
 		this.database.from(WEBHOOKS).insert(webhook).execute();
 		this.invalidate();
 		return webhook;
@@ -158,7 +178,7 @@ public class WebhookService {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_REPOSITORY, repository.isEmpty() ? null : repository).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
 		if (secret != null) {
-			this.database.from(WEBHOOKS).update().set(WEBHOOK_SECRET, secret.isEmpty() ? null : secret).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
+			this.database.from(WEBHOOKS).update().set(WEBHOOK_SECRET, secret.isEmpty() ? null : this.credentials.seal(secret)).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
 		if (url != null) {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_URL, url).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
@@ -277,8 +297,9 @@ public class WebhookService {
 			.header("X-LArtifactory-Event", event)
 			.header("X-LArtifactory-Delivery", deliveryId)
 			.POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-		if (webhook.secret() != null && !webhook.secret().isBlank()) {
-			builder.header("X-LArtifactory-Signature", "sha256=" + sign(webhook.secret(), payload));
+		String secret = this.credentials.open(webhook.secret());
+		if (secret != null && !secret.isBlank()) {
+			builder.header("X-LArtifactory-Signature", "sha256=" + sign(secret, payload));
 		}
 		return this.httpClient.send(builder.build(), HttpResponse.BodyHandlers.discarding());
 	}

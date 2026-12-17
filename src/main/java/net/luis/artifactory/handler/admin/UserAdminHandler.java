@@ -93,7 +93,7 @@ public class UserAdminHandler {
 				ctx.status(200).json(MfaChallengeResponse.of(this.services.security().startChallenge(user, remember)));
 				return;
 			}
-			ctx.status(201).json(SessionResponse.of(this.services.users().createSession(user.username(), this.sessionLifetime(remember))));
+			this.respondSession(ctx, this.services.users().createSession(user.username(), this.sessionLifetime(remember)), remember);
 			return;
 		}
 		Principal principal = this.services.auth().requireAuthenticated(ctx, "Basic realm=\"artifactory\"");
@@ -107,7 +107,19 @@ public class UserAdminHandler {
 		if (token.expiresAt() != null && token.expiresAt().isBefore(expiresAt)) {
 			expiresAt = token.expiresAt();
 		}
-		ctx.status(201).json(SessionResponse.of(this.services.users().createSession(principal.username(), expiresAt, principal.tokenLevel(), token.id())));
+		this.respondSession(ctx, this.services.users().createSession(principal.username(), expiresAt, principal.tokenLevel(), token.id()), remember);
+	}
+	
+	/**
+	 * Answers a created session, the web ui gets it as an {@code HttpOnly} cookie instead of in the body, so no script of the page can read it.<br>
+	 */
+	private void respondSession(@NonNull Context ctx, UserService.@NonNull CreatedSession session, boolean remember) {
+		if (SessionCookie.fromUi(ctx)) {
+			SessionCookie.set(ctx, this.services.config(), session.secret(), session.session().expiresAt(), remember);
+			ctx.status(201).json(SessionResponse.withoutToken(session));
+		} else {
+			ctx.status(201).json(SessionResponse.of(session));
+		}
 	}
 	
 	@NonNull
@@ -133,7 +145,7 @@ public class UserAdminHandler {
 		MfaVerifyRequest request = ctx.bodyAsClass(MfaVerifyRequest.class);
 		String address = Requests.clientIp(ctx, this.services.config());
 		AccountSecurityService.Challenge challenge = this.services.security().completeChallenge(address, request.challenge(), request.method(), request.code());
-		ctx.status(201).json(SessionResponse.of(this.services.users().createSession(challenge.username(), this.sessionLifetime(challenge.remember()))));
+		this.respondSession(ctx, this.services.users().createSession(challenge.username(), this.sessionLifetime(challenge.remember())), challenge.remember());
 	}
 	
 	@OpenApi(
@@ -188,6 +200,9 @@ public class UserAdminHandler {
 		if (secret != null) {
 			this.services.users().deleteSessionBySecret(secret);
 			this.services.auth().invalidateCache();
+		}
+		if (SessionCookie.fromUi(ctx)) {
+			SessionCookie.clear(ctx, this.services.config());
 		}
 		ctx.status(204);
 	}

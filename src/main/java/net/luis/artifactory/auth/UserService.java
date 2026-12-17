@@ -10,6 +10,11 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -24,6 +29,14 @@ public class UserService {
 	 * Prefix of session secrets, sessions are only accepted as bearer token.<br>
 	 */
 	public static final String SESSION_PREFIX = "las_";
+	/**
+	 * The sessions of the registry token flow one user keeps at most.<br>
+	 */
+	static final int MAX_REGISTRY_SESSIONS = 50;
+	/**
+	 * The file in the storage directory that receives the generated password of the initial administrator.<br>
+	 */
+	public static final String INITIAL_PASSWORD_FILE = "initial-admin-password";
 	
 	private final SqlDatabase database;
 	private final PasswordHasher hasher;
@@ -43,7 +56,14 @@ public class UserService {
 		return this.hasher;
 	}
 	
-	public void bootstrapAdmin(@NonNull String username, @Nullable String password) throws SqlException {
+	/**
+	 * Creates the initial administrator if there is no user yet.<br>
+	 * Without a configured password one is generated and written to {@value #INITIAL_PASSWORD_FILE} in the storage directory, readable only by the owner.
+	 * It is not written to the log, logs are often collected centrally and kept longer than the initial password stays unchanged.<br>
+	 *
+	 * @param storagePath The directory the generated password is written to
+	 */
+	public void bootstrapAdmin(@NonNull String username, @Nullable String password, @NonNull Path storagePath) throws SqlException {
 		if (this.database.from(USERS).select().count() > 0) {
 			return;
 		}
@@ -51,10 +71,30 @@ public class UserService {
 		String effectivePassword = password;
 		if (effectivePassword == null) {
 			effectivePassword = PasswordHasher.randomSecret(18);
-			LOGGER.warn("No admin password configured, generated initial password for user '{}': {}", username, effectivePassword);
+			Path file = storagePath.resolve(INITIAL_PASSWORD_FILE);
+			try {
+				writePrivate(file, effectivePassword + "\n");
+			} catch (IOException e) {
+				throw new UncheckedIOException("Failed to write the generated password of the initial administrator to " + file, e);
+			}
+			LOGGER.warn("No admin password configured, the generated password of user '{}' is in {}, delete the file after signing in and changing the password", username, file);
 		}
 		this.create(username, effectivePassword, true);
 		LOGGER.info("Created initial admin user '{}'", username);
+	}
+	
+	/**
+	 * Creates the file readable only by the owner from the start, on file systems with posix permissions, an existing file is replaced.<br>
+	 */
+	private static void writePrivate(@NonNull Path file, @NonNull String content) throws IOException {
+		Files.createDirectories(file.toAbsolutePath().getParent());
+		Files.deleteIfExists(file);
+		if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+			Files.writeString(file, content, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+		} else {
+			Files.writeString(file, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+		}
 	}
 	
 	@NonNull
@@ -370,6 +410,22 @@ public class UserService {
 		SessionEntity session = new SessionEntity(UUID.randomUUID().toString(), username, hashToken(secret), now, expiresAt, level == null ? null : level.name(), tokenId);
 		this.database.from(SESSIONS).insert(session).execute();
 		return new CreatedSession(session, secret);
+	}
+	
+	/**
+	 * Creates a restricted session for the token flow of the OCI registry, which hands one out for every token request authenticated with a password.<br>
+	 * A user keeps at most {@value #MAX_REGISTRY_SESSIONS} of them, the oldest are deleted, so a client that requests tokens in a loop can not fill the sessions table.
+	 * A client whose session was deleted gets a 401 and requests a new token.<br>
+	 */
+	@NonNull
+	public CreatedSession createRegistrySession(@NonNull String username, @NonNull Instant expiresAt) throws SqlException {
+		CreatedSession created = this.createSession(username, expiresAt, AccessLevel.DELETE, null);
+		SqlCondition registry = SqlCondition.allOf(Sql.equalTo(SESSION_USERNAME, username), Sql.equalTo(SESSION_LEVEL, AccessLevel.DELETE.name()), Sql.isNull(SESSION_TOKEN_ID));
+		List<SessionEntity> sessions = this.database.from(SESSIONS).select().where(registry).orderBy(SESSION_CREATED_AT.descending(), SESSION_ID.ascending()).fetch();
+		for (SessionEntity session : sessions.subList(Math.min(MAX_REGISTRY_SESSIONS, sessions.size()), sessions.size())) {
+			this.database.from(SESSIONS).delete().where(Sql.equalTo(SESSION_ID, session.id())).execute();
+		}
+		return created;
 	}
 	
 	@Nullable

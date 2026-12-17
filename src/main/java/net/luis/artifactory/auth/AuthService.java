@@ -95,12 +95,13 @@ public class AuthService {
 	
 	/**
 	 * Returns the session secret of the request, null if the request is not authenticated with a session.<br>
+	 * The session is taken from the {@code Authorization} header, or without one from the {@linkplain SessionCookie cookie} of the web ui.<br>
 	 */
 	@Nullable
 	public static String sessionSecret(@NonNull Context ctx) {
 		String authorization = ctx.header("Authorization");
-		if (authorization == null) {
-			return null;
+		if (authorization == null || authorization.isBlank()) {
+			return hasApiKey(ctx) ? null : SessionCookie.read(ctx);
 		}
 		authorization = authorization.strip();
 		if (authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
@@ -143,6 +144,16 @@ public class AuthService {
 			}
 		}
 		return null;
+	}
+	
+	private static boolean hasApiKey(@NonNull Context ctx) {
+		for (String header : List.of("X-NuGet-ApiKey", "X-JFrog-Art-Api")) {
+			String apiKey = ctx.header(header);
+			if (apiKey != null && !apiKey.isBlank()) {
+				return true;
+			}
+		}
+		return false;
 	}
 	
 	@NonNull
@@ -368,7 +379,7 @@ public class AuthService {
 			if ("__token__".equals(username) || secret.startsWith("lat_")) {
 				return secret;
 			}
-			return this.userService.createSession(principal.username(), Instant.now().plus(sessionLifetime), AccessLevel.DELETE, null).secret();
+			return this.userService.createRegistrySession(principal.username(), Instant.now().plus(sessionLifetime)).secret();
 		}
 		if (!authorization.isEmpty()) {
 			return value;
@@ -432,6 +443,20 @@ public class AuthService {
 			String apiKey = ctx.header(header);
 			if (apiKey != null && !apiKey.isBlank()) {
 				return this.requireToken(ctx, apiKey.strip(), null);
+			}
+		}
+		String cookie = SessionCookie.read(ctx);
+		if (cookie != null) {
+			try {
+				return this.requireSession(ctx, cookie);
+			} catch (HttpError e) {
+				if (e.status() != 401) {
+					throw e;
+				}
+				// An expired or revoked session is removed from the browser, the request continues anonymously,
+				// otherwise every request of the web ui would fail, also the ones for public repositories
+				SessionCookie.clear(ctx, this.config);
+				return null;
 			}
 		}
 		String ticket = ctx.queryParam(TICKET_PARAMETER);
