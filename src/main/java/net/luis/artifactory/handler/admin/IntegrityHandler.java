@@ -6,6 +6,7 @@ import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.database.entity.IntegrityProblemEntity;
 import net.luis.artifactory.database.entity.RepositoryEntity;
+import net.luis.artifactory.dto.request.IntegrityBulkRepairRequest;
 import net.luis.artifactory.dto.request.IntegrityRepairRequest;
 import net.luis.artifactory.dto.response.ErrorResponse;
 import net.luis.artifactory.dto.response.IntegrityProblemResponse;
@@ -68,15 +69,22 @@ public class IntegrityHandler {
 		return IntegrityProblemResponse.of(problem, this.services.repositories().classOf(problem.repository()) == RepositoryClass.REMOTE);
 	}
 
+	@Nullable
+	private static String path(@NonNull Context ctx) {
+		String path = Objects.requireNonNullElse(ctx.queryParam("path"), "").strip();
+		return path.isEmpty() ? null : path;
+	}
+
 	private void page(@NonNull Context ctx, @Nullable String repository) throws SqlException {
 		String kind = kind(ctx);
+		String path = path(ctx);
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_LIMIT, MAX_LIMIT);
 		List<IntegrityProblemResponse> result = new ArrayList<>();
-		for (IntegrityProblemEntity problem : this.services.integrity().problems(repository, kind, offset, Math.max(1, limit))) {
+		for (IntegrityProblemEntity problem : this.services.integrity().problems(repository, kind, path, offset, Math.max(1, limit))) {
 			result.add(this.response(problem));
 		}
-		ctx.header(RepositoryAdminHandler.TOTAL_COUNT_HEADER, String.valueOf(this.services.integrity().count(repository, kind)));
+		ctx.header(RepositoryAdminHandler.TOTAL_COUNT_HEADER, String.valueOf(this.services.integrity().count(repository, kind, path)));
 		ctx.json(result);
 	}
 
@@ -90,6 +98,7 @@ public class IntegrityHandler {
 		queryParams = {
 			@OpenApiParam(name = "repository", description = "Only problems of this repository"),
 			@OpenApiParam(name = "kind", description = "missing, unreadable, size or digest"),
+			@OpenApiParam(name = "path", description = "Only problems whose path contains this text, ignoring the case"),
 			@OpenApiParam(name = "offset", type = Integer.class),
 			@OpenApiParam(name = "limit", type = Integer.class, description = "Default " + DEFAULT_LIMIT + ", at most " + MAX_LIMIT)
 		},
@@ -114,6 +123,7 @@ public class IntegrityHandler {
 		pathParams = @OpenApiParam(name = "name", required = true),
 		queryParams = {
 			@OpenApiParam(name = "kind", description = "missing, unreadable, size or digest"),
+			@OpenApiParam(name = "path", description = "Only problems whose path contains this text, ignoring the case"),
 			@OpenApiParam(name = "offset", type = Integer.class),
 			@OpenApiParam(name = "limit", type = Integer.class, description = "Default " + DEFAULT_LIMIT + ", at most " + MAX_LIMIT)
 		},
@@ -153,5 +163,35 @@ public class IntegrityHandler {
 		}
 		IntegrityProblemEntity problem = this.services.integrity().repair(repository, request.path(), request.action().strip(), principal.username(), Requests.clientIp(ctx, this.services.config()));
 		ctx.json(new IntegrityRepairResponse(problem == null ? null : this.response(problem)));
+	}
+
+	@OpenApi(
+		summary = "Repair every listed file the integrity check reported (admin)",
+		description = "Applies verify or refetch to the problems matching the query parameters, at most " + IntegrityService.MAX_BULK_REPAIR + " per call, call it again while remaining is above 0. "
+			+ "refetch skips files of repositories that are not remote, delete is only possible per file. Every repair is recorded in the audit log",
+		operationId = "repairIntegrityProblems",
+		path = "/api/integrity/repair",
+		methods = HttpMethod.POST,
+		tags = "Integrity",
+		queryParams = {
+			@OpenApiParam(name = "repository", description = "Only problems of this repository"),
+			@OpenApiParam(name = "kind", description = "missing, unreadable, size or digest"),
+			@OpenApiParam(name = "path", description = "Only problems whose path contains this text, ignoring the case")
+		},
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = IntegrityBulkRepairRequest.class)),
+		responses = {
+			@OpenApiResponse(status = "200", content = @OpenApiContent(from = IntegrityService.BulkRepair.class)),
+			@OpenApiResponse(status = "400", content = @OpenApiContent(from = ErrorResponse.class))
+		}
+	)
+	public void repairAll(@NonNull Context ctx) throws Exception {
+		Principal principal = this.services.auth().requireAdmin(ctx);
+		IntegrityBulkRepairRequest request = ctx.bodyAsClass(IntegrityBulkRepairRequest.class);
+		if (request.action() == null || request.action().isBlank()) {
+			throw HttpError.badRequest("Missing action");
+		}
+		String repository = Objects.requireNonNullElse(ctx.queryParam("repository"), "").strip();
+		ctx.json(this.services.integrity().repairAll(repository.isEmpty() ? null : repository, kind(ctx), path(ctx), request.action().strip(), principal.username(),
+			Requests.clientIp(ctx, this.services.config())));
 	}
 }

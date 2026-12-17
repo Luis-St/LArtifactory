@@ -860,7 +860,8 @@ A new problem is recorded in the audit log as `integrity.problem` and fires the 
 A problem that a later run confirms is not announced again, and a problem disappears once the file is intact again, replaced or deleted.
 Blobs that no file references are not verified, the maintenance job deletes them, see [Configuration](#configuration).
 
-The page `Storage integrity` of the administration and the tab `Integrity` of a repository list the damaged files, `GET /api/integrity` and `GET /api/repositories/{name}/integrity` return them.
+The page `Storage > Integrity` of the administration and the tab `Integrity` of a repository list the damaged files, `GET /api/integrity` and `GET /api/repositories/{name}/integrity` return them.
+Both filter by `kind` and by `path`, which matches any part of the path ignoring the case, so the files of one package are found without paging through the whole list.
 Each file can be repaired with `POST /api/repositories/{name}/integrity/repair` and the body `{"path": ..., "action": ...}`, every repair is audited as `integrity.repair`.
 
 - `verify` reads the file again right away, e.g. after the blob was restored from a backup.
@@ -869,6 +870,12 @@ Each file can be repaired with `POST /api/repositories/{name}/integrity/repair` 
   because the upstream decides the content of a cache.
   The other formats resolve the upstream url of a cached file through their metadata, so the cached file is removed and the next request fetches it again with the checksum verification of its format.
 - `delete` deletes the file, a local file has to be uploaded again.
+
+`POST /api/integrity/repair` with the body `{"action": ...}` applies `verify` or `refetch` to every problem matching `repository`, `kind` and `path`,
+because after a restored disk or an upstream outage the same repair applies to all damaged files.
+It handles at most 100 problems per call, because a verification reads each file and a larger batch would keep the request open for too long, and its answer has `remaining` to call it again.
+`refetch` skips the files of repositories that are not remote and counts them as `skipped`.
+`delete` is only possible per file, because deleting many files at once is too easy to do by mistake.
 
 A remote repository with `integrity.repair` fetches a damaged cached file again as soon as the check found it, because a cached file can always be fetched again and the problem stays visible in the audit log.
 Damaged local files are never changed by the check, only an administrator can decide whether a file is restored from a backup or deleted.
@@ -1365,8 +1372,9 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `POST`                 | `/api/storage/migrations/{id}/pause`          | Pause a migration, `/resume` and `/cancel` likewise (admin)                               |
 | `GET`                  | `/api/storage/temp`                           | Number, size and oldest file of the temporary directory (admin)                           |
 | `POST`                 | `/api/storage/temp/clear`                     | Delete temporary files older than `?minAgeMinutes=` (admin)                               |
-| `GET`                  | `/api/integrity`                              | Damaged files of all repositories (admin, `?repository=&kind=&offset=&limit=`), see [Storage integrity](#storage-integrity) |
-| `GET`                  | `/api/repositories/{name}/integrity`          | Damaged files of a repository (admin, `?kind=&offset=&limit=`)                            |
+| `GET`                  | `/api/integrity`                              | Damaged files of all repositories (admin, `?repository=&kind=&path=&offset=&limit=`), see [Storage integrity](#storage-integrity) |
+| `POST`                 | `/api/integrity/repair`                       | Verify or fetch again every listed damaged file, at most 100 per call (admin, `?repository=&kind=&path=`) |
+| `GET`                  | `/api/repositories/{name}/integrity`          | Damaged files of a repository (admin, `?kind=&path=&offset=&limit=`)                      |
 | `POST`                 | `/api/repositories/{name}/integrity/repair`   | Verify, fetch again or delete a damaged file (admin)                                      |
 | `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |
 | `GET`                  | `/api/repositories/{name}/vulnerabilities`    | Vulnerabilities of a version (`?package=&version=`)                                       |

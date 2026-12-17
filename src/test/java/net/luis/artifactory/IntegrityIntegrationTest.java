@@ -240,6 +240,19 @@ class IntegrityIntegrationTest {
 		assertEquals(1, this.problems("int-local").size());
 		JsonNode repairs = Json.parse(this.expect(200, "GET", "/api/audit?action=integrity.repair&repository=int-local", this.admin, null).body());
 		assertEquals(2, repairs.size(), repairs.toString());
+
+		// The list is searched by path ignoring the case, and every listed problem is repaired at once, deleting is only possible per file
+		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/integrity?path=SIZE", this.admin, null).body()).size());
+		assertEquals(0, Json.parse(this.expect(200, "GET", "/api/integrity?path=digest", this.admin, null).body()).size());
+		this.expect(400, "POST", "/api/integrity/repair?repository=int-local", this.admin, "{\"action\":\"delete\"}");
+		JsonNode refetched = Json.parse(this.expect(200, "POST", "/api/integrity/repair?repository=int-local", this.admin, "{\"action\":\"refetch\"}").body());
+		assertEquals(1, refetched.get("skipped").asInt(), "only cached files of remote repositories are fetched again: " + refetched);
+		assertEquals(1, refetched.get("remaining").asLong());
+		Files.write(blob(sha256(size)), size);
+		JsonNode bulk = Json.parse(this.expect(200, "POST", "/api/integrity/repair?repository=int-local&path=size", this.admin, "{\"action\":\"verify\"}").body());
+		assertEquals(1, bulk.get("repaired").asInt(), bulk.toString());
+		assertEquals(0, bulk.get("remaining").asLong());
+		assertEquals(0, this.problems("int-local").size());
 	}
 
 	@Test

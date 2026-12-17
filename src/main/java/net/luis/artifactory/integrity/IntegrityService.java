@@ -1,5 +1,6 @@
 package net.luis.artifactory.integrity;
 
+import net.luis.artifactory.database.Conditions;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.*;
 import net.luis.artifactory.http.HttpError;
@@ -67,6 +68,10 @@ public class IntegrityService {
 	public static final String REFETCH = "refetch";
 	public static final String DELETE = "delete";
 	public static final List<String> ACTIONS = List.of(VERIFY, REFETCH, DELETE);
+	/**
+	 * The most problems one bulk repair handles, a verification reads the whole file, so a larger batch would keep the request open too long.<br>
+	 */
+	public static final int MAX_BULK_REPAIR = 100;
 	public static final Setting<Long> TIME_BUDGET = Setting.number("integrity.time-budget", GROUP, "Time budget per run",
 		"Minutes one run of the integrity check reads blobs, the next run continues with the blobs that were verified least recently", 30L, 1, 24 * 60, "minutes");
 	public static final Setting<Long> RATE = Setting.number("integrity.max-rate", GROUP, "Read rate per second",
@@ -224,7 +229,7 @@ public class IntegrityService {
 				}
 			}
 		}
-		long open = this.count(null, null);
+		long open = this.count(null, null, null);
 		StringBuilder text = new StringBuilder("Verified ").append(summary.blobs).append(" blobs (").append(summary.bytes(throttle)).append(" bytes) of ").append(names.length)
 			.append(names.length == 1 ? " repository" : " repositories").append(", found ").append(summary.found).append(" new problems, ")
 			.append(summary.resolved).append(" problems are resolved, ").append(summary.repaired).append(" files were repaired, ").append(open).append(" problems are open");
@@ -492,7 +497,7 @@ public class IntegrityService {
 	}
 
 	@NonNull
-	private static SqlCondition listCondition(@Nullable String repository, @Nullable String kind) {
+	private static SqlCondition listCondition(@Nullable String repository, @Nullable String kind, @Nullable String path) {
 		// Only problems of files that still exist with the content the problem was found for, a replaced or deleted file has no problem any more
 		List<SqlCondition> conditions = new ArrayList<>();
 		conditions.add(Sql.isNull(FILE_PATH).not());
@@ -501,6 +506,9 @@ public class IntegrityService {
 		}
 		if (kind != null && !kind.isBlank()) {
 			conditions.add(Sql.equalTo(PROBLEM_KIND, kind));
+		}
+		if (path != null && !path.isBlank()) {
+			conditions.add(Conditions.containsIgnoreCase(PROBLEM_PATH, path.strip()));
 		}
 		return SqlCondition.allOf(conditions);
 	}
@@ -511,11 +519,11 @@ public class IntegrityService {
 	}
 
 	/**
-	 * Lists the open problems newest first, optionally of one repository or of one kind.<br>
+	 * Lists the open problems newest first, optionally of one repository, of one kind or whose path contains a text, ignoring the case.<br>
 	 */
 	@NonNull
-	public List<IntegrityProblemEntity> problems(@Nullable String repository, @Nullable String kind, long offset, long limit) throws SqlException {
-		var query = this.database.from(INTEGRITY_PROBLEMS).select().leftJoin(FILES, this.fileJoin()).where(listCondition(repository, kind))
+	public List<IntegrityProblemEntity> problems(@Nullable String repository, @Nullable String kind, @Nullable String path, long offset, long limit) throws SqlException {
+		var query = this.database.from(INTEGRITY_PROBLEMS).select().leftJoin(FILES, this.fileJoin()).where(listCondition(repository, kind, path))
 			.orderBy(PROBLEM_DETECTED_AT.descending(), PROBLEM_REPOSITORY.ascending(), PROBLEM_PATH.ascending()).limit(limit);
 		if (offset > 0) {
 			query = query.offset(offset);
@@ -523,9 +531,60 @@ public class IntegrityService {
 		return query.fetch();
 	}
 
-	public long count(@Nullable String repository, @Nullable String kind) throws SqlException {
-		return this.database.from(INTEGRITY_PROBLEMS).select().leftJoin(FILES, this.fileJoin()).where(listCondition(repository, kind)).count();
+	public long count(@Nullable String repository, @Nullable String kind, @Nullable String path) throws SqlException {
+		return this.database.from(INTEGRITY_PROBLEMS).select().leftJoin(FILES, this.fileJoin()).where(listCondition(repository, kind, path)).count();
 	}
+
+	/**
+	 * Repairs every listed problem with the same action, at most {@link #MAX_BULK_REPAIR} per call in the order of the list.<br>
+	 * <p>
+	 *     Only {@link #VERIFY} and {@link #REFETCH} are allowed, deleting many files at once is too easy to do by mistake.
+	 *     A problem of a repository that is not remote is skipped by {@link #REFETCH}, a file that can not be repaired is counted and the others continue.
+	 * </p>
+	 *
+	 * @return The number of repaired, still damaged, skipped and failed files and how many problems are left
+	 * @throws HttpError 400 for an action that is not allowed
+	 */
+	@NonNull
+	public BulkRepair repairAll(@Nullable String repository, @Nullable String kind, @Nullable String path, @NonNull String action, @Nullable String actor, @Nullable String ip) throws Exception {
+		if (!VERIFY.equals(action) && !REFETCH.equals(action)) {
+			throw HttpError.badRequest("Only " + VERIFY + " and " + REFETCH + " repair several files at once");
+		}
+		List<IntegrityProblemEntity> problems = this.problems(repository, kind, path, 0, MAX_BULK_REPAIR);
+		int repaired = 0;
+		int damaged = 0;
+		int skipped = 0;
+		int failed = 0;
+		for (IntegrityProblemEntity problem : problems) {
+			RepositoryEntity entity = this.repositories.get(problem.repository());
+			if (entity == null || REFETCH.equals(action) && this.repositories.classOf(problem.repository()) != RepositoryClass.REMOTE) {
+				skipped++;
+				continue;
+			}
+			try {
+				if (this.repair(entity, problem.path(), action, actor, ip) == null) {
+					repaired++;
+				} else {
+					damaged++;
+				}
+			} catch (Exception e) {
+				LOGGER.warn("Failed to repair {} of {}", problem.path(), problem.repository(), e);
+				failed++;
+			}
+		}
+		return new BulkRepair(repaired, damaged, skipped, failed, this.count(repository, kind, path));
+	}
+
+	/**
+	 * The result of {@link #repairAll}.<br>
+	 *
+	 * @param repaired The files that are intact afterward
+	 * @param damaged The files that are still damaged
+	 * @param skipped The files the action does not apply to
+	 * @param failed The files whose repair failed with an error, e.g. an unreachable upstream
+	 * @param remaining The problems that are still listed
+	 */
+	public record BulkRepair(int repaired, int damaged, int skipped, int failed, long remaining) {}
 
 	/**
 	 * When a blob of the repository was verified last, null if none was verified yet.<br>

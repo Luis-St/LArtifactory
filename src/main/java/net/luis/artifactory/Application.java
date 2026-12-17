@@ -450,6 +450,7 @@ public class Application {
 			config.routes.get("/api/repositories/{name}/vulnerabilities", vulnerabilityHandler::version);
 			config.routes.post("/api/repositories/{name}/vulnerabilities/scan", vulnerabilityHandler::scan);
 			config.routes.get("/api/integrity", integrityHandler::list);
+			config.routes.post("/api/integrity/repair", integrityHandler::repairAll);
 			config.routes.get("/api/vulnerabilities", vulnerabilityHandler::list);
 			config.routes.get("/api/summary", browseHandler::summary);
 			config.routes.get("/api/packages", browseHandler::packages);
