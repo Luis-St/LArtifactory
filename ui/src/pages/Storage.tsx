@@ -30,7 +30,9 @@ export function Storage() {
 	const [testing, setTesting] = useState<string | null>(null);
 
 	// A migration runs in the background, its progress is polled until it is paused or ended
-	const moving = (migrations.data ?? []).some(migration => migration.state === 'queued' || migration.state === 'running');
+	// A sweep runs in the job storage-sweep, its progress is polled the same way
+	const moving = (migrations.data ?? []).some(migration => migration.state === 'queued' || migration.state === 'running')
+		|| (locations.data ?? []).some(location => location.fullSweep?.running === true || location.fullSweep?.requested === true);
 	const {reload: reloadLocations} = locations;
 	const {reload: reloadMigrations} = migrations;
 	useEffect(() => {
@@ -57,11 +59,12 @@ export function Storage() {
 		reloadMigrations();
 	};
 
-	const test = async (location: StorageLocation) => {
+	const test = async (location: StorageLocation, saved?: string) => {
 		setTesting(location.id);
 		try {
 			const result = await api.testStorageLocation(location.id);
-			notify(result.success ? `${location.name} works (${result.durationMillis} ms)` : `Test of ${location.name} failed: ${result.message}`, result.success ? 'success' : 'error');
+			const prefix = saved ? `${saved}, ` : '';
+			notify(result.success ? `${prefix}${location.name} works (${result.durationMillis} ms)` : `${prefix}test of ${location.name} failed: ${result.message}`, result.success ? 'success' : 'error');
 			reloadLocations();
 		} catch (e) {
 			notify(errorText(e), 'error');
@@ -110,31 +113,15 @@ export function Storage() {
 				actions={<Button variant="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16}/>New location</Button>}
 			/>
 			<div className="stack">
-				<Card title="Locations" className="card-flush">
-					{locations.error && <div className="storage-card-body"><ErrorBox error={locations.error} onRetry={reloadLocations}/></div>}
-					{!locations.data ? (!locations.error && <div className="storage-card-body"><Spinner rows={3}/></div>) : list.length === 0 ? <Empty title="No storage locations"/> : (
-						<div className="table-scroll">
-							<table className="table">
-								<thead>
-								<tr>
-									<th>Location</th>
-									<th>State</th>
-									<th className="num">Blobs</th>
-									<th className="num">Used</th>
-									<th>Space</th>
-									<th>Last test</th>
-									<th>Full sweep</th>
-									<th/>
-								</tr>
-								</thead>
-								<tbody>
-								{list.map(location => (
-									<LocationRow key={location.id} location={location} locations={list} testing={testing === location.id} onTest={() => test(location)} onEdit={() => setEditing(location)}
-												 onWriteTarget={() => makeWriteTarget(location)} onState={state => changeState(location, state)} onMigrate={() => setMigrating(location)}
-												 onSweep={() => sweep(location)} onDelete={() => setDeleting(location)}/>
-								))}
-								</tbody>
-							</table>
+				<Card title="Locations">
+					{locations.error && <ErrorBox error={locations.error} onRetry={reloadLocations}/>}
+					{!locations.data ? (!locations.error && <Spinner rows={3}/>) : list.length === 0 ? <Empty title="No storage locations"/> : (
+						<div className="storage-locations">
+							{list.map(location => (
+								<LocationCard key={location.id} location={location} locations={list} testing={testing === location.id} onTest={() => test(location)} onEdit={() => setEditing(location)}
+											  onWriteTarget={() => makeWriteTarget(location)} onState={state => changeState(location, state)} onMigrate={() => setMigrating(location)}
+											  onSweep={() => sweep(location)} onDelete={() => setDeleting(location)}/>
+							))}
 						</div>
 					)}
 				</Card>
@@ -146,15 +133,16 @@ export function Storage() {
 				</p>
 			</div>
 
+			{/* A saved location is tested right away, its marker and the test result decide whether it can receive blobs */}
 			{creating && <LocationDialog onClose={() => setCreating(false)} onSaved={location => {
 				setCreating(false);
 				reloadLocations();
-				notify(`Location ${location.name} created, test it and make it the write target or migrate blobs to it`);
+				test(location, `Location ${location.name} created`);
 			}}/>}
 			{editing && <LocationDialog location={editing} onClose={() => setEditing(null)} onSaved={location => {
 				setEditing(null);
 				reloadLocations();
-				notify(`Location ${location.name} saved`);
+				test(location, `Location ${location.name} saved`);
 			}}/>}
 			{migrating && <MigrationDialog source={migrating} locations={list} onClose={() => setMigrating(null)} onStarted={migration => {
 				setMigrating(null);
@@ -218,7 +206,7 @@ function MarkerBadge({location}: { location: StorageLocation }) {
 	return <Tooltip content={info.description}><Badge tone={info.tone}>{info.label}</Badge></Tooltip>;
 }
 
-function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarget, onState, onMigrate, onSweep, onDelete}: {
+function LocationCard({location, locations, testing, onTest, onEdit, onWriteTarget, onState, onMigrate, onSweep, onDelete}: {
 	location: StorageLocation;
 	locations: StorageLocation[];
 	testing: boolean;
@@ -234,55 +222,35 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 	const migrating = location.activeMigration !== null;
 	const targets = locations.filter(other => other.id !== location.id && receiveBlocker(other) === undefined && other.activeMigration === null);
 	const writeTargetBlocker = receiveBlocker(location);
+	// A new, tested location is usually meant to become the write target, the step is offered right on the card
+	const suggestWriteTarget = !location.writeTarget && writeTargetBlocker === undefined && location.blobCount === 0 && !migrating;
 	const deleteReason = location.writeTarget ? 'It is the write target, make another location the write target first'
 		: migrating ? 'A migration uses it'
 			: location.blobCount > 0 ? `It holds ${formatNumber(location.blobCount)} blobs, migrate them to another location first` : undefined;
 
 	return (
-		<tr>
-			<td>
+		<div className="storage-location-card">
+			<div className="storage-location-head">
 				<div className="storage-location">
 					<span className="cell-inline">
 						<strong>{location.name}</strong>
 						<Badge>{location.type === 'sftp' ? 'SFTP' : 'local'}</Badge>
 						{location.writeTarget && <Tooltip content={WRITE_TARGET_DESCRIPTION}><Badge tone="accent">write target</Badge></Tooltip>}
+						<Tooltip content={state.description}><Badge tone={state.tone}>{state.label}</Badge></Tooltip>
+						{migrating && <Tooltip content={MIGRATING_DESCRIPTION}><Badge tone="accent">migrating</Badge></Tooltip>}
+						<MarkerBadge location={location}/>
 					</span>
 					<span className="muted small break">{describeLocation(location)}</span>
 					{location.config.error && <span className="danger-text small">Invalid configuration: {location.config.error}</span>}
+					{location.markerState !== null && location.markerState !== 'verified' && location.markerMessage && <span className="danger-text small break">{location.markerMessage}</span>}
 				</div>
-			</td>
-			<td className="shrink">
-				<span className="cell-inline">
-					<Tooltip content={state.description}><Badge tone={state.tone}>{state.label}</Badge></Tooltip>
-					{migrating && <Tooltip content={MIGRATING_DESCRIPTION}><Badge tone="accent">migrating</Badge></Tooltip>}
-					<MarkerBadge location={location}/>
-				</span>
-				{location.markerState !== null && location.markerState !== 'verified' && location.markerMessage && <div className="danger-text small break">{location.markerMessage}</div>}
-			</td>
-			<td className="num">{formatNumber(location.blobCount)}</td>
-			<td className="num">{formatBytes(location.usedBytes)}</td>
-			<td><SpaceMeter free={location.freeBytes} total={location.totalBytes}/></td>
-			<td className="small">
-				{!location.lastTest ? <span className="faint">Not tested yet</span> : (
-					<div className="storage-test">
-						<span className="cell-inline">
-							<Tooltip content={`${location.lastTest.success ? 'The marker file was checked and a probe file was written, read back and deleted.' : `The test failed: ${location.lastTest.message}.`} Tested ${formatDate(location.lastTest.testedAt)}, results are kept until the server restarts.`}>
-									{location.lastTest.success ? <Badge tone="success">passed</Badge> : <Badge tone="danger">failed</Badge>}
-								</Tooltip>
-							<span className="muted nowrap">{formatRelative(location.lastTest.testedAt)} · {location.lastTest.durationMillis} ms</span>
-						</span>
-						{!location.lastTest.success && <span className="danger-text break">{location.lastTest.message}</span>}
-					</div>
-				)}
-			</td>
-			<td className="small"><SweepCell location={location}/></td>
-			<td className="actions">
 				<span className="row-actions">
+					{suggestWriteTarget && <Button small variant="primary" onClick={onWriteTarget}><Icon name="check" size={14}/>Make write target</Button>}
 					<Button small variant="ghost" disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
 					<Menu label="Location actions" items={[
 						{label: 'Edit location', icon: 'settings', onSelect: onEdit},
 						{
-							label: 'Make write target', icon: 'check', onSelect: onWriteTarget, hidden: location.writeTarget, disabled: writeTargetBlocker !== undefined,
+							label: 'Make write target', icon: 'check', onSelect: onWriteTarget, hidden: location.writeTarget || suggestWriteTarget, disabled: writeTargetBlocker !== undefined,
 							title: writeTargetBlocker,
 						},
 						{
@@ -296,14 +264,43 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 						{label: 'Mark active', icon: 'play', onSelect: () => onState('active'), hidden: location.state !== 'read_only'},
 						{
 							label: 'Run full sweep now', icon: 'search', onSelect: onSweep, disabled: location.fullSweep?.running === true,
-							title: location.fullSweep?.running ? 'A full sweep of this location is in progress, it continues with every run of the job storage-sweep'
-								: 'Lists the location to delete stray copies and leftover temporary files and to count missing blobs',
+							title: location.fullSweep?.running ? 'A full sweep of this location is in progress' : undefined,
 						},
 						{label: 'Delete location', icon: 'trash', onSelect: onDelete, danger: true, disabled: deleteReason !== undefined, title: deleteReason},
 					]}/>
 				</span>
-			</td>
-		</tr>
+			</div>
+			<dl className="storage-location-facts">
+				<div>
+					<dt>Blobs</dt>
+					<dd>{formatNumber(location.blobCount)} <span className="muted">({formatBytes(location.usedBytes)})</span></dd>
+				</div>
+				<div>
+					<dt>Space</dt>
+					<dd><SpaceMeter free={location.freeBytes} total={location.totalBytes}/></dd>
+				</div>
+				<div>
+					<dt>Last test</dt>
+					<dd>
+						{!location.lastTest ? <span className="faint small">{testing ? 'Testing…' : 'Not tested yet'}</span> : (
+							<div className="storage-test small">
+								<span className="cell-inline">
+									<Tooltip content={`${location.lastTest.success ? 'Marker checked, probe file written, read back and deleted.' : `Failed: ${location.lastTest.message}.`} Tested ${formatDate(location.lastTest.testedAt)}.`}>
+										{location.lastTest.success ? <Badge tone="success">passed</Badge> : <Badge tone="danger">failed</Badge>}
+									</Tooltip>
+									<span className="muted nowrap">{formatRelative(location.lastTest.testedAt)} · {location.lastTest.durationMillis} ms</span>
+								</span>
+								{!location.lastTest.success && <span className="danger-text break">{location.lastTest.message}</span>}
+							</div>
+						)}
+					</dd>
+				</div>
+				<div>
+					<dt>Full sweep</dt>
+					<dd className="small"><SweepCell location={location}/></dd>
+				</div>
+			</dl>
+		</div>
 	);
 }
 
@@ -633,7 +630,10 @@ function MigrationDialog({source, locations, onClose, onStarted}: { source: Stor
 	const [verify, setVerify] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
-	const targetName = candidates.find(location => location.id === target)?.name ?? 'the target';
+	const targetLocation = candidates.find(location => location.id === target);
+	const targetName = targetLocation?.name ?? 'the target';
+	// Many sftp servers can not tell their free space, the warning is only shown when it is known
+	const tooSmall = targetLocation?.freeBytes != null && targetLocation.freeBytes < source.usedBytes;
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
@@ -670,6 +670,11 @@ function MigrationDialog({source, locations, onClose, onStarted}: { source: Stor
 				</p>
 				<Toggle checked={verify} onChange={setVerify} label="Verify every copy"
 						description={`Reads each blob back from ${targetName} and compares its SHA-256 before the location is switched. Costs a second transfer, recommended for remote targets.`}/>
+				{tooSmall && targetLocation && (
+					<div className="notice notice-warning small">
+						{targetName} has {formatBytes(targetLocation.freeBytes!)} free, less than the {formatBytes(source.usedBytes)} of {source.name}. The migration fails once the target is full.
+					</div>
+				)}
 				{source.writeTarget && (
 					<div className="notice small">
 						{source.name} is the write target. The write target moves to {targetName} when the migration starts, so new uploads go there right away.

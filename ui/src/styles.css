@@ -4154,8 +4154,50 @@ span.upload-error {
 
 /* Storage */
 
-.storage-card-body {
-	padding: 0 18px 16px;
+/* One card per storage location: name, badges and actions on top, the facts in a grid that wraps on narrow screens */
+.storage-locations {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.storage-location-card {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-small);
+	background: var(--surface);
+}
+
+.storage-location-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+
+.storage-location-facts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 10px 24px;
+	margin: 0;
+}
+
+.storage-location-facts dt {
+	margin-bottom: 3px;
+	color: var(--faint);
+	font-size: 0.74rem;
+	font-weight: 650;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.storage-location-facts dd {
+	margin: 0;
+	min-width: 0;
 }
 
 .storage-location, .storage-test {
