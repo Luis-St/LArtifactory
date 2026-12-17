@@ -1903,6 +1903,50 @@ input:disabled {
 	white-space: nowrap;
 }
 
+.tooltip-anchor {
+	display: inline-flex;
+	border-radius: 999px;
+	cursor: help;
+}
+
+.tooltip-anchor:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+/* Styled like the chart tooltip, but wrapping and positioned fixed by the Tooltip component */
+.tooltip {
+	position: fixed;
+	z-index: 60;
+	width: max-content;
+	max-width: 280px;
+	padding: 7px 10px;
+	transform: translate(-50%, -100%);
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-small);
+	box-shadow: var(--shadow-popup);
+	color: var(--text);
+	font-size: 0.8rem;
+	font-weight: 400;
+	line-height: 1.45;
+	text-align: left;
+	white-space: normal;
+	pointer-events: none;
+	/* Only the opacity is animated, a transform would undo the centering */
+	animation: tooltip-in 0.12s ease-out;
+}
+
+.tooltip-below {
+	transform: translate(-50%, 0);
+}
+
+@keyframes tooltip-in {
+	from {
+		opacity: 0;
+	}
+}
+
 .chart-tooltip-row {
 	display: flex;
 	align-items: center;

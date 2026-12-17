@@ -2,7 +2,7 @@ import {type FormEvent, useEffect, useRef, useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
 import {Select} from '../components/Select';
-import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle} from '../components/ui';
+import {Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Segmented, Spinner, Toggle, Tooltip} from '../components/ui';
 import {formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
 import {href} from '../router';
@@ -179,17 +179,20 @@ export function Storage() {
 }
 
 const STATE_INFO: Record<StorageLocationState, { label: string; tone: 'success' | 'neutral' | 'warning'; description: string }> = {
-	active: {label: 'active', tone: 'success', description: 'Blobs are read from and can be written to this location'},
-	read_only: {label: 'read only', tone: 'neutral', description: 'Blobs are read from this location, nothing new is written to it'},
-	draining: {label: 'draining', tone: 'warning', description: 'A migration moves the blobs away, reads still work and nothing new is written to it'},
+	active: {label: 'active', tone: 'success', description: 'Blobs are read from this location and new blobs can be written to it, it can be the write target or the target of a migration.'},
+	read_only: {label: 'read only', tone: 'neutral', description: 'Blobs are read from this location, nothing new is written to it. Mark it active again to use it as a target.'},
+	draining: {label: 'draining', tone: 'warning', description: 'A migration moves the blobs away. Downloads keep working and nothing new is written to it, it gets its previous state back if the migration is cancelled.'},
 };
 
-const MARKER_INFO: Record<StorageMarkerState, { label: string; tone: 'success' | 'warning' | 'danger' }> = {
-	verified: {label: 'marker verified', tone: 'success'},
-	missing: {label: 'marker missing', tone: 'warning'},
-	foreign: {label: 'foreign marker', tone: 'danger'},
-	unreachable: {label: 'unreachable', tone: 'warning'},
+const MARKER_INFO: Record<StorageMarkerState, { label: string; tone: 'success' | 'warning' | 'danger'; description: string }> = {
+	verified: {label: 'marker verified', tone: 'success', description: 'The marker file .lartifactory-location in the root holds the id of this location, the directory is the one the location was created for.'},
+	missing: {label: 'marker missing', tone: 'warning', description: 'The location holds blobs but its marker file is gone, e.g. a share that is not mounted. Its blobs answer 503 and sweeps skip it until the marker is back.'},
+	foreign: {label: 'foreign marker', tone: 'danger', description: 'The marker file belongs to another location, two locations reach the same place. Nothing is read, written or deleted until it is fixed.'},
+	unreachable: {label: 'unreachable', tone: 'warning', description: 'The marker file could not be read because the location could not be reached, test it again once the server or share is back.'},
 };
+
+const WRITE_TARGET_DESCRIPTION = 'New blobs are written to this location. There is always exactly one write target, it must be active and have a verified marker.';
+const MIGRATING_DESCRIPTION = 'A migration of this location is queued, running or paused, see Migrations below.';
 
 /** Why a location can not receive new blobs (write target or migration target), undefined if it can. */
 function receiveBlocker(location: StorageLocation): string | undefined {
@@ -209,10 +212,10 @@ function receiveBlocker(location: StorageLocation): string | undefined {
  */
 function MarkerBadge({location}: { location: StorageLocation }) {
 	if (location.markerState === null) {
-		return <span className="faint small" title="The marker file is checked when the location is tested">marker not checked</span>;
+		return <Tooltip content="The marker file is checked when the location is tested, test it before it receives blobs."><span className="faint small">marker not checked</span></Tooltip>;
 	}
 	const info = MARKER_INFO[location.markerState];
-	return <Badge tone={info.tone} title={location.markerMessage ?? undefined}>{info.label}</Badge>;
+	return <Tooltip content={info.description}><Badge tone={info.tone}>{info.label}</Badge></Tooltip>;
 }
 
 function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarget, onState, onMigrate, onSweep, onDelete}: {
@@ -242,7 +245,7 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 					<span className="cell-inline">
 						<strong>{location.name}</strong>
 						<Badge>{location.type === 'sftp' ? 'SFTP' : 'local'}</Badge>
-						{location.writeTarget && <Badge tone="accent" title="New blobs are written to this location">write target</Badge>}
+						{location.writeTarget && <Tooltip content={WRITE_TARGET_DESCRIPTION}><Badge tone="accent">write target</Badge></Tooltip>}
 					</span>
 					<span className="muted small break">{describeLocation(location)}</span>
 					{location.config.error && <span className="danger-text small">Invalid configuration: {location.config.error}</span>}
@@ -250,8 +253,8 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 			</td>
 			<td className="shrink">
 				<span className="cell-inline">
-					<Badge tone={state.tone} title={state.description}>{state.label}</Badge>
-					{migrating && <Badge tone="accent" title="A migration of this location is queued, running or paused, see Migrations below">migrating</Badge>}
+					<Tooltip content={state.description}><Badge tone={state.tone}>{state.label}</Badge></Tooltip>
+					{migrating && <Tooltip content={MIGRATING_DESCRIPTION}><Badge tone="accent">migrating</Badge></Tooltip>}
 					<MarkerBadge location={location}/>
 				</span>
 				{location.markerState !== null && location.markerState !== 'verified' && location.markerMessage && <div className="danger-text small break">{location.markerMessage}</div>}
@@ -261,9 +264,11 @@ function LocationRow({location, locations, testing, onTest, onEdit, onWriteTarge
 			<td><SpaceMeter free={location.freeBytes} total={location.totalBytes}/></td>
 			<td className="small">
 				{!location.lastTest ? <span className="faint">Not tested yet</span> : (
-					<div className="storage-test" title={`${location.lastTest.message}, ${formatDate(location.lastTest.testedAt)}`}>
+					<div className="storage-test">
 						<span className="cell-inline">
-							{location.lastTest.success ? <Badge tone="success">passed</Badge> : <Badge tone="danger">failed</Badge>}
+							<Tooltip content={`${location.lastTest.success ? 'The marker file was checked and a probe file was written, read back and deleted.' : `The test failed: ${location.lastTest.message}.`} Tested ${formatDate(location.lastTest.testedAt)}, results are kept until the server restarts.`}>
+									{location.lastTest.success ? <Badge tone="success">passed</Badge> : <Badge tone="danger">failed</Badge>}
+								</Tooltip>
 							<span className="muted nowrap">{formatRelative(location.lastTest.testedAt)} · {location.lastTest.durationMillis} ms</span>
 						</span>
 						{!location.lastTest.success && <span className="danger-text break">{location.lastTest.message}</span>}
@@ -313,9 +318,12 @@ function SweepCell({location}: { location: StorageLocation }) {
 	}
 	const counts = `${formatNumber(sweep.deletedBlobs)} stray or orphaned deleted, ${formatNumber(sweep.deletedParts)} leftover temporary files deleted`;
 	return (
-		<div className="storage-test" title={counts}>
+		<div className="storage-test">
 			<span className="cell-inline">
-				{sweep.running ? <Badge tone="accent">running</Badge> : sweep.requested ? <Badge tone="neutral">queued</Badge> : <Badge tone="success">done</Badge>}
+				<Tooltip content={sweep.running ? `The sweep lists the location prefix by prefix, it continues with every run of the job storage-sweep. So far ${counts}.`
+					: sweep.requested ? 'The sweep starts with the next run of the job storage-sweep.' : `The last full sweep ended: ${counts}.`}>
+					{sweep.running ? <Badge tone="accent">running</Badge> : sweep.requested ? <Badge tone="neutral">queued</Badge> : <Badge tone="success">done</Badge>}
+				</Tooltip>
 				<span className="muted nowrap">
 					{sweep.running ? `${sweep.sweptPrefixes} of ${sweep.totalPrefixes} prefixes` : sweep.finishedAt ? formatRelative(sweep.finishedAt) : 'waits for the job'}
 				</span>
@@ -677,13 +685,13 @@ function MigrationDialog({source, locations, onClose, onStarted}: { source: Stor
 	);
 }
 
-const MIGRATION_TONES: Record<StorageMigrationState, 'accent' | 'neutral' | 'warning' | 'success' | 'danger'> = {
-	queued: 'neutral',
-	running: 'accent',
-	paused: 'warning',
-	completed: 'success',
-	failed: 'danger',
-	cancelled: 'neutral',
+const MIGRATION_INFO: Record<StorageMigrationState, { tone: 'accent' | 'neutral' | 'warning' | 'success' | 'danger'; description: string }> = {
+	queued: {tone: 'neutral', description: 'The migration waits to be started in the background.'},
+	running: {tone: 'accent', description: 'Blobs are copied to the target, the source is draining. Progress is saved, a restart continues the migration.'},
+	paused: {tone: 'warning', description: 'Paused after the blobs in progress, resume it to continue. The source stays draining while it is paused.'},
+	completed: {tone: 'success', description: 'All blobs were moved to the target.'},
+	failed: {tone: 'danger', description: 'The migration stopped with an error or blobs failed after their retry. The blobs moved so far stay in the target.'},
+	cancelled: {tone: 'neutral', description: 'Cancelled by an administrator. The blobs moved so far stay in the target, the source got its state from before the migration back.'},
 };
 
 function Migrations({migrations, error, onRetry, onChanged}: { migrations: StorageMigration[] | undefined; error: Error | undefined; onRetry: () => void; onChanged: () => void }) {
@@ -732,8 +740,8 @@ function MigrationRow({migration, onChanged}: { migration: StorageMigration; onC
 				<div>
 					<span className="cell-inline">
 						<strong>{migration.sourceName} → {migration.targetName}</strong>
-						<Badge tone={MIGRATION_TONES[migration.state]}>{migration.state}</Badge>
-						{migration.verify && <Badge title="Every copy is read back and compared with its digest">verified</Badge>}
+						<Tooltip content={MIGRATION_INFO[migration.state].description}><Badge tone={MIGRATION_INFO[migration.state].tone}>{migration.state}</Badge></Tooltip>
+						{migration.verify && <Tooltip content="Every copy is read back from the target and compared with its SHA-256 before the blob is switched."><Badge>verified</Badge></Tooltip>}
 					</span>
 					<span className="muted small">
 						{migration.startedAt ? `Started ${formatRelative(migration.startedAt)}` : `Created ${formatRelative(migration.createdAt)}`}

@@ -1,4 +1,4 @@
-import {type ButtonHTMLAttributes, type ReactNode, useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import type {RepositoryType} from '../types';
 import {highlight} from './highlight';
 import {Icon, type IconName} from './icons';
@@ -29,6 +29,39 @@ export function TypeIcon({type, size = 36}: { type: RepositoryType; size?: numbe
 
 export function Badge({children, tone = 'neutral', className, title}: { children: ReactNode; tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'accent'; className?: string; title?: string }) {
 	return <span className={`badge badge-${tone}${className ? ' ' + className : ''}`} title={title}>{children}</span>;
+}
+
+/**
+ * A small styled tooltip shown while the pointer rests on its children or they have the keyboard focus, used for short explanations of badges and states.
+ * It is positioned fixed like the menu so scrolling table containers do not clip it, and placed below its anchor near the top of the window.
+ */
+export function Tooltip({content, children}: { content: ReactNode; children: ReactNode }) {
+	const id = useId();
+	const anchor = useRef<HTMLSpanElement>(null);
+	const [position, setPosition] = useState<{ left: number; top: number; below: boolean } | null>(null);
+	const show = () => {
+		const rect = anchor.current?.getBoundingClientRect();
+		if (rect) {
+			const below = rect.top < 120;
+			setPosition({left: Math.min(Math.max(rect.left + rect.width / 2, 150), window.innerWidth - 150), top: below ? rect.bottom + 6 : rect.top - 6, below});
+		}
+	};
+	const hide = () => setPosition(null);
+	useEffect(() => {
+		if (!position) {
+			return;
+		}
+		window.addEventListener('scroll', hide, true);
+		return () => window.removeEventListener('scroll', hide, true);
+	}, [position]);
+	return (
+		<span ref={anchor} className="tooltip-anchor" tabIndex={0} aria-describedby={position ? id : undefined} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
+			{children}
+			{position && (
+				<span id={id} role="tooltip" className={`tooltip${position.below ? ' tooltip-below' : ''}`} style={{left: position.left, top: position.top}}>{content}</span>
+			)}
+		</span>
+	);
 }
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost'; small?: boolean };
