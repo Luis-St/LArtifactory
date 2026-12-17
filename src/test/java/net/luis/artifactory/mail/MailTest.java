@@ -20,6 +20,15 @@ class MailTest {
 	}
 	
 	@Test
+	void namesMethodAndAddressOfFailedSignIn() {
+		Mail mail = new AccountMails(null).signInFailed("jane", "a recovery code", "203.0.113.7");
+		assertEquals("Failed sign in to your LArtifactory account", mail.subject());
+		assertTrue(mail.text().contains("entered a recovery code that is not valid"), mail.text());
+		assertTrue(mail.text().contains("203.0.113.7"), mail.text());
+		assertTrue(mail.html().contains("203.0.113.7"), mail.html());
+	}
+	
+	@Test
 	void loadsLogoFromBaseUrl() {
 		Mail mail = new AccountMails("https://artifacts.example.com").emailChanged("jane", "j***@example.com");
 		assertTrue(mail.html().contains("src=\"https://artifacts.example.com/ui/mail-logo.png\""), mail.html());

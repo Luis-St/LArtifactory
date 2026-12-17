@@ -1283,6 +1283,9 @@ so the result does not depend on files the caller can not even see, and `DELETE 
   The password alone is then rejected for basic auth and `npm login`,
   because both would otherwise skip the second factor, so clients use access tokens instead.
   Wrong codes count towards the same login lockout as wrong passwords, and a challenge ends after 5 wrong codes.
+  The first wrong code of a challenge sends a mail with the tried factor and the client address to the verified email address,
+  because the correct password came from someone who may not be the user.
+  Further wrong codes of the same challenge send no mail, so retries do not flood the mailbox, but every one is audited as `mfa.failed`.
   For these users the correct password does not reset the lockout counter, only a completed sign in does,
   because signing in again with the password would otherwise allow guessing codes without limit.
   If codes by email are the only factor, the server can not send mails and no recovery code is left,

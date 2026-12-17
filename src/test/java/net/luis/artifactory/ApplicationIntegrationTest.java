@@ -175,6 +175,8 @@ class ApplicationIntegrationTest {
 		assertEquals("m***@example.com", challengeJson.get("emailHint").asString());
 		String id = challengeJson.get("challenge").asString();
 		assertEquals(401, this.send("POST", "/api/session/mfa", null, "{\"challenge\":\"" + id + "\",\"method\":\"totp\",\"code\":\"000000\"}").statusCode());
+		// A wrong second factor after the correct password is mailed to the user
+		assertEquals("authenticator app", this.mailMatching("mfa@example.com", "entered a code of your (authenticator app) that is not valid"));
 		HttpResponse<String> completed = this.send("POST", "/api/session/mfa", null, "{\"challenge\":\"" + id + "\",\"method\":\"recovery\",\"code\":\"" + codes.getFirst().toLowerCase(Locale.ROOT) + "\"}");
 		assertEquals(201, completed.statusCode(), completed.body());
 		assertEquals(200, this.send("GET", "/api/me", "Bearer " + Json.parse(completed.body()).get("token").asString(), null).statusCode());
@@ -183,6 +185,9 @@ class ApplicationIntegrationTest {
 		// A used recovery code is spent, a code by email completes a new challenge
 		id = Json.parse(this.send("POST", "/api/session", basic("mfa", password), "{}").body()).get("challenge").asString();
 		assertEquals(401, this.send("POST", "/api/session/mfa", null, "{\"challenge\":\"" + id + "\",\"method\":\"recovery\",\"code\":\"" + codes.getFirst() + "\"}").statusCode());
+		assertEquals("recovery code", this.mailMatching("mfa@example.com", "entered a (recovery code) that is not valid"));
+		// Only the first wrong code of a sign in sends a mail, the code by email below is the next mail
+		assertEquals(401, this.send("POST", "/api/session/mfa", null, "{\"challenge\":\"" + id + "\",\"method\":\"totp\",\"code\":\"000000\"}").statusCode());
 		assertEquals(204, this.send("POST", "/api/session/mfa/email", null, "{\"challenge\":\"" + id + "\"}").statusCode());
 		String emailCode = this.mailMatching("mfa@example.com", "code is:\\s+(\\d{6})");
 		assertEquals(201, this.send("POST", "/api/session/mfa", null, "{\"challenge\":\"" + id + "\",\"method\":\"email\",\"code\":\"" + emailCode + "\"}").statusCode());

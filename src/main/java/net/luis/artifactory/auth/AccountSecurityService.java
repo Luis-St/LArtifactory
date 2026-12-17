@@ -314,6 +314,7 @@ public class AccountSecurityService {
 		};
 		if (!valid) {
 			this.failure(address, challenge.username(), parsed.id());
+			this.mailSignInFailure(challenge, security, parsed, address);
 			synchronized (challenge) {
 				if (++challenge.attempts >= MAX_ATTEMPTS) {
 					this.challenges.remove(challenge.id());
@@ -328,6 +329,30 @@ public class AccountSecurityService {
 		}
 		this.throttle.success(address, challenge.username());
 		return challenge;
+	}
+	
+	/**
+	 * Tells the user about a wrong second factor of a sign in, the password was correct, so someone else may know it.<br>
+	 * Only the first wrong code of a challenge sends a mail, retries would otherwise flood the mailbox, every further one is still audited.<br>
+	 */
+	private void mailSignInFailure(@NonNull Challenge challenge, @NonNull UserSecurityEntity security, @NonNull MfaMethod method, @NonNull String address) {
+		String email = security.email();
+		if (email == null || !this.mail.available()) {
+			return;
+		}
+		synchronized (challenge) {
+			if (challenge.failureMailed) {
+				return;
+			}
+			challenge.failureMailed = true;
+		}
+		String description = switch (method) {
+			case TOTP -> "a code of your authenticator app";
+			case EMAIL -> "a code sent by email";
+			case RECOVERY -> "a recovery code";
+		};
+		Mail mail = this.mails.signInFailed(challenge.username(), description, address);
+		this.mailExecutor.execute(() -> this.sendQuietly(email, mail));
 	}
 	//endregion
 	
@@ -746,6 +771,7 @@ public class AccountSecurityService {
 		private final List<String> methods;
 		private final String emailHint;
 		private int attempts;
+		private boolean failureMailed;
 		private int mailsSent;
 		private Instant lastMailAt;
 		private String emailCodeHash;

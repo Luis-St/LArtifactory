@@ -4,7 +4,7 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The mails of the account security: sign in and confirmation codes, email verification, address changes and password recovery.<br>
+ * The mails of the account security: sign in and confirmation codes, failed sign ins, email verification, address changes and password recovery.<br>
  */
 public class AccountMails {
 
@@ -26,6 +26,23 @@ public class AccountMails {
 			.code(code)
 			.paragraph("It is valid for " + minutes + " minutes.")
 			.notice("If you did not try to sign in, someone knows your password: change it right away.")
+			.build();
+	}
+
+	/**
+	 * Sent after a wrong second factor during a sign in, the password of the sign in was correct.<br>
+	 *
+	 * @param method The second factor that was tried, e.g. "a code of your authenticator app"
+	 * @param address The address of the client that tried to sign in
+	 */
+	@NonNull
+	public Mail signInFailed(@NonNull String username, @NonNull String method, @NonNull String address) {
+		return Mail.builder("Failed sign in to your LArtifactory account", this.baseUrl)
+			.preheader("Someone entered your password but a wrong second factor.")
+			.greeting(username)
+			.paragraph("Someone tried to sign in to your account with the correct password, but entered " + method + " that is not valid.")
+			.paragraph("The sign in came from " + address + ".")
+			.notice("If this was not you, someone knows your password: change it right away.")
 			.build();
 	}
 
