@@ -13,7 +13,7 @@ testcontainers = "2.0.5"
 bouncycastle = "1.87"
 xz = "1.13"
 aircompressor = "2.0.3"
-sshd = "2.20.1"
+sshd = "2.21.0"
 
 [libraries]
 lutils = { module = "net.luis:LUtils", version.ref = "lutils" }
