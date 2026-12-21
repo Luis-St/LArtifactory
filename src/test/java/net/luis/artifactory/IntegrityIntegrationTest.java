@@ -159,6 +159,40 @@ class IntegrityIntegrationTest {
 	}
 
 	@Test
+	void webhooksSendCustomPayloads() throws Exception {
+		List<JsonNode> received = new CopyOnWriteArrayList<>();
+		this.upstream.createContext("/custom-hook", exchange -> {
+			try (exchange) {
+				received.add(Json.parse(exchange.getRequestBody().readAllBytes()));
+				exchange.sendResponseHeaders(204, -1);
+			}
+		});
+		String url = this.upstreamUrl + "/custom-hook";
+		assertEquals(8, Json.parse(this.expect(200, "GET", "/api/webhooks/events", this.admin, null).body()).size());
+		this.expect(400, "POST", "/api/webhooks", this.admin, "{\"url\":\"" + url + "\",\"payloads\":[{\"event\":\"repository.created\",\"fields\":[{\"name\":\"a\",\"value\":\"{{version}}\"}]}]}");
+		JsonNode webhook = Json.parse(this.expect(201, "POST", "/api/webhooks", this.admin, "{\"url\":\"" + url + "\",\"events\":[\"repository.created\"],"
+			+ "\"payloads\":[{\"event\":\"repository.created\",\"fields\":[{\"name\":\"content\",\"value\":\"{{actor}} created {{repository}}\"},{\"name\":\"data.type\",\"value\":\"{{type}}\"}]}]}").body());
+		String path = "/api/webhooks/" + webhook.get("id").asString();
+		assertEquals("content", webhook.get("payloads").get(0).get("fields").get(0).get("name").asString());
+
+		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"hook-repo\",\"type\":\"generic\"}");
+		for (int attempt = 0; attempt < 50 && received.isEmpty(); attempt++) {
+			Thread.sleep(100);
+		}
+		assertEquals(List.of(Json.parse("{\"content\":\"admin created hook-repo\",\"data\":{\"type\":\"generic\"}}")), List.copyOf(received));
+
+		assertTrue(Json.parse(this.expect(200, "POST", path + "/test?event=repository.created", this.admin, null).body()).get("success").asBoolean());
+		assertEquals("alice created maven-releases", received.getLast().get("content").asString());
+		this.expect(400, "POST", path + "/test?event=unknown", this.admin, null);
+
+		// Payloads are kept unless they are given, and an empty list restores the standard payload
+		assertEquals(1, Json.parse(this.expect(200, "PATCH", path, this.admin, "{\"active\":true}").body()).get("payloads").size());
+		assertEquals(0, Json.parse(this.expect(200, "PATCH", path, this.admin, "{\"payloads\":[]}").body()).get("payloads").size());
+		this.expect(204, "DELETE", path, this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/hook-repo", this.admin, null);
+	}
+
+	@Test
 	void damagedBlobsAreReportedRepairedAndAnnounced() throws Exception {
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"int-local\",\"type\":\"generic\"}");
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"int-other\",\"type\":\"generic\"}");

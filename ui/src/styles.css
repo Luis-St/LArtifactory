@@ -2888,6 +2888,71 @@ input:disabled {
 	min-width: 0;
 }
 
+.webhook-custom {
+	display: block;
+	margin-top: 4px;
+}
+
+.payload-list {
+	border: 1px solid var(--border);
+	border-radius: var(--radius-small);
+}
+
+.payload-event + .payload-event {
+	border-top: 1px solid var(--border);
+}
+
+.payload-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 8px 10px;
+	border: none;
+	background: none;
+	color: var(--text);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.payload-header:hover {
+	background: var(--surface-2);
+}
+
+.payload-header .icon, .payload-header svg {
+	flex: none;
+	transition: transform 0.15s;
+	transform: rotate(-90deg);
+}
+
+.payload-header[aria-expanded='true'] svg {
+	transform: none;
+}
+
+.payload-header > span:first-of-type {
+	flex: 1;
+}
+
+.payload-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 6px 10px 12px;
+}
+
+.payload-row {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto auto;
+	align-items: center;
+	gap: 6px;
+}
+
+.payload-row input {
+	font-family: var(--mono);
+	font-size: 0.82rem;
+}
+
 .member-list {
 	list-style: none;
 	margin: 0;

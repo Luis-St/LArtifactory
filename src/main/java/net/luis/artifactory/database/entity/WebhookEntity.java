@@ -16,6 +16,7 @@ import java.time.Instant;
  * @param active Whether the webhook is enabled
  * @param createdAt When the webhook was created
  * @param createdBy The user that created the webhook, null if unknown
+ * @param payloads The custom payloads per event type as json, null if every event has the standard payload
  */
 public record WebhookEntity(
 	@NonNull String id,
@@ -25,5 +26,6 @@ public record WebhookEntity(
 	@Nullable String events,
 	boolean active,
 	@NonNull Instant createdAt,
-	@Nullable String createdBy
+	@Nullable String createdBy,
+	@Nullable String payloads
 ) {}

@@ -510,7 +510,8 @@ public final class Migrations {
 		}, (builder, _) -> {
 			builder.dropColumn(FINDING_COMPONENT);
 			builder.dropTable(BLOB_CATALOGS);
-		})
+		}),
+		migration(Version.of(2, 14, 0), "Custom payloads of webhooks", (builder, _) -> builder.addColumn(WEBHOOK_PAYLOADS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PAYLOADS))
 	);
 	
 	private Migrations() {}

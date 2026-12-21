@@ -4,6 +4,7 @@ import net.luis.artifactory.Services;
 import net.luis.artifactory.database.UnitOfWork;
 import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.repository.AuditService;
+import net.luis.artifactory.repository.WebhookEvent;
 import net.luis.artifactory.repository.WebhookService;
 import net.luis.artifactory.scheduler.JobContext;
 import net.luis.artifactory.scheduler.JobScheduler;
@@ -66,7 +67,9 @@ public final class RetentionJobs {
 		String detail = detail("deleted", job, context);
 		work.afterCommit(() -> {
 			services.audit().record(null, AuditService.PACKAGE_DELETE, repository.name(), target, null, detail);
-			services.webhooks().dispatch(WebhookService.PACKAGE_DELETED, repository.name(), target);
+			int separator = target.lastIndexOf('@');
+			services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_DELETED, repository.name(), target)
+				.with("package", target.substring(0, separator)).with("version", target.substring(separator + 1)));
 		});
 	}
 }

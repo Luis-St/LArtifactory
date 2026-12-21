@@ -4,13 +4,16 @@ import io.javalin.http.Context;
 import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.database.entity.WebhookEntity;
+import net.luis.artifactory.dto.WebhookPayload;
 import net.luis.artifactory.dto.request.CreateWebhookRequest;
 import net.luis.artifactory.dto.request.UpdateWebhookRequest;
 import net.luis.artifactory.dto.response.*;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.http.Requests;
 import net.luis.artifactory.repository.AuditService;
+import net.luis.artifactory.repository.WebhookPayloads;
 import net.luis.artifactory.repository.WebhookService;
+import net.luis.artifactory.util.Json;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -62,6 +65,35 @@ public class WebhookAdminHandler {
 		return joined.isEmpty() ? null : joined.toString();
 	}
 	
+	/**
+	 * Converts custom payloads into their stored form, an empty string if every event has the standard payload.<br>
+	 */
+	@Nullable
+	private static String validatePayloads(@Nullable List<WebhookPayload> payloads) {
+		if (payloads == null) {
+			return null;
+		}
+		try {
+			return Objects.requireNonNullElse(WebhookPayloads.serialize(payloads), "");
+		} catch (IllegalArgumentException e) {
+			throw HttpError.badRequest(Objects.requireNonNullElse(e.getMessage(), "Invalid payload"));
+		}
+	}
+	
+	@OpenApi(
+		summary = "List the webhook events with the values a custom payload can include",
+		operationId = "listWebhookEvents",
+		path = "/api/webhooks/events",
+		methods = HttpMethod.GET,
+		tags = "Webhooks",
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = WebhookEventResponse[].class))
+	)
+	public void events(@NonNull Context ctx) throws Exception {
+		this.services.auth().requireAdmin(ctx);
+		ctx.json(WebhookService.EVENTS.stream().map(event -> new WebhookEventResponse(event, WebhookPayloads.valuesOf(event).stream()
+			.map(value -> new WebhookEventResponse.WebhookEventValue(value.name(), value.description(), value.standard(), Json.write(value.sample()))).toList())).toList());
+	}
+	
 	@OpenApi(
 		summary = "List webhooks",
 		operationId = "listWebhooks",
@@ -78,7 +110,8 @@ public class WebhookAdminHandler {
 	
 	@OpenApi(
 		summary = "Create a webhook",
-		description = "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted (empty = all)",
+		description = "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted, integrity.problem, vulnerability.found (empty = all). "
+			+ "The payloads replace the standard body per event, their values are texts with placeholders like {{repository}}",
 		operationId = "createWebhook",
 		path = "/api/webhooks",
 		methods = HttpMethod.POST,
@@ -99,7 +132,8 @@ public class WebhookAdminHandler {
 		if (secret != null && secret.length() > 256) {
 			throw HttpError.badRequest("Secret must have at most 256 characters");
 		}
-		WebhookEntity webhook = this.services.webhooks().create(repository, url, secret, events, request.active() == null || request.active(), principal.username());
+		String payloads = validatePayloads(request.payloads());
+		WebhookEntity webhook = this.services.webhooks().create(repository, url, secret, events, request.active() == null || request.active(), principal.username(), payloads == null || payloads.isEmpty() ? null : payloads);
 		this.services.audit().record(principal.username(), AuditService.WEBHOOK_CREATE, repository, webhook.id(), Requests.clientIp(ctx, this.services.config()), url);
 		ctx.status(201).json(WebhookResponse.of(webhook));
 	}
@@ -142,7 +176,8 @@ public class WebhookAdminHandler {
 		if (secret != null && secret.length() > 256) {
 			throw HttpError.badRequest("Secret must have at most 256 characters");
 		}
-		this.services.webhooks().update(webhook.id(), url, events, request.active(), repository, secret);
+		String payloads = validatePayloads(request.payloads());
+		this.services.webhooks().update(webhook.id(), url, events, request.active(), repository, secret, payloads);
 		List<String> changed = new ArrayList<>();
 		if (url != null) {
 			changed.add("url");
@@ -158,6 +193,9 @@ public class WebhookAdminHandler {
 		}
 		if (secret != null) {
 			changed.add("secret");
+		}
+		if (payloads != null) {
+			changed.add("payloads");
 		}
 		this.services.audit().record(principal.username(), AuditService.WEBHOOK_UPDATE, webhook.repository(), webhook.id(), Requests.clientIp(ctx, this.services.config()), changed.isEmpty() ? null : String.join(", ", changed));
 		ctx.json(WebhookResponse.of(Objects.requireNonNull(this.services.webhooks().get(webhook.id()))));
@@ -181,18 +219,23 @@ public class WebhookAdminHandler {
 	}
 	
 	@OpenApi(
-		summary = "Send a test ping to a webhook and return the delivery result",
+		summary = "Send a test ping, or an event with sample values, to a webhook and return the delivery result",
 		operationId = "testWebhook",
 		path = "/api/webhooks/{id}/test",
 		methods = HttpMethod.POST,
 		tags = "Webhooks",
 		pathParams = @OpenApiParam(name = "id", required = true),
+		queryParams = @OpenApiParam(name = "event", description = "The event to send with sample values and the payload the webhook has for it, a ping if it is omitted"),
 		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = WebhookDeliveryResponse.class))
 	)
 	public void test(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
 		WebhookEntity webhook = this.require(ctx);
-		ctx.json(WebhookDeliveryResponse.of(this.services.webhooks().test(webhook)));
+		String event = ctx.queryParam("event");
+		if (event != null && !WebhookService.EVENTS.contains(event)) {
+			throw HttpError.badRequest("Unknown event '" + event + "', allowed: " + WebhookService.EVENTS);
+		}
+		ctx.json(WebhookDeliveryResponse.of(this.services.webhooks().test(webhook, event)));
 	}
 	
 	@OpenApi(

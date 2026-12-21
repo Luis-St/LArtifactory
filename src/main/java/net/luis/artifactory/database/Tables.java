@@ -140,6 +140,7 @@ public final class Tables {
 	public static final SqlColumn<WebhookEntity, Boolean> WEBHOOK_ACTIVE = WEBHOOKS.column("active", SqlTypes.BOOLEAN, WebhookEntity::active, SqlColumnBuilder::notNull);
 	public static final SqlColumn<WebhookEntity, Instant> WEBHOOK_CREATED_AT = WEBHOOKS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), WebhookEntity::createdAt, SqlColumnBuilder::notNull);
 	public static final SqlColumn<WebhookEntity, String> WEBHOOK_CREATED_BY = WEBHOOKS.column("created_by", SqlTypes.STRING.configure(SqlParameter.length(128)), WebhookEntity::createdBy);
+	public static final SqlColumn<WebhookEntity, String> WEBHOOK_PAYLOADS = WEBHOOKS.column("payloads", SqlTypes.TEXT, WebhookEntity::payloads);
 	
 	public static final SqlTable<WebhookDeliveryEntity> WEBHOOK_DELIVERIES = SqlTable.create(WebhookDeliveryEntity.class, "webhook_deliveries");
 	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_ID = WEBHOOK_DELIVERIES.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), WebhookDeliveryEntity::id, col -> col.primaryKey().notNull());

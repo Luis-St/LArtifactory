@@ -1429,8 +1429,9 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `DELETE`               | `/api/tokens/{id}`                            | Revoke a token                                                                            |
 | `GET`                  | `/api/audit`                                  | List audit log entries (admin, `?repository=&actor=&action=&from=&to=&limit=&offset=`)    |
 | `GET` `POST`           | `/api/webhooks`                               | List / create webhooks (admin)                                                            |
+| `GET`                  | `/api/webhooks/events`                        | List the events and the values a custom payload can include (admin)                       |
 | `GET` `PATCH` `DELETE` | `/api/webhooks/{id}`                          | Get / update / delete a webhook (admin)                                                   |
-| `POST`                 | `/api/webhooks/{id}/test`                     | Send a test ping and return the delivery result (admin)                                   |
+| `POST`                 | `/api/webhooks/{id}/test`                     | Send a test ping, or `?event=` with sample values, and return the result (admin)          |
 | `GET`                  | `/api/webhooks/{id}/deliveries`               | List recent delivery attempts of a webhook (admin)                                        |
 | `GET` `PATCH`          | `/api/settings`                               | List / change the runtime settings of the instance (admin)                                |
 | `GET`                  | `/api/jobs`                                   | List the scheduled jobs with their schedule and last run (admin)                          |
@@ -1523,13 +1524,52 @@ Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.pr
 
 Deliveries are sent asynchronously as a JSON `POST` and retried a few times, the body is
 `{"event":..., "repository":..., "target":..., "timestamp":...}`, `integrity.problem` and `vulnerability.found` add the field `details`.
+This standard body can be replaced per event, see [custom payloads](#custom-payloads).
 Each request carries `X-LArtifactory-Event`, `X-LArtifactory-Delivery` and, when a secret is configured,
 `X-LArtifactory-Signature: sha256=<hmac>` (HMAC-SHA256 of the raw body).
 All attempts of one delivery carry the same `X-LArtifactory-Delivery` id, so a receiver can recognize a retry.
 Four deliveries run in parallel, so one slow target does not hold up the others, and an event that does not fit into the full queue is logged.
 Webhooks scoped to a repository are deleted together with the repository.
-The url, the events, the repository scope and the secret can be changed with `PATCH /api/webhooks/{id}`, an empty `secret` removes it.
+The url, the events, the repository scope, the secret and the payloads can be changed with `PATCH /api/webhooks/{id}`, an empty `secret` removes it.
+`POST /api/webhooks/{id}/test` sends a `ping`, or with `?event=` that event with sample values and the payload the webhook has for it.
+A test request carries `X-LArtifactory-Test: true`, so a receiver does not mistake the samples for a real event.
 The last delivery attempts are recorded and can be inspected in the web UI or via the API.
+
+#### Custom payloads
+
+The dialog of a webhook has a small builder per event that defines the fields of the JSON body and previews it with sample values,
+because services like chat tools expect their own field names.
+The API takes the same definition as `payloads`, an event that is not listed sends the standard body.
+
+```json
+{
+	"url": "https://chat.example.com/hook",
+	"events": ["package.promoted"],
+	"payloads": [{
+		"event": "package.promoted",
+		"fields": [
+			{"name": "content", "value": "{{actor}} promoted {{package}} {{version}} to {{repository}}"},
+			{"name": "data.version", "value": "{{version}}"}
+		]
+	}]
+}
+```
+
+- A value is a text with placeholders. A value that is only one placeholder keeps its JSON type, so numbers and objects are not turned into text.
+- A placeholder the event has no value for becomes `null`, or empty inside of a text.
+- Dots in a name nest objects, and a name can only be used once.
+- `PATCH` with `payloads` replaces all of them, an empty list restores the standard body of every event.
+
+| Event                                      | Placeholders besides `event`, `repository`, `target` and `timestamp`      |
+|--------------------------------------------|---------------------------------------------------------------------------|
+| `artifact.published`, `artifact.deleted`   | `actor`                                                                   |
+| `package.deleted`                          | `package`, `version`, `actor`                                             |
+| `package.promoted`                         | `package`, `version`, `source`, `mode`, `actor`                           |
+| `repository.created`, `repository.deleted` | `type`, `actor`                                                           |
+| `integrity.problem`                        | `details`, `kind`, `sha256`, `expectedSize`, `actualSize`, `actualSha256` |
+| `vulnerability.found`                      | `details`, `package`, `version`, `vulnerabilities`, `count`, `severity`   |
+
+`GET /api/webhooks/events` lists them with a description and a sample.
 
 ### Promotion
 `POST /api/repositories/{source}/promote` copies or moves package versions into a local repository of the same type, for example from a staging repository into the releases,

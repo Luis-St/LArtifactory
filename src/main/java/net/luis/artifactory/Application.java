@@ -494,6 +494,7 @@ public class Application {
 			config.routes.get("/api/audit", auditAdminHandler::list);
 			config.routes.get("/api/webhooks", webhookAdminHandler::list);
 			config.routes.post("/api/webhooks", webhookAdminHandler::create);
+			config.routes.get("/api/webhooks/events", webhookAdminHandler::events);
 			config.routes.get("/api/webhooks/{id}", webhookAdminHandler::get);
 			config.routes.patch("/api/webhooks/{id}", webhookAdminHandler::update);
 			config.routes.delete("/api/webhooks/{id}", webhookAdminHandler::delete);

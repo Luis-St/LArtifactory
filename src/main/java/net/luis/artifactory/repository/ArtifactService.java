@@ -182,7 +182,7 @@ public class ArtifactService {
 	 */
 	private void changed(@NonNull UnitOfWork work, @NonNull String event, @NonNull String action, @NonNull String repository, @NonNull String target, @Nullable String actor) {
 		work.afterCommit(() -> {
-			this.webhooks.dispatch(event, repository, target);
+			this.webhooks.dispatch(WebhookEvent.of(event, repository, target).with("actor", actor));
 			this.audit.record(actor, action, repository, target, null, null);
 		});
 	}

@@ -8,6 +8,7 @@ import {href} from '../router';
 import {useSession} from '../session';
 import {sortRepositories, type Webhook, WEBHOOK_EVENTS} from '../types';
 import {Select} from '../components/Select';
+import {PayloadBuilder, toDrafts} from '../components/webhookPayload';
 import {SortHeader, useSort} from '../components/sort';
 
 export function Webhooks() {
@@ -19,11 +20,12 @@ export function Webhooks() {
 	const [history, setHistory] = useState<Webhook | null>(null);
 	const [testing, setTesting] = useState<string | null>(null);
 	
-	const test = async (webhook: Webhook) => {
+	const test = async (webhook: Webhook, event?: string) => {
 		setTesting(webhook.id);
 		try {
-			const delivery = await api.testWebhook(webhook.id);
-			notify(delivery.success ? `Ping delivered (HTTP ${delivery.statusCode})` : `Ping failed: ${delivery.error ?? `HTTP ${delivery.statusCode}`}`, delivery.success ? 'success' : 'error');
+			const delivery = await api.testWebhook(webhook.id, event);
+			const sent = event ? `Test of ${eventLabel(event)}` : 'Ping';
+			notify(delivery.success ? `${sent} delivered (HTTP ${delivery.statusCode})` : `${sent} failed: ${delivery.error ?? `HTTP ${delivery.statusCode}`}`, delivery.success ? 'success' : 'error');
 		} catch (e) {
 			notify(errorText(e), 'error');
 		} finally {
@@ -82,6 +84,7 @@ export function Webhooks() {
 									{webhook.events.length === 0 ? <span className="muted">All events</span> : (
 										<span className="cell-inline">{webhook.events.map(event => <Badge key={event} tone={eventTone(event)} title={event}>{eventLabel(event)}</Badge>)}</span>
 									)}
+									{webhook.payloads.length > 0 && <small className="muted webhook-custom">{webhook.payloads.length === 1 ? '1 custom payload' : `${webhook.payloads.length} custom payloads`}</small>}
 								</td>
 								<td className="shrink">{webhook.hasSecret ? <Badge tone="success">signed</Badge> : <span className="faint">unsigned</span>}</td>
 								<td className="shrink">{webhook.active ? <Badge tone="success">active</Badge> : <Badge tone="neutral">disabled</Badge>}</td>
@@ -91,6 +94,8 @@ export function Webhooks() {
 											<Button small variant="ghost" disabled={testing === webhook.id} onClick={() => test(webhook)}>{testing === webhook.id ? 'Sending…' : 'Send test'}</Button>
 											<Menu label="Webhook actions" items={[
 												{label: 'Edit webhook', icon: 'webhooks', onSelect: () => setEditing(webhook)},
+												// The ping has no custom payload, so every event with one can be tested on its own
+												...webhook.payloads.map(payload => ({label: `Test: ${eventLabel(payload.event)}`, icon: 'play' as const, onSelect: () => test(webhook, payload.event), disabled: testing === webhook.id})),
 												{label: 'Delivery history', icon: 'audit', onSelect: () => setHistory(webhook)},
 												{label: webhook.active ? 'Disable' : 'Enable', icon: webhook.active ? 'close' : 'check', onSelect: () => toggle(webhook)},
 												{label: 'Delete webhook', icon: 'trash', onSelect: () => setDeleting(webhook), danger: true},
@@ -139,6 +144,8 @@ const EVENT_LABELS: Record<string, string> = {
 	'package.promoted': 'Package promoted',
 	'repository.created': 'Repository created',
 	'repository.deleted': 'Repository deleted',
+	'integrity.problem': 'Integrity problem',
+	'vulnerability.found': 'Vulnerability found',
 	'ping': 'Test delivery',
 };
 
@@ -160,20 +167,25 @@ function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; onClose
 	const [secret, setSecret] = useState('');
 	const [removeSecret, setRemoveSecret] = useState(false);
 	const [events, setEvents] = useState<string[]>(webhook?.events ?? []);
+	const [payloads, setPayloads] = useState(() => toDrafts(webhook?.payloads ?? []));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	
 	const toggleEvent = (event: string) => setEvents(current => current.includes(event) ? current.filter(entry => entry !== event) : [...current, event]);
 	
+	const subscribed = WEBHOOK_EVENTS.filter(event => events.length === 0 || events.includes(event));
+	
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		setBusy(true);
 		setError(undefined);
+		// Only what the dialog shows is saved, the payload of an event that is not selected is dropped
+		const custom = subscribed.filter(entry => (payloads[entry]?.length ?? 0) > 0).map(entry => ({event: entry, fields: payloads[entry]}));
 		try {
 			if (webhook) {
-				await api.updateWebhook(webhook.id, {url: url.trim(), repository, events, secret: removeSecret ? '' : secret.trim() || undefined});
+				await api.updateWebhook(webhook.id, {url: url.trim(), repository, events, secret: removeSecret ? '' : secret.trim() || undefined, payloads: custom});
 			} else {
-				await api.createWebhook({url: url.trim(), repository: repository || undefined, secret: secret.trim() || undefined, events, active: true});
+				await api.createWebhook({url: url.trim(), repository: repository || undefined, secret: secret.trim() || undefined, events, active: true, payloads: custom});
 			}
 			onSaved();
 		} catch (e) {
@@ -183,7 +195,7 @@ function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; onClose
 	};
 	
 	return (
-		<Modal title={webhook ? 'Edit webhook' : 'New webhook'} onClose={onClose}>
+		<Modal title={webhook ? 'Edit webhook' : 'New webhook'} onClose={onClose} wide>
 			<form className="form" onSubmit={submit}>
 				<Field label="Payload URL" hint="An http(s) endpoint that receives a POST for each event">
 					<input value={url} onChange={e => setUrl(e.target.value)} required autoFocus placeholder="https://ci.example.com/hooks/lartifactory" maxLength={1024}/>
@@ -212,6 +224,9 @@ function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; onClose
 							</label>
 						))}
 					</div>
+				</Field>
+				<Field group label="Payloads" hint="What the request body of each event includes, events without a custom payload send the standard one">
+					<PayloadBuilder events={subscribed} label={eventLabel} payloads={payloads} onChange={setPayloads}/>
 				</Field>
 				{error && <ErrorBox error={error}/>}
 				<div className="modal-footer">

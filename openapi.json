@@ -4366,7 +4366,7 @@
       "post" : {
         "tags" : [ "Webhooks" ],
         "summary" : "Create a webhook",
-        "description" : "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted (empty = all)",
+        "description" : "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted, integrity.problem, vulnerability.found (empty = all). The payloads replace the standard body per event, their values are texts with placeholders like {{repository}}",
         "operationId" : "createWebhook",
         "requestBody" : {
           "content" : {
@@ -4394,6 +4394,28 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/events" : {
+      "get" : {
+        "tags" : [ "Webhooks" ],
+        "summary" : "List the webhook events with the values a custom payload can include",
+        "operationId" : "listWebhookEvents",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/WebhookEventResponse"
+                  }
                 }
               }
             }
@@ -4523,12 +4545,19 @@
     "/api/webhooks/{id}/test" : {
       "post" : {
         "tags" : [ "Webhooks" ],
-        "summary" : "Send a test ping to a webhook and return the delivery result",
+        "summary" : "Send a test ping, or an event with sample values, to a webhook and return the delivery result",
         "operationId" : "testWebhook",
         "parameters" : [ {
           "name" : "id",
           "in" : "path",
           "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "event",
+          "in" : "query",
+          "description" : "The event to send with sample values and the payload the webhook has for it, a ping if it is omitted",
           "schema" : {
             "type" : "string"
           }
@@ -4887,6 +4916,31 @@
         },
         "required" : [ "busy", "blobs", "rows" ]
       },
+      "WebhookPayload" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string"
+          },
+          "fields" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/WebhookPayloadField"
+            }
+          }
+        }
+      },
+      "WebhookPayloadField" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "value" : {
+            "type" : "string"
+          }
+        }
+      },
       "BackupExportRequest" : {
         "type" : "object",
         "properties" : {
@@ -5115,6 +5169,12 @@
           },
           "active" : {
             "type" : "boolean"
+          },
+          "payloads" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/WebhookPayload"
+            }
           }
         }
       },
@@ -5418,6 +5478,12 @@
           },
           "secret" : {
             "type" : "string"
+          },
+          "payloads" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/WebhookPayload"
+            }
           }
         }
       },
@@ -7111,6 +7177,38 @@
         },
         "required" : [ "success", "statusCode" ]
       },
+      "WebhookEventResponse" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string"
+          },
+          "values" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/WebhookEventValue"
+            }
+          }
+        }
+      },
+      "WebhookEventValue" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "standard" : {
+            "type" : "boolean"
+          },
+          "sample" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "standard" ]
+      },
       "WebhookResponse" : {
         "type" : "object",
         "properties" : {
@@ -7141,6 +7239,12 @@
           },
           "createdBy" : {
             "type" : "string"
+          },
+          "payloads" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/WebhookPayload"
+            }
           }
         },
         "required" : [ "hasSecret", "active" ]

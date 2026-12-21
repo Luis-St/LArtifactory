@@ -283,7 +283,7 @@ public class RepositoryAdminHandler {
 			mutableTags == null ? List.of() : mutableTags, remoteConfig, members);
 		String kindName = kind.name().toLowerCase(Locale.ROOT);
 		this.services.audit().record(principal.username(), AuditService.REPOSITORY_CREATE, repository.name(), type.id(), Requests.clientIp(ctx, this.services.config()), kindName + (repository.publicRead() ? ", publicRead" : ""));
-		this.services.webhooks().dispatch(WebhookService.REPOSITORY_CREATED, repository.name(), type.id());
+		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.REPOSITORY_CREATED, repository.name(), type.id()).with("type", type.id()).with("actor", principal.username()));
 		ctx.status(201).json(this.response(ctx, principal, repository));
 	}
 	
@@ -355,7 +355,7 @@ public class RepositoryAdminHandler {
 		RepositoryEntity repository = this.require(ctx);
 		this.services.repositories().delete(repository.name());
 		this.services.audit().record(principal.username(), AuditService.REPOSITORY_DELETE, repository.name(), repository.type(), Requests.clientIp(ctx, this.services.config()), null);
-		this.services.webhooks().dispatch(WebhookService.REPOSITORY_DELETED, repository.name(), repository.type());
+		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.REPOSITORY_DELETED, repository.name(), repository.type()).with("type", repository.type()).with("actor", principal.username()));
 		ctx.status(204);
 	}
 	
@@ -477,7 +477,8 @@ public class RepositoryAdminHandler {
 		});
 		String target = version == null ? packageName : packageName + "@" + version;
 		this.services.audit().record(principal == null ? null : principal.username(), AuditService.PACKAGE_DELETE, repository.name(), target, Requests.clientIp(ctx, this.services.config()), null);
-		this.services.webhooks().dispatch(WebhookService.PACKAGE_DELETED, repository.name(), target);
+		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_DELETED, repository.name(), target)
+			.with("package", packageName).with("version", version).with("actor", principal == null ? null : principal.username()));
 		ctx.status(204);
 	}
 	

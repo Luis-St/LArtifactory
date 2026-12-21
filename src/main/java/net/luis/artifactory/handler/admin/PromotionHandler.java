@@ -154,18 +154,31 @@ public class PromotionHandler {
 		if (result.changed()) {
 			for (String subject : subjects) {
 				this.services.audit().record(principal.username(), AuditService.PACKAGE_PROMOTE, target.name(), subject, ip, (move ? "moved from " : "copied from ") + source.name());
-				this.services.webhooks().dispatch(WebhookService.PACKAGE_PROMOTED, target.name(), subject);
+				this.services.webhooks().dispatch(event(WebhookService.PACKAGE_PROMOTED, target.name(), subject, packageName, principal.username())
+					.with("source", source.name()).with("mode", move ? "move" : "copy"));
 			}
 		}
 		if (move) {
 			for (String subject : type == RepositoryType.GENERIC ? List.of(Objects.requireNonNull(path)) : subjects) {
 				this.services.audit().record(principal.username(), AuditService.PACKAGE_DELETE, source.name(), subject, ip, "moved to " + target.name());
-				this.services.webhooks().dispatch(WebhookService.PACKAGE_DELETED, source.name(), subject);
+				this.services.webhooks().dispatch(event(WebhookService.PACKAGE_DELETED, source.name(), subject, packageName, principal.username()));
 			}
 		}
 		ctx.json(new PromoteResponse(source.name(), target.name(), mode, packageName, result.versions(), path, targetPath, result.files(), result.changed()));
 	}
 
+	/**
+	 * Creates the webhook event of a promoted or moved subject, {@code package@version} or the path in a generic repository, which has no packages.<br>
+	 */
+	@NonNull
+	private static WebhookEvent event(@NonNull String type, @NonNull String repository, @NonNull String subject, @Nullable String packageName, @NonNull String actor) {
+		boolean versioned = packageName != null && subject.startsWith(packageName + "@");
+		return WebhookEvent.of(type, repository, subject)
+			.with("package", versioned ? packageName : null)
+			.with("version", versioned ? subject.substring(packageName.length() + 1) : null)
+			.with("actor", actor);
+	}
+	
 	@Nullable
 	private static String blankToNull(@Nullable String value) {
 		return value == null || value.isBlank() ? null : value.strip();

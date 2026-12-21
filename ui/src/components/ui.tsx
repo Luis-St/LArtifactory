@@ -401,6 +401,10 @@ export function Menu({items, trigger, label = 'More actions', align = 'end', hea
 			if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') {
 				return;
 			}
+			if (event.type === 'keydown') {
+				// Escape only closes the menu, not the dialog it is in
+				event.preventDefault();
+			}
 			if (event.type === 'mousedown' && (popup.current?.contains(event.target as Node) || button.current?.contains(event.target as Node))) {
 				return;
 			}

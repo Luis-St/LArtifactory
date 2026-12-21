@@ -1,6 +1,8 @@
 package net.luis.artifactory.dto.response;
 
 import net.luis.artifactory.database.entity.WebhookEntity;
+import net.luis.artifactory.dto.WebhookPayload;
+import net.luis.artifactory.repository.WebhookPayloads;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -18,7 +20,8 @@ public record WebhookResponse(
 	@NonNull List<String> events,
 	boolean active,
 	@NonNull Instant createdAt,
-	@Nullable String createdBy
+	@Nullable String createdBy,
+	@NonNull List<WebhookPayload> payloads
 ) {
 	
 	@NonNull
@@ -34,7 +37,8 @@ public record WebhookResponse(
 			events,
 			entity.active(),
 			entity.createdAt(),
-			entity.createdBy()
+			entity.createdBy(),
+			WebhookPayloads.deserialize(entity.payloads())
 		);
 	}
 }

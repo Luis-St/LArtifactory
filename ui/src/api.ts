@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupEstimate, type BackupList, type IntegrityBulkRepair, type IntegrityCoverage, type PassphraseChoice, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupEstimate, type BackupList, type IntegrityBulkRepair, type IntegrityCoverage, type PassphraseChoice, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery, type WebhookEventInfo, type WebhookPayload} from './types';
 
 /** Only a hint that a session cookie was set, the session itself is an HttpOnly cookie that no script can read. */
 const SIGNED_IN_KEY = 'lartifactory.signedIn';
@@ -295,10 +295,12 @@ export const api = {
 		requestPage<AuditEntry>('/api/audit', {...filter, ...page}),
 	
 	webhooks: (repository?: string) => request<Webhook[]>('GET', `/api/webhooks${query({repository})}`),
-	createWebhook: (body: { repository?: string; url: string; secret?: string; events: string[]; active: boolean }) => request<Webhook>('POST', '/api/webhooks', body),
-	updateWebhook: (id: string, body: { url?: string; events?: string[]; active?: boolean; repository?: string; secret?: string }) => request<Webhook>('PATCH', `/api/webhooks/${enc(id)}`, body),
+	createWebhook: (body: { repository?: string; url: string; secret?: string; events: string[]; active: boolean; payloads?: WebhookPayload[] }) => request<Webhook>('POST', '/api/webhooks', body),
+	updateWebhook: (id: string, body: { url?: string; events?: string[]; active?: boolean; repository?: string; secret?: string; payloads?: WebhookPayload[] }) => request<Webhook>('PATCH', `/api/webhooks/${enc(id)}`, body),
 	deleteWebhook: (id: string) => request<void>('DELETE', `/api/webhooks/${enc(id)}`),
-	testWebhook: (id: string) => request<WebhookDelivery>('POST', `/api/webhooks/${enc(id)}/test`),
+	// Without an event a ping is sent, otherwise the event with sample values
+	testWebhook: (id: string, event?: string) => request<WebhookDelivery>('POST', `/api/webhooks/${enc(id)}/test${query({event})}`),
+	webhookEvents: () => request<WebhookEventInfo[]>('GET', '/api/webhooks/events'),
 	webhookDeliveries: (id: string) => request<WebhookDelivery[]>('GET', `/api/webhooks/${enc(id)}/deliveries`),
 	
 	settings: () => request<Setting[]>('GET', '/api/settings'),

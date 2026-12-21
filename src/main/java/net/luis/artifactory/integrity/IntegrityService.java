@@ -379,7 +379,7 @@ public class IntegrityService {
 		if (problem.actualSha256() != null) {
 			details.put("actualSha256", problem.actualSha256());
 		}
-		this.webhooks.dispatch(WebhookService.INTEGRITY_PROBLEM, problem.repository(), problem.path(), details);
+		this.webhooks.dispatch(WebhookEvent.of(WebhookService.INTEGRITY_PROBLEM, problem.repository(), problem.path(), details));
 	}
 
 	/**

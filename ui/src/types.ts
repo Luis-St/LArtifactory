@@ -251,6 +251,31 @@ export interface Webhook {
 	active: boolean;
 	createdAt: string;
 	createdBy: string | null;
+	/** Only the events with a custom payload, every other event has the standard payload */
+	payloads: WebhookPayload[];
+}
+
+export interface WebhookPayloadField {
+	name: string;
+	value: string;
+}
+
+export interface WebhookPayload {
+	event: string;
+	fields: WebhookPayloadField[];
+}
+
+export interface WebhookEventInfo {
+	event: string;
+	values: WebhookEventValue[];
+}
+
+export interface WebhookEventValue {
+	name: string;
+	description: string;
+	standard: boolean;
+	/** An example of the value as json */
+	sample: string;
 }
 
 export interface WebhookDelivery {

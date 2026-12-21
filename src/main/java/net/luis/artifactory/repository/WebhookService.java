@@ -3,7 +3,6 @@ package net.luis.artifactory.repository;
 import net.luis.artifactory.auth.CredentialCipher;
 import net.luis.artifactory.database.entity.WebhookDeliveryEntity;
 import net.luis.artifactory.database.entity.WebhookEntity;
-import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
 import net.luis.utils.io.database.exception.SqlException;
@@ -11,7 +10,6 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -95,19 +93,6 @@ public class WebhookService {
 	}
 	
 	@NonNull
-	private static String payload(@NonNull String event, @Nullable String repository, @Nullable String target, @Nullable ObjectNode details) {
-		ObjectNode node = Json.object();
-		node.put("event", event);
-		node.put("repository", repository);
-		node.put("target", target);
-		node.put("timestamp", Instant.now().toString());
-		if (details != null) {
-			node.set("details", details);
-		}
-		return Json.write(node);
-	}
-	
-	@NonNull
 	private static String sign(@NonNull String secret, byte @NonNull [] payload) {
 		try {
 			Mac mac = Mac.getInstance("HmacSHA256");
@@ -160,8 +145,8 @@ public class WebhookService {
 	}
 	
 	@NonNull
-	public WebhookEntity create(@Nullable String repository, @NonNull String url, @Nullable String secret, @Nullable String events, boolean active, @Nullable String createdBy) throws SqlException {
-		WebhookEntity webhook = new WebhookEntity(UUID.randomUUID().toString(), repository, url, this.credentials.seal(secret), events, active, Instant.now(), createdBy);
+	public WebhookEntity create(@Nullable String repository, @NonNull String url, @Nullable String secret, @Nullable String events, boolean active, @Nullable String createdBy, @Nullable String payloads) throws SqlException {
+		WebhookEntity webhook = new WebhookEntity(UUID.randomUUID().toString(), repository, url, this.credentials.seal(secret), events, active, Instant.now(), createdBy, payloads);
 		this.database.from(WEBHOOKS).insert(webhook).execute();
 		this.invalidate();
 		return webhook;
@@ -172,8 +157,9 @@ public class WebhookService {
 	 *
 	 * @param repository The repository the webhook is scoped to, an empty string removes the scope
 	 * @param secret The signing secret, an empty string removes it
+	 * @param payloads The custom payloads in their stored form, an empty string restores the standard payload of every event
 	 */
-	public void update(@NonNull String id, @Nullable String url, @Nullable String events, @Nullable Boolean active, @Nullable String repository, @Nullable String secret) throws SqlException {
+	public void update(@NonNull String id, @Nullable String url, @Nullable String events, @Nullable Boolean active, @Nullable String repository, @Nullable String secret, @Nullable String payloads) throws SqlException {
 		if (repository != null) {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_REPOSITORY, repository.isEmpty() ? null : repository).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
@@ -185,6 +171,9 @@ public class WebhookService {
 		}
 		if (events != null) {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_EVENTS, events.isBlank() ? null : events).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
+		}
+		if (payloads != null) {
+			this.database.from(WEBHOOKS).update().set(WEBHOOK_PAYLOADS, payloads.isEmpty() ? null : payloads).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
 		if (active != null) {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_ACTIVE, active).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
@@ -229,32 +218,18 @@ public class WebhookService {
 	 * Dispatches an event to every matching active webhook. Never throws: any failure is logged and swallowed so the
 	 * triggering request is unaffected.<br>
 	 */
-	public void dispatch(@NonNull String event, @Nullable String repository, @Nullable String target) {
-		this.dispatch(event, repository, target, null);
-	}
-	
-	/**
-	 * Dispatches an event like {@link #dispatch(String, String, String)} with details of the event in the field {@code details} of the payload,
-	 * e.g. the ids of new vulnerabilities, so a receiver does not have to ask the api for them.<br>
-	 */
-	public void dispatch(@NonNull String event, @Nullable String repository, @Nullable String target, @Nullable ObjectNode details) {
+	public void dispatch(@NonNull WebhookEvent event) {
 		try {
-			List<WebhookEntity> matching = new ArrayList<>();
+			Instant timestamp = Instant.now();
 			for (WebhookEntity webhook : this.activeWebhooks()) {
-				boolean repositoryMatches = webhook.repository() == null || webhook.repository().equals(repository);
-				if (repositoryMatches && subscribed(webhook.events(), event)) {
-					matching.add(webhook);
+				boolean repositoryMatches = webhook.repository() == null || webhook.repository().equals(event.repository());
+				if (repositoryMatches && subscribed(webhook.events(), event.type())) {
+					byte[] payload = WebhookPayloads.render(webhook.payloads(), event, timestamp).getBytes(StandardCharsets.UTF_8);
+					this.executor.submit(() -> this.deliverWithRetries(webhook, event.type(), event.repository(), payload));
 				}
 			}
-			if (matching.isEmpty()) {
-				return;
-			}
-			byte[] payload = payload(event, repository, target, details).getBytes(StandardCharsets.UTF_8);
-			for (WebhookEntity webhook : matching) {
-				this.executor.submit(() -> this.deliverWithRetries(webhook, event, repository, payload));
-			}
 		} catch (Exception e) {
-			LOGGER.warn("Failed to dispatch webhook event {} for repository {}", event, repository, e);
+			LOGGER.warn("Failed to dispatch webhook event {} for repository {}", event.type(), event.repository(), e);
 		}
 	}
 	
@@ -265,7 +240,7 @@ public class WebhookService {
 		String deliveryId = UUID.randomUUID().toString();
 		for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 			try {
-				HttpResponse<Void> response = this.send(webhook, event, deliveryId, payload);
+				HttpResponse<Void> response = this.send(webhook, event, deliveryId, payload, false);
 				statusCode = response.statusCode();
 				if (statusCode >= 200 && statusCode < 300) {
 					this.recordDelivery(webhook.id(), event, repository, true, statusCode, null);
@@ -288,7 +263,7 @@ public class WebhookService {
 	}
 	
 	@NonNull
-	private HttpResponse<Void> send(@NonNull WebhookEntity webhook, @NonNull String event, @NonNull String deliveryId, byte @NonNull [] payload) throws Exception {
+	private HttpResponse<Void> send(@NonNull WebhookEntity webhook, @NonNull String event, @NonNull String deliveryId, byte @NonNull [] payload, boolean test) throws Exception {
 		HttpRequest.Builder builder = HttpRequest.newBuilder()
 			.uri(URI.create(webhook.url()))
 			.timeout(REQUEST_TIMEOUT)
@@ -297,6 +272,9 @@ public class WebhookService {
 			.header("X-LArtifactory-Event", event)
 			.header("X-LArtifactory-Delivery", deliveryId)
 			.POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+		if (test) {
+			builder.header("X-LArtifactory-Test", "true");
+		}
 		String secret = this.credentials.open(webhook.secret());
 		if (secret != null && !secret.isBlank()) {
 			builder.header("X-LArtifactory-Signature", "sha256=" + sign(secret, payload));
@@ -326,16 +304,20 @@ public class WebhookService {
 	}
 	
 	/**
-	 * Sends a synchronous {@code ping} delivery (one attempt) to a webhook and records and returns the result.<br>
+	 * Sends a synchronous test delivery (one attempt) to a webhook and records and returns the result.<br>
+	 *
+	 * @param event The event type to send with sample values and the payload the webhook has for it, null for a {@code ping}
+	 * @throws IllegalArgumentException If the event type is unknown
 	 */
 	@NonNull
-	public WebhookDeliveryEntity test(@NonNull WebhookEntity webhook) {
-		byte[] payload = payload(PING, webhook.repository(), null, null).getBytes(StandardCharsets.UTF_8);
+	public WebhookDeliveryEntity test(@NonNull WebhookEntity webhook, @Nullable String event) {
+		WebhookEvent sample = event == null ? WebhookEvent.of(PING, webhook.repository(), null) : WebhookPayloads.sample(event, webhook.repository());
+		byte[] payload = WebhookPayloads.render(webhook.payloads(), sample, Instant.now()).getBytes(StandardCharsets.UTF_8);
 		boolean success = false;
 		long statusCode = 0;
 		String error = null;
 		try {
-			HttpResponse<Void> response = this.send(webhook, PING, UUID.randomUUID().toString(), payload);
+			HttpResponse<Void> response = this.send(webhook, sample.type(), UUID.randomUUID().toString(), payload, true);
 			statusCode = response.statusCode();
 			success = statusCode >= 200 && statusCode < 300;
 			if (!success) {
@@ -344,7 +326,7 @@ public class WebhookService {
 		} catch (Exception e) {
 			error = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
 		}
-		WebhookDeliveryEntity delivery = new WebhookDeliveryEntity(UUID.randomUUID().toString(), webhook.id(), PING, webhook.repository(), success, statusCode, truncate(error), Instant.now());
+		WebhookDeliveryEntity delivery = new WebhookDeliveryEntity(UUID.randomUUID().toString(), webhook.id(), sample.type(), sample.repository(), success, statusCode, truncate(error), Instant.now());
 		try {
 			this.database.from(WEBHOOK_DELIVERIES).insert(delivery).execute();
 			this.prune(webhook.id());
