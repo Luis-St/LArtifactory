@@ -4922,22 +4922,8 @@
           "event" : {
             "type" : "string"
           },
-          "fields" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/WebhookPayloadField"
-            }
-          }
-        }
-      },
-      "WebhookPayloadField" : {
-        "type" : "object",
-        "properties" : {
-          "name" : {
-            "type" : "string"
-          },
-          "value" : {
-            "type" : "string"
+          "template" : {
+            "type" : "object"
           }
         }
       },

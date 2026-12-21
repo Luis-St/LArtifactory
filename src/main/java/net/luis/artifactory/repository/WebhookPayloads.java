@@ -1,7 +1,6 @@
 package net.luis.artifactory.repository;
 
 import net.luis.artifactory.dto.WebhookPayload;
-import net.luis.artifactory.dto.WebhookPayloadField;
 import net.luis.artifactory.util.Json;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -19,17 +18,16 @@ import static net.luis.artifactory.repository.WebhookService.*;
 /**
  * The request bodies of webhooks: the standard payload every event has, and the custom payloads a webhook can define per event type.<br>
  * <p>
- *     A custom payload is a list of named fields whose values are texts with placeholders. It is stored as a json object
- *     that maps the event type to its fields.
+ *     A custom payload is a json object or list whose texts can have placeholders. A dot reaches into a value, {@code {{vulnerabilities.0.id}}}.
+ *     The payloads are stored as a json object that maps the event type to its template.
  * </p>
  */
 public final class WebhookPayloads {
 	
-	public static final int MAX_FIELDS = 50;
-	public static final int MAX_NAME_LENGTH = 128;
-	public static final int MAX_VALUE_LENGTH = 2048;
+	public static final int MAX_TEMPLATE_LENGTH = 65_536;
+	public static final int MAX_DEPTH = 20;
 	
-	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9]+)\\s*}}");
+	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9]+(?:\\.[A-Za-z0-9_-]+)*)\\s*}}");
 	private static final Map<String, List<Value>> VALUES = values();
 	
 	private WebhookPayloads() {}
@@ -148,54 +146,37 @@ public final class WebhookPayloads {
 			if (!events.add(event)) {
 				throw new IllegalArgumentException("The event '" + event + "' has more than one payload");
 			}
-			if (payload.fields() == null || payload.fields().isEmpty()) {
+			if (payload.template() == null) {
 				continue;
 			}
-			if (payload.fields().size() > MAX_FIELDS) {
-				throw new IllegalArgumentException("The payload of '" + event + "' must have at most " + MAX_FIELDS + " fields");
+			JsonNode template = Json.MAPPER.valueToTree(payload.template());
+			if (!template.isContainer()) {
+				throw new IllegalArgumentException("The payload of '" + event + "' must be a json object or list");
 			}
-			ArrayNode fields = stored.putArray(event);
-			Set<String> names = new LinkedHashSet<>();
-			for (WebhookPayloadField field : payload.fields()) {
-				String name = field == null || field.name() == null ? "" : field.name().strip();
-				String value = field == null || field.value() == null ? "" : field.value();
-				validateField(event, name, value, available);
-				if (!names.add(name)) {
-					throw new IllegalArgumentException("The payload of '" + event + "' has the field '" + name + "' more than once");
-				}
-				fields.addObject().put("name", name).put("value", value);
+			validate(event, template, available, 1);
+			if (Json.write(template).length() > MAX_TEMPLATE_LENGTH) {
+				throw new IllegalArgumentException("The payload of '" + event + "' must have at most " + MAX_TEMPLATE_LENGTH + " characters");
 			}
-			for (String name : names) {
-				for (int dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
-					if (names.contains(name.substring(0, dot))) {
-						throw new IllegalArgumentException("The field '" + name.substring(0, dot) + "' of '" + event + "' can not have a value and contain '" + name + "'");
-					}
-				}
-			}
+			stored.set(event, template);
 		}
 		return stored.isEmpty() ? null : Json.write(stored);
 	}
 	
-	private static void validateField(@NonNull String event, @NonNull String name, @NonNull String value, @NonNull Set<String> available) {
-		if (name.isEmpty()) {
-			throw new IllegalArgumentException("A field of the payload of '" + event + "' has no name");
+	private static void validate(@NonNull String event, @NonNull JsonNode template, @NonNull Set<String> available, int depth) {
+		if (depth > MAX_DEPTH) {
+			throw new IllegalArgumentException("The payload of '" + event + "' must be nested at most " + MAX_DEPTH + " levels deep");
 		}
-		if (name.length() > MAX_NAME_LENGTH) {
-			throw new IllegalArgumentException("A field name must have at most " + MAX_NAME_LENGTH + " characters");
-		}
-		for (String part : name.split("\\.", -1)) {
-			if (part.isBlank()) {
-				throw new IllegalArgumentException("The field name '" + name + "' of '" + event + "' has an empty part");
+		if (template.isString()) {
+			Matcher matcher = PLACEHOLDER.matcher(template.asString());
+			while (matcher.find()) {
+				String name = matcher.group(1).split("\\.", 2)[0];
+				if (!available.contains(name)) {
+					throw new IllegalArgumentException("The event '" + event + "' has no value '" + name + "', available: " + String.join(", ", new TreeSet<>(available)));
+				}
 			}
 		}
-		if (value.length() > MAX_VALUE_LENGTH) {
-			throw new IllegalArgumentException("The value of '" + name + "' must have at most " + MAX_VALUE_LENGTH + " characters");
-		}
-		Matcher matcher = PLACEHOLDER.matcher(value);
-		while (matcher.find()) {
-			if (!available.contains(matcher.group(1))) {
-				throw new IllegalArgumentException("The event '" + event + "' has no value '" + matcher.group(1) + "', available: " + String.join(", ", new TreeSet<>(available)));
-			}
+		for (JsonNode child : template) {
+			validate(event, child, available, depth + 1);
 		}
 	}
 	
@@ -206,23 +187,9 @@ public final class WebhookPayloads {
 	public static List<WebhookPayload> deserialize(@Nullable String stored) {
 		List<WebhookPayload> payloads = new ArrayList<>();
 		for (Map.Entry<String, JsonNode> entry : Json.parseObject(stored).properties()) {
-			List<WebhookPayloadField> fields = fields(entry.getValue());
-			if (!fields.isEmpty()) {
-				payloads.add(new WebhookPayload(entry.getKey(), fields));
-			}
+			payloads.add(new WebhookPayload(entry.getKey(), entry.getValue()));
 		}
 		return payloads;
-	}
-	
-	@NonNull
-	private static List<WebhookPayloadField> fields(@Nullable JsonNode stored) {
-		List<WebhookPayloadField> fields = new ArrayList<>();
-		if (stored != null && stored.isArray()) {
-			for (JsonNode field : stored) {
-				fields.add(new WebhookPayloadField(Json.text(field, "name", ""), Json.text(field, "value", "")));
-			}
-		}
-		return fields;
 	}
 	//endregion
 	
@@ -242,44 +209,54 @@ public final class WebhookPayloads {
 		if (event.details() != null) {
 			standard.set("details", event.details());
 		}
-		List<WebhookPayloadField> fields = stored == null ? List.of() : fields(Json.parseObject(stored).get(event.type()));
-		if (fields.isEmpty()) {
-			return Json.write(standard);
-		}
-		ObjectNode body = Json.object();
-		for (WebhookPayloadField field : fields) {
-			String[] path = Objects.requireNonNull(field.name()).split("\\.", -1);
-			ObjectNode parent = body;
-			for (int i = 0; i < path.length - 1; i++) {
-				parent = parent.get(path[i]) instanceof ObjectNode child ? child : parent.putObject(path[i]);
-			}
-			parent.set(path[path.length - 1], value(Objects.requireNonNull(field.value()), standard, event));
-		}
-		return Json.write(body);
+		JsonNode template = stored == null ? null : Json.parseObject(stored).get(event.type());
+		return Json.write(template == null ? standard : fill(template, standard, event));
 	}
 	
 	@NonNull
-	private static JsonNode value(@NonNull String template, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
-		Matcher whole = PLACEHOLDER.matcher(template.strip());
-		if (whole.matches()) {
-			// Copied, because fields that are nested into an object would otherwise be added to the shared details of the event
-			return resolve(whole.group(1), standard, event).deepCopy();
+	private static JsonNode fill(@NonNull JsonNode template, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
+		if (template.isObject()) {
+			ObjectNode filled = Json.object();
+			template.properties().forEach(entry -> filled.set(entry.getKey(), fill(entry.getValue(), standard, event)));
+			return filled;
 		}
-		return Json.MAPPER.valueToTree(PLACEHOLDER.matcher(template).replaceAll(match -> {
+		if (template.isArray()) {
+			ArrayNode filled = Json.array();
+			template.forEach(child -> filled.add(fill(child, standard, event)));
+			return filled;
+		}
+		if (!template.isString()) {
+			return template;
+		}
+		Matcher whole = PLACEHOLDER.matcher(template.asString().strip());
+		if (whole.matches()) {
+			return resolve(whole.group(1), standard, event);
+		}
+		return Json.MAPPER.valueToTree(PLACEHOLDER.matcher(template.asString()).replaceAll(match -> {
 			JsonNode value = resolve(match.group(1), standard, event);
 			return Matcher.quoteReplacement(value.isNull() ? "" : value.isString() ? value.asString() : Json.write(value));
 		}));
 	}
 	
 	@NonNull
-	private static JsonNode resolve(@NonNull String name, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
+	private static JsonNode resolve(@NonNull String placeholder, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
+		String[] path = placeholder.split("\\.");
+		JsonNode value = value(path[0], standard, event);
+		for (int i = 1; i < path.length && value != null; i++) {
+			value = value.isArray() ? path[i].matches("\\d{1,6}") ? value.get(Integer.parseInt(path[i])) : null : value.get(path[i]);
+		}
+		return value == null ? Json.MAPPER.nullNode() : value;
+	}
+	
+	@Nullable
+	private static JsonNode value(@NonNull String name, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
 		for (ObjectNode source : Arrays.asList(standard, event.values(), event.details())) {
 			JsonNode value = source == null ? null : source.get(name);
 			if (value != null) {
 				return value;
 			}
 		}
-		return Json.MAPPER.nullNode();
+		return null;
 	}
 	//endregion
 	

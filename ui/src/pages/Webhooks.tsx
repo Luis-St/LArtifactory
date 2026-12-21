@@ -1,14 +1,14 @@
-import {type FormEvent, useState} from 'react';
+import {useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
-import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Field, Menu, Modal, PageHeader, Spinner, TYPE_INFO} from '../components/ui';
+import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Menu, Modal, PageHeader, Spinner} from '../components/ui';
 import {formatDate, formatRelative} from '../format';
 import {useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
-import {sortRepositories, type Webhook, WEBHOOK_EVENTS} from '../types';
-import {Select} from '../components/Select';
-import {PayloadBuilder, toDrafts} from '../components/webhookPayload';
+import type {Webhook} from '../types';
+import {WebhookDialog} from '../components/webhookDialog';
+import {eventLabel} from '../webhookTemplate';
 import {SortHeader, useSort} from '../components/sort';
 
 export function Webhooks() {
@@ -137,105 +137,8 @@ export function Webhooks() {
 	);
 }
 
-const EVENT_LABELS: Record<string, string> = {
-	'artifact.published': 'Artifact published',
-	'artifact.deleted': 'Artifact deleted',
-	'package.deleted': 'Package deleted',
-	'package.promoted': 'Package promoted',
-	'repository.created': 'Repository created',
-	'repository.deleted': 'Repository deleted',
-	'integrity.problem': 'Integrity problem',
-	'vulnerability.found': 'Vulnerability found',
-	'ping': 'Test delivery',
-};
-
-function eventLabel(event: string): string {
-	return EVENT_LABELS[event] ?? event;
-}
-
 function eventTone(event: string): 'success' | 'danger' | 'neutral' {
 	return event.endsWith('.deleted') ? 'danger' : event.endsWith('.published') || event.endsWith('.created') ? 'success' : 'neutral';
-}
-
-/**
- * Creates a webhook, or edits one when it is given. A stored secret is never shown, it is kept unless a new one is entered or it is removed.
- */
-function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; onClose: () => void; onSaved: () => void }) {
-	const repositories = useAsync(() => api.repositories(), []);
-	const [url, setUrl] = useState(webhook?.url ?? '');
-	const [repository, setRepository] = useState(webhook?.repository ?? '');
-	const [secret, setSecret] = useState('');
-	const [removeSecret, setRemoveSecret] = useState(false);
-	const [events, setEvents] = useState<string[]>(webhook?.events ?? []);
-	const [payloads, setPayloads] = useState(() => toDrafts(webhook?.payloads ?? []));
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string>();
-	
-	const toggleEvent = (event: string) => setEvents(current => current.includes(event) ? current.filter(entry => entry !== event) : [...current, event]);
-	
-	const subscribed = WEBHOOK_EVENTS.filter(event => events.length === 0 || events.includes(event));
-	
-	const submit = async (event: FormEvent) => {
-		event.preventDefault();
-		setBusy(true);
-		setError(undefined);
-		// Only what the dialog shows is saved, the payload of an event that is not selected is dropped
-		const custom = subscribed.filter(entry => (payloads[entry]?.length ?? 0) > 0).map(entry => ({event: entry, fields: payloads[entry]}));
-		try {
-			if (webhook) {
-				await api.updateWebhook(webhook.id, {url: url.trim(), repository, events, secret: removeSecret ? '' : secret.trim() || undefined, payloads: custom});
-			} else {
-				await api.createWebhook({url: url.trim(), repository: repository || undefined, secret: secret.trim() || undefined, events, active: true, payloads: custom});
-			}
-			onSaved();
-		} catch (e) {
-			setError(errorText(e));
-			setBusy(false);
-		}
-	};
-	
-	return (
-		<Modal title={webhook ? 'Edit webhook' : 'New webhook'} onClose={onClose} wide>
-			<form className="form" onSubmit={submit}>
-				<Field label="Payload URL" hint="An http(s) endpoint that receives a POST for each event">
-					<input value={url} onChange={e => setUrl(e.target.value)} required autoFocus placeholder="https://ci.example.com/hooks/lartifactory" maxLength={1024}/>
-				</Field>
-				<Field label="Repository" hint="Leave empty to receive events from all repositories">
-					<Select label="Repository" value={repository} onChange={setRepository} options={[
-						{value: '', label: 'All repositories'},
-						...sortRepositories(repositories.data ?? []).map(repo => ({value: repo.name, label: repo.name, hint: TYPE_INFO[repo.type].label})),
-					]}/>
-				</Field>
-				<Field label="Secret" hint={webhook?.hasSecret ? 'A secret is set, enter a new one to replace it' : 'Optional, used to sign payloads with HMAC-SHA256 (X-LArtifactory-Signature)'}>
-					<input value={secret} onChange={e => setSecret(e.target.value)} placeholder={webhook?.hasSecret ? 'Keep the current secret' : 'Unsigned'} maxLength={256} disabled={removeSecret}/>
-				</Field>
-				{webhook?.hasSecret && (
-					<label className="checkbox-inline">
-						<input type="checkbox" checked={removeSecret} onChange={e => setRemoveSecret(e.target.checked)}/>
-						<span>Remove the secret, payloads are sent unsigned</span>
-					</label>
-				)}
-				<Field group label="Events" hint="Select none to receive all events">
-					<div className="checkbox-list">
-						{WEBHOOK_EVENTS.map(event => (
-							<label key={event}>
-								<input type="checkbox" checked={events.includes(event)} onChange={() => toggleEvent(event)}/>
-								<span className="event-option"><span>{eventLabel(event)}</span><code className="faint">{event}</code></span>
-							</label>
-						))}
-					</div>
-				</Field>
-				<Field group label="Payloads" hint="What the request body of each event includes, events without a custom payload send the standard one">
-					<PayloadBuilder events={subscribed} label={eventLabel} payloads={payloads} onChange={setPayloads}/>
-				</Field>
-				{error && <ErrorBox error={error}/>}
-				<div className="modal-footer">
-					<Button onClick={onClose} disabled={busy}>Cancel</Button>
-					<Button variant="primary" type="submit" disabled={busy || !url.trim()}>{busy ? 'Saving…' : webhook ? 'Save webhook' : 'Create webhook'}</Button>
-				</div>
-			</form>
-		</Modal>
-	);
 }
 
 function HistoryDialog({webhook, onClose}: { webhook: Webhook; onClose: () => void }) {

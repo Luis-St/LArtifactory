@@ -1537,9 +1537,10 @@ The last delivery attempts are recorded and can be inspected in the web UI or vi
 
 #### Custom payloads
 
-The dialog of a webhook has a small builder per event that defines the fields of the JSON body and previews it with sample values,
-because services like chat tools expect their own field names.
-The API takes the same definition as `payloads`, an event that is not listed sends the standard body.
+The dialog of a webhook has a page per event with a builder for the JSON body, because services like chat tools expect their own structure.
+The builder edits objects, lists, texts, numbers, booleans and `null`, offers the values of the event and previews the body with sample values.
+The body can also be edited as JSON, which is quicker for a structure copied from the documentation of the receiver.
+The API takes the same body as `template` in `payloads`, an event that is not listed sends the standard body.
 
 ```json
 {
@@ -1547,17 +1548,18 @@ The API takes the same definition as `payloads`, an event that is not listed sen
 	"events": ["package.promoted"],
 	"payloads": [{
 		"event": "package.promoted",
-		"fields": [
-			{"name": "content", "value": "{{actor}} promoted {{package}} {{version}} to {{repository}}"},
-			{"name": "data.version", "value": "{{version}}"}
-		]
+		"template": {
+			"content": "{{actor}} promoted {{package}} {{version}} to {{repository}}",
+			"embeds": [{"title": "{{target}}", "color": 5195493}]
+		}
 	}]
 }
 ```
 
-- A value is a text with placeholders. A value that is only one placeholder keeps its JSON type, so numbers and objects are not turned into text.
-- A placeholder the event has no value for becomes `null`, or empty inside of a text.
-- Dots in a name nest objects, and a name can only be used once.
+- A template is a JSON object or list with at most 65536 characters and 20 levels, its texts can have placeholders.
+- A text that is only one placeholder is replaced by the value with its JSON type, so numbers and objects are not turned into text.
+- Dots reach into a value, `{{vulnerabilities.0.id}}` is the id of the first finding.
+- A placeholder the event has no value for becomes `null`, or empty inside of a longer text.
 - `PATCH` with `payloads` replaces all of them, an empty list restores the standard body of every event.
 
 | Event                                      | Placeholders besides `event`, `repository`, `target` and `timestamp`      |

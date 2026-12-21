@@ -1,3 +1,5 @@
+import type {Json} from './webhookTemplate';
+
 /** The order types are listed in everywhere in the ui */
 export const REPOSITORY_TYPES = ['generic', 'maven', 'nuget', 'cargo', 'npm', 'pypi', 'go', 'oci', 'debian'] as const;
 export type RepositoryType = (typeof REPOSITORY_TYPES)[number];
@@ -255,14 +257,10 @@ export interface Webhook {
 	payloads: WebhookPayload[];
 }
 
-export interface WebhookPayloadField {
-	name: string;
-	value: string;
-}
-
 export interface WebhookPayload {
 	event: string;
-	fields: WebhookPayloadField[];
+	/** The body with placeholders like {{repository}} in its texts */
+	template: Json;
 }
 
 export interface WebhookEventInfo {
