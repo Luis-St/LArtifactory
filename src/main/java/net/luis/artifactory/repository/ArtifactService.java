@@ -55,6 +55,7 @@ public class ArtifactService {
 	private final AuditService audit;
 	private final RepositorySettingsService repositorySettings;
 	private final DownloadStatisticsService downloads;
+	private final List<java.util.function.Consumer<FileEntity>> stored = new java.util.concurrent.CopyOnWriteArrayList<>();
 	
 	public ArtifactService(@NonNull SqlDatabase database, @NonNull BlobStore blobStore, @NonNull WebhookService webhooks, @NonNull AuditService audit, @NonNull RepositorySettingsService repositorySettings, @NonNull DownloadStatisticsService downloads) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
@@ -184,6 +185,13 @@ public class ArtifactService {
 			this.webhooks.dispatch(event, repository, target);
 			this.audit.record(actor, action, repository, target, null, null);
 		});
+	}
+	
+	/**
+	 * Calls the listener with every stored file once the transaction that stored it was committed, e.g. to scan a version again whose files are uploaded one after the other.<br>
+	 */
+	public void onStored(java.util.function.@NonNull Consumer<FileEntity> listener) {
+		this.stored.add(Objects.requireNonNull(listener, "Listener must not be null"));
 	}
 	
 	@NonNull
@@ -464,6 +472,9 @@ public class ArtifactService {
 			work.sql().from(FILES).delete().where(fileCondition(repository, path)).execute();
 		}
 		work.sql().from(FILES).insert(file).execute();
+		if (!this.stored.isEmpty()) {
+			work.afterCommit(() -> this.stored.forEach(listener -> listener.accept(file)));
+		}
 		if (previous != null && !previous.sha256().equals(blob.sha256())) {
 			work.removed(List.of(previous));
 		}

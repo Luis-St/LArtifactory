@@ -975,6 +975,7 @@ The package `linux-libc-dev` is left out, because it holds the headers of the ke
 
 A version is scanned again once `vulnerabilities.rescan-hours` passed, because vulnerabilities of old versions are published every day while their content does not change.
 With `vulnerabilities.scan-new` a new version is queued and scanned right away, in addition to the schedule, so a new upload shows its vulnerabilities within seconds.
+Every further pom, archive or Debian package of the version queues it again, because Maven uploads the files of a version one after the other.
 A version can also be scanned by hand on its page or with `POST /api/repositories/{name}/vulnerabilities/scan` (admin).
 
 Every finding keeps the OSV id, the aliases such as the CVE, a summary, the severity, the CVSS score and vector, the affected ranges and fixed versions of the package, the references and the times it was reported first and last.
