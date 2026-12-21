@@ -136,7 +136,7 @@ async function request<T>(method: string, path: string, body?: unknown, silent =
 /**
  * Loads one page of a paged list endpoint, the server reports the number of all matching rows in X-Total-Count.
  */
-async function requestPage<T>(path: string, params: Record<string, string | number | undefined>): Promise<Page<T>> {
+async function requestPage<T>(path: string, params: Record<string, string | number | boolean | undefined>): Promise<Page<T>> {
 	const response = await send('GET', `${path}${query(Object.fromEntries(Object.entries(params).map(([key, value]) => [key, value?.toString()])))}`);
 	const rows = await parse<T[]>(response);
 	return {rows, total: Number(response.headers.get('X-Total-Count') ?? rows.length)};
@@ -255,7 +255,7 @@ export const api = {
 			request<IntegrityBulkRepair>('POST', `/api/integrity/repair${query({repository: filter.repository, kind: filter.kind, path: filter.path})}`, {action}),
 		integrityCoverage: () => request<IntegrityCoverage>('GET', '/api/integrity/coverage'),
 		repairIntegrity: (name: string, path: string, action: 'verify' | 'refetch' | 'delete') => request<{ problem: IntegrityProblem | null }>('POST', `/api/repositories/${enc(name)}/integrity/repair`, {path, action}),
-	vulnerabilities: (filter: { repository?: string; type?: string; severity?: string; state?: string; q?: string }, page: { offset: number; limit: number }) =>
+	vulnerabilities: (filter: { repository?: string; type?: string; severity?: string; state?: string; q?: string; latest?: boolean }, page: { offset: number; limit: number }) =>
 		requestPage<VulnerabilityFinding>('/api/vulnerabilities', {...filter, ...page}),
 	summary: (repository?: string) => request<Summary>('GET', `/api/summary${query({repository})}`),
 	allPackages: (filter: { type?: string; repository?: string; q?: string }, page: PageRequest) => requestPage<PackageSummary>('/api/packages', {...filter, ...page}),

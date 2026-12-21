@@ -365,6 +365,13 @@ public class OciHandler extends FormatHandler {
 	}
 	
 	/**
+	 * Whether a tag is one cosign stores a signature, an attestation or an SBOM of a manifest at, it is no release of the image.<br>
+	 */
+	public static boolean isSignatureTag(@NonNull String tag) {
+		return OciSignatures.isSignatureTag(tag);
+	}
+	
+	/**
 	 * Whether the media type is an index (manifest list), which lists manifests instead of blobs.<br>
 	 */
 	public static boolean isIndex(@Nullable String mediaType) {

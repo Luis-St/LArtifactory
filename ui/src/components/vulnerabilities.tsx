@@ -7,7 +7,7 @@ import {useSession} from '../session';
 import {canAdminister, type Repository, SCANNED_TYPES, type Severity, type VulnerabilityFinding, type VulnerabilitySummary} from '../types';
 import {Pagination, useServerPaging} from './paging';
 import {Select} from './Select';
-import {Badge, Button, Card, Empty, ErrorBox, errorText, SearchField, Spinner} from './ui';
+import {Badge, Button, Card, Empty, ErrorBox, errorText, SearchField, Spinner, Toggle} from './ui';
 
 const TONES: Record<Severity, 'danger' | 'warning' | 'neutral'> = {critical: 'danger', high: 'danger', medium: 'warning', low: 'neutral', unknown: 'neutral'};
 
@@ -170,6 +170,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 	const [selected, setSelected] = useState('');
 	const [severity, setSeverity] = useState('');
 	const [state, setState] = useState('open');
+	const [latest, setLatest] = useState(false);
 	const [search, setSearch] = useState('');
 	const [query, setQuery] = useState('');
 	useEffect(() => {
@@ -177,9 +178,9 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 		return () => clearTimeout(timer);
 	}, [search]);
 	const scope = repository?.name ?? selected;
-	const {offset, limit, paging} = useServerPaging([scope, severity, state, query]);
-	const page = useAsync(() => api.vulnerabilities({repository: scope || undefined, severity: severity || undefined, state, q: query || undefined}, {offset, limit}),
-		[scope, severity, state, query, offset, limit]);
+	const {offset, limit, paging} = useServerPaging([scope, severity, state, query, latest]);
+	const page = useAsync(() => api.vulnerabilities({repository: scope || undefined, severity: severity || undefined, state, q: query || undefined, latest: latest || undefined}, {offset, limit}),
+		[scope, severity, state, query, latest, offset, limit]);
 	const candidates = (repositories ?? []).filter(entry => showsVulnerabilities(entry));
 
 	return (
@@ -192,6 +193,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 				)}
 				<Select label="Severity" value={severity} onChange={setSeverity} options={SEVERITY_FILTERS}/>
 				<Select label="State" value={state} onChange={setState} options={STATES}/>
+				<Toggle checked={latest} onChange={setLatest} label="Latest versions only"/>
 				<div className="toolbar-spacer"/>
 				{page.data && <span className="muted small">{formatNumber(page.data.total)} {page.data.total === 1 ? 'finding' : 'findings'}</span>}
 			</div>
@@ -199,7 +201,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 			{page.error && <ErrorBox error={page.error} onRetry={page.reload}/>}
 			{!page.data ? (!page.error && <Spinner/>) : page.data.total === 0 ? (
 				<Empty title={state === 'resolved' ? 'No resolved vulnerabilities' : 'No known vulnerabilities'}>
-					{query || severity ? 'No finding matches the filters.' : 'Versions are scanned once the vulnerability scan is enabled in the settings of the instance and of the repository.'}
+					{query || severity || latest ? 'No finding matches the filters.' : 'Versions are scanned once the vulnerability scan is enabled in the settings of the instance and of the repository.'}
 				</Empty>
 			) : (
 				<div className={`table-wrap${page.loading ? ' loading' : ''}`}>

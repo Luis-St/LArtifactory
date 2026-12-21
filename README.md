@@ -987,6 +987,8 @@ A vulnerability that OSV no longer reports for a version is marked as resolved i
 
 The lists of packages and versions show the number of open vulnerabilities in the color of the highest severity, and the page of a version lists them with links to osv.dev.
 The page `Vulnerabilities` lists the findings of every readable repository, filtered by repository, severity and state, and `GET /api/vulnerabilities` returns them.
+The switch `Latest versions only` (`?latest=true`) leaves out the findings of older versions, because an old version keeps its vulnerabilities and would hide those that still need an update.
+The latest version is the one of the tag `latest`, otherwise the highest version that is not yanked, and for an image the version of the release tag that was pushed last, because its versions are digests without an order.
 For administrators it shows the status of the scan above the findings, while the scan is switched on and timed on `Settings > Security` next to its settings,
 because a failed or switched off scan would otherwise only show as a list that stays empty.
 `GET /api/repositories/{name}/vulnerabilities?package=&version=` returns the findings of one version.
@@ -1449,7 +1451,7 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET`                  | `/api/integrity/coverage`                     | Checked files and open problems of the integrity check (admin)                            |
 | `GET`                  | `/api/repositories/{name}/integrity`          | Damaged files of a repository (admin, `?kind=&path=&offset=&limit=`)                      |
 | `POST`                 | `/api/repositories/{name}/integrity/repair`   | Verify, fetch again or delete a damaged file (admin)                                      |
-| `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |
+| `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&latest=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |
 | `GET`                  | `/api/repositories/{name}/vulnerabilities`    | Vulnerabilities of a version (`?package=&version=`)                                       |
 | `POST`                 | `/api/repositories/{name}/vulnerabilities/scan` | Scan a version now (admin)                                                              |
 | `GET` `POST`           | `/api/backups`                                | List the archives of the backup directory / start an export (admin), see [Backup and restore](#backup-and-restore) |

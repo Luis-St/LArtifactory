@@ -4287,6 +4287,13 @@
             "type" : "string"
           }
         }, {
+          "name" : "latest",
+          "in" : "query",
+          "description" : "true for only the vulnerabilities of the latest version of each package the caller can read",
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
           "name" : "offset",
           "in" : "query",
           "schema" : {

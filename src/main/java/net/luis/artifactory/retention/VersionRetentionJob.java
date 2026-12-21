@@ -80,7 +80,7 @@ public final class VersionRetentionJob {
 	 * The version order of a format, null if it has none, only the most recently uploaded version then counts as the newest.<br>
 	 */
 	@Nullable
-	static Comparator<String> order(@Nullable RepositoryType type) {
+	public static Comparator<String> order(@Nullable RepositoryType type) {
 		return switch (type) {
 			case MAVEN -> Versions.MAVEN;
 			case NPM, CARGO, NUGET -> Versions.SEMVER;
