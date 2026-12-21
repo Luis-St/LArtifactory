@@ -496,6 +496,20 @@ public final class Migrations {
 		}, (builder, _) -> {
 			builder.alterColumn(REMOTE_PASSWORD, alter -> alter.setType(SqlTypes.STRING.configure(SqlParameter.length(512))));
 			builder.alterColumn(WEBHOOK_SECRET, alter -> alter.setType(SqlTypes.STRING.configure(SqlParameter.length(256))));
+		}),
+		migration(Version.of(2, 13, 0), "Packages found in blobs and the package of a version a vulnerability was found in", (builder, _) -> {
+			builder.createTable(BLOB_CATALOGS, table -> table
+				.column(CATALOG_SHA256, SqlTypes.STRING.configure(SqlParameter.length(64)), SqlMigrationColumnBuilder::notNull)
+				.column(CATALOG_KIND, SqlTypes.STRING.configure(SqlParameter.length(16)), SqlMigrationColumnBuilder::notNull)
+				.column(CATALOG_REVISION, SqlTypes.LONG, SqlMigrationColumnBuilder::notNull)
+				.column(CATALOG_DATA, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(CATALOG_ANALYZED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(CATALOG_SHA256, CATALOG_KIND)
+			);
+			builder.addColumn(FINDING_COMPONENT, SqlTypes.TEXT);
+		}, (builder, _) -> {
+			builder.dropColumn(FINDING_COMPONENT);
+			builder.dropTable(BLOB_CATALOGS);
 		})
 	);
 	

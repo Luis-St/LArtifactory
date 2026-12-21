@@ -361,7 +361,16 @@ public final class Tables {
 	public static final SqlColumn<VulnerabilityFindingEntity, Instant> FINDING_FIRST_SEEN_AT = VULNERABILITY_FINDINGS.column("first_seen_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityFindingEntity::firstSeenAt, SqlColumnBuilder::notNull);
 	public static final SqlColumn<VulnerabilityFindingEntity, Instant> FINDING_LAST_SEEN_AT = VULNERABILITY_FINDINGS.column("last_seen_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityFindingEntity::lastSeenAt, SqlColumnBuilder::notNull);
 	public static final SqlColumn<VulnerabilityFindingEntity, Instant> FINDING_RESOLVED_AT = VULNERABILITY_FINDINGS.column("resolved_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), VulnerabilityFindingEntity::resolvedAt);
+	public static final SqlColumn<VulnerabilityFindingEntity, String> FINDING_COMPONENT = VULNERABILITY_FINDINGS.column("component", SqlTypes.TEXT, VulnerabilityFindingEntity::component);
 	public static final SqlCompositePrimaryKey<VulnerabilityFindingEntity> FINDING_PK = VULNERABILITY_FINDINGS.compositePrimaryKey(FINDING_REPOSITORY, FINDING_PACKAGE, FINDING_VERSION, FINDING_ID);
+
+	public static final SqlTable<BlobCatalogEntity> BLOB_CATALOGS = SqlTable.create(BlobCatalogEntity.class, "blob_catalogs");
+	public static final SqlColumn<BlobCatalogEntity, String> CATALOG_SHA256 = BLOB_CATALOGS.column("sha256", SqlTypes.STRING.configure(SqlParameter.length(64)), BlobCatalogEntity::sha256, col -> col.primaryKey().notNull());
+	public static final SqlColumn<BlobCatalogEntity, String> CATALOG_KIND = BLOB_CATALOGS.column("kind", SqlTypes.STRING.configure(SqlParameter.length(16)), BlobCatalogEntity::kind, col -> col.primaryKey().notNull());
+	public static final SqlColumn<BlobCatalogEntity, Long> CATALOG_REVISION = BLOB_CATALOGS.column("revision", SqlTypes.LONG, BlobCatalogEntity::revision, SqlColumnBuilder::notNull);
+	public static final SqlColumn<BlobCatalogEntity, String> CATALOG_DATA = BLOB_CATALOGS.column("data", SqlTypes.TEXT, BlobCatalogEntity::data, SqlColumnBuilder::notNull);
+	public static final SqlColumn<BlobCatalogEntity, Instant> CATALOG_ANALYZED_AT = BLOB_CATALOGS.column("analyzed_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), BlobCatalogEntity::analyzedAt, SqlColumnBuilder::notNull);
+	public static final SqlCompositePrimaryKey<BlobCatalogEntity> CATALOG_PK = BLOB_CATALOGS.compositePrimaryKey(CATALOG_SHA256, CATALOG_KIND);
 	
 	/**
 	 * The tables of the initial schema, they are created if missing on startup.<br>

@@ -823,6 +823,8 @@ export interface VulnerabilityFinding {
 	lastSeenAt: string;
 	/** When OSV stopped reporting it, null while it is reported */
 	resolvedAt: string | null;
+	/** The packages in the version that are affected, null if the version itself is */
+	component: string | null;
 }
 
 export interface VersionVulnerabilities {
@@ -851,5 +853,5 @@ export interface IntegrityProblem {
 	refetchable: boolean;
 }
 
-/** The types the vulnerability scan has an OSV ecosystem for, generic files have no package identity and images would need an analysis of their layers. */
-export const SCANNED_TYPES: RepositoryType[] = ['maven', 'pypi', 'npm', 'nuget', 'cargo', 'go', 'debian'];
+/** The types the vulnerability scan covers, generic files have no package identity. */
+export const SCANNED_TYPES: RepositoryType[] = ['maven', 'pypi', 'npm', 'nuget', 'cargo', 'go', 'debian', 'oci'];

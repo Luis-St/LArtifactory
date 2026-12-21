@@ -109,7 +109,7 @@ All values of a request are validated before any is written, a request with one 
 | `integrity.reverify-days`   | `30`                                       | Days after which a verified blob is read again                                     |
 | `jobs.vulnerabilities.enabled` | `false`                                 | Run the vulnerability scan, see [Vulnerabilities](#vulnerabilities)                |
 | `vulnerabilities.osv-url`   | `https://api.osv.dev`                      | Base url of the OSV api                                                            |
-| `vulnerabilities.requests-per-minute` | `120`                            | Requests per minute the scan sends to OSV at most                                  |
+| `vulnerabilities.requests-per-minute` | `600`                            | Requests per minute the scan sends to OSV at most                                  |
 | `vulnerabilities.rescan-hours` | `24`                                    | Hours after which a scanned version is scanned again                               |
 | `vulnerabilities.scan-new`  | `true`                                     | Scan a version as soon as it was published, cached or promoted                     |
 | `jobs.backup.enabled`       | `false`                                    | Write scheduled backups, see [Scheduled backups](#scheduled-backups)               |
@@ -918,13 +918,14 @@ A remote repository with `integrity.repair` fetches a damaged cached file again 
 Damaged local files are never changed by the check, only an administrator can decide whether a file is restored from a backup or deleted.
 
 ### Vulnerabilities
-The job `vulnerabilities` asks OSV.dev for the known vulnerabilities of the stored package versions.
+The job `vulnerabilities` asks OSV.dev for the known vulnerabilities of the stored package versions, of the packages in images and of the libraries a version bundles or depends on.
 It is disabled by default, because it sends the names and versions of the packages to the OSV api, which an administrator has to agree to.
-Enabled for a local repository, this includes the names of internal npm scopes, Maven groups and other private packages, the description of the job says so as well.
+Enabled for a local repository, this includes the names of internal npm scopes, Maven groups and other private packages, also of those found inside images and archives, the description of the job says so as well.
 Once it is enabled, every local and remote repository of a scanned type has the repository settings `jobs.vulnerabilities.enabled` (on by default) and `vulnerabilities.min-severity`.
 The versions are queried with `POST /v1/querybatch` in batches of up to 1000 versions, and the details of every reported vulnerability with `GET /v1/vulns/{id}`.
 The details are stored and only fetched again once OSV reports another modification time, because the same vulnerability affects many versions.
 Requests are spaced to `vulnerabilities.requests-per-minute`, because the public api is shared and a large instance would otherwise send bursts.
+The default of 600 is a compromise, because an image can have hundreds of vulnerabilities whose details are fetched one by one on the first scan.
 `vulnerabilities.osv-url` points the scan to a mirror or to a fake api in tests, it only accepts an http or https url with a host, because a url without a scheme would only fail once the scan runs.
 A run or a scan by hand that can not reach OSV fails with the address and the reason, e.g. a host name that can not be resolved, a refused connection, a timeout or a failed TLS handshake,
 because the http client reports an unresolved host as a `ConnectException` without a message, which gave an administrator no hint that the server had no network.
@@ -937,15 +938,40 @@ because the http client reports an unresolved host as a `ConnectException` witho
 | `nuget` | `NuGet`, the id and version in the spelling of the nuspec |
 | `cargo` | `crates.io`, the crate name |
 | `go` | `Go`, the module path and the version without its `v` |
-| `debian` | `Debian:<release>`, the source package and its version |
+| `debian` | `Debian:<release>` or `Ubuntu:<release>`, the source package and its version |
+| `oci` | The ecosystems of the packages in the layers |
 
-A Debian package is queried by the source package its control file names, because the advisories of Debian name source packages.
-The release is derived from the distribution of the pool path, the code names `jessie` to `duke` with or without the suffix `-security`, `-updates` or `-backports` and the numbers themselves.
+A Debian package is queried by the source package its control file names, because the advisories of Debian and Ubuntu name source packages.
+The release is derived from the distribution of the pool path, the code names `jessie` to `duke` of Debian and `trusty` to `resolute` of Ubuntu with or without a suffix such as `-security`, `-updates` or `-backports` and the numbers themselves.
 The aliases `stable`, `testing`, `unstable` and code names of other distributions are not scanned, because they move to another release over time and a wrong release reports wrong vulnerabilities.
-The cached packages of a remote Debian repository have no distribution in their path and are not scanned for the same reason.
-Generic repositories are not scanned, because a file has no package identity, and OCI images are not scanned, because their vulnerabilities are those of the packages in their layers, which needs an analysis of the image.
+The cached packages of a remote Debian repository have no distribution in their path and are not looked up themselves for the same reason, only the libraries they bundle are.
+Generic repositories are not scanned, because a file has no package identity.
 A remote repository scans its cached versions, a remote Maven repository derives them from the paths of its cached files, because it caches files without versions.
 A virtual repository shows the findings of the members the caller can read instead of scanning the same versions again.
+
+An own package is not known to OSV, so its vulnerabilities are those of what it contains, and a finding names the affected package as `component`.
+The content of a version is read for three types:
+
+- `oci`: The layers are combined to the file system of the image, so a file that a higher layer replaces or removes does not count.
+  The scan reads the package databases of dpkg and apk (Debian, Ubuntu, Alpine, Wolfi and Chainguard), Java archives, installed npm and Python packages, the `deps.json` of .NET applications and the build information of Go binaries.
+  An index reports the packages of all its stored platforms, because the tag of an image for several platforms names the index.
+- `maven`: The libraries in a jar, war, ear or aar are found by the `pom.properties` Maven writes into every jar, those of nested jars included.
+  A local version also reports the dependencies its pom declares with the scope `compile` or `runtime`, because every consumer gets them.
+  The declared dependencies of a cached library are not reported, because a build loads them through the same repository, where they are versions of their own in the version the build selected.
+- `debian`: The files a package installs are read like a layer.
+
+What was found in a blob is stored by its digest, because its content never changes, so every layer is read once and images share the result of their base layers.
+An image of a remote repository is scanned once its layers were pulled through the repository, until then it counts as not stored in the summary of the run.
+Some packages are not found:
+
+- Packages of rpm distributions, because their database is a binary format that needs a library of its own.
+- Go binaries built before Go 1.18, because they only hold pointers to their build information.
+- Libraries without a `pom.properties`, which many jars built by Gradle lack, because the file name of a jar does not name its group.
+- Transitive dependencies and versions a parent pom or an imported bom sets, because resolving them needs the repositories the build uses.
+- The dependencies of npm, PyPI, NuGet, Cargo and Go versions, because their metadata mostly names ranges and not the version that is installed.
+
+A version without findings is therefore not proven to be free of vulnerabilities.
+The package `linux-libc-dev` is left out, because it holds the headers of the kernel without its code and would report every vulnerability of the kernel.
 
 A version is scanned again once `vulnerabilities.rescan-hours` passed, because vulnerabilities of old versions are published every day while their content does not change.
 With `vulnerabilities.scan-new` a new version is queued and scanned right away, in addition to the schedule, so a new upload shows its vulnerabilities within seconds.
@@ -967,6 +993,7 @@ Every list only contains the versions the caller may read with the patterns of i
 New findings at or above the minimum severity fire the webhook event `vulnerability.found` with `package@version` as target and the ids, severities and aliases as `details`, once per scan of a version.
 
 > Checked against the real OSV.dev api on 2026-12-15: `org.apache.logging.log4j:log4j-core` 2.14.1 reports Log4Shell (`GHSA-jfh8-c2jp-5v3q`, critical 10.0) with seven further vulnerabilities.
+> Checked with images on 2026-12-21: `alpine:3.18.0` reports 22 vulnerabilities, `debian:12-slim` 109, `ubuntu:24.04` 47, `python:3.9-slim` 284 and `traefik/whoami:v1.10.1`, a Go binary without a distribution, 96.
 
 ### Client configuration
 **Gradle**

@@ -14,7 +14,7 @@ import java.util.zip.GZIPInputStream;
  * Reads the control file of a Debian binary package ({@code .deb}).<br>
  * <p>
  *     A {@code .deb} is an ar archive holding {@code debian-binary}, {@code control.tar[.gz|.xz|.zst]} and {@code data.tar[...]}.
- *     Only the control archive is read, the data archive is never decompressed.
+ *     An upload only reads the control archive, the data archive is decompressed for the documents and the vulnerability scan of a package.
  * </p>
  */
 public final class DebianPackage {
@@ -138,6 +138,31 @@ public final class DebianPackage {
 	 */
 	@NonNull
 	public static Map<String, byte[]> readDataFiles(@NonNull InputStream input, java.util.function.@NonNull Predicate<String> select, int limit, long maxScan) throws IOException {
+		InputStream data = openDataArchive(input);
+		if (data == null) {
+			return Map.of();
+		}
+		Map<String, byte[]> files = new LinkedHashMap<>();
+		try (net.luis.artifactory.util.TarReader tar = new net.luis.artifactory.util.TarReader(new BoundedStream(data, maxScan))) {
+			net.luis.artifactory.util.TarReader.Entry entry;
+			while ((entry = tar.next()) != null) {
+				if (entry.isFile() && select.test(entry.name())) {
+					files.put(entry.name(), tar.content().readNBytes(limit));
+				}
+			}
+		} catch (EOFException e) {
+			// The scan limit was reached, the files found until then are returned
+		}
+		return files;
+	}
+	
+	/**
+	 * Opens the decompressed data archive, a tar of the files the package installs.<br>
+	 *
+	 * @return The data archive, null if the package has none
+	 */
+	@Nullable
+	public static InputStream openDataArchive(@NonNull InputStream input) throws IOException {
 		InputStream in = new BufferedInputStream(input);
 		if (!Arrays.equals(in.readNBytes(AR_MAGIC.length), AR_MAGIC)) {
 			throw new InvalidPackageException("Not a Debian package (missing ar header)");
@@ -145,7 +170,7 @@ public final class DebianPackage {
 		while (true) {
 			byte[] header = in.readNBytes(60);
 			if (header.length < 60) {
-				return Map.of();
+				return null;
 			}
 			String name = new String(header, 0, 16, StandardCharsets.US_ASCII).strip();
 			if (name.endsWith("/")) {
@@ -157,22 +182,10 @@ public final class DebianPackage {
 			} catch (NumberFormatException e) {
 				throw new InvalidPackageException("Malformed ar member size");
 			}
-			if (!name.startsWith("data.tar")) {
-				skipFully(in, size + (size % 2));
-				continue;
+			if (name.startsWith("data.tar")) {
+				return decompress(name, new BoundedStream(in, size));
 			}
-			Map<String, byte[]> files = new LinkedHashMap<>();
-			try (net.luis.artifactory.util.TarReader tar = new net.luis.artifactory.util.TarReader(new BoundedStream(decompress(name, new BoundedStream(in, size)), maxScan))) {
-				net.luis.artifactory.util.TarReader.Entry entry;
-				while ((entry = tar.next()) != null) {
-					if (entry.isFile() && select.test(entry.name())) {
-						files.put(entry.name(), tar.content().readNBytes(limit));
-					}
-				}
-			} catch (EOFException e) {
-				// The scan limit was reached, the files found until then are returned
-			}
-			return files;
+			skipFully(in, size + (size % 2));
 		}
 	}
 	

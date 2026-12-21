@@ -4282,7 +4282,7 @@
         }, {
           "name" : "q",
           "in" : "query",
-          "description" : "Filter by package name or vulnerability id",
+          "description" : "Filter by package name, affected component or vulnerability id",
           "schema" : {
             "type" : "string"
           }
@@ -7021,6 +7021,9 @@
           "resolvedAt" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "component" : {
+            "type" : "string"
           }
         }
       },

@@ -1,6 +1,6 @@
 import {type ReactNode, useEffect, useState} from 'react';
 import {api} from '../api';
-import {formatDate, formatNumber, formatRelative} from '../format';
+import {formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
 import {href, versionHref} from '../router';
 import {useSession} from '../session';
@@ -99,7 +99,7 @@ export function VulnerabilitiesCard({repository, packageName, version}: { reposi
 					: data.ecosystem === null && data.scannedAt === null ? 'The version was not scanned yet.' : 'The version can not be scanned.'}
 				{data.minSeverity !== 'all' && <> Vulnerabilities below {data.minSeverity} are not shown.</>}
 			</p>
-			{data.scannedAt && data.ecosystem === null && <p className="muted small">OSV has no ecosystem for this version, e.g. a Debian package of a distribution without a known release.</p>}
+			{data.scannedAt && data.ecosystem === null && <p className="muted small">Nothing in this version is known to OSV, e.g. an image without a package database or a Debian package of a distribution without a known release.</p>}
 			{data.scannedAt && open.length === 0 && data.ecosystem !== null && <p className="muted">No known vulnerabilities.</p>}
 			{data.findings.length > 0 && (
 				<div className="table-wrap">
@@ -125,6 +125,7 @@ export function VulnerabilitiesCard({repository, packageName, version}: { reposi
 								<td className="shrink"><SeverityBadge severity={finding.severity} score={finding.score} vector={finding.vector}/></td>
 								<td className="small">
 									<div>{finding.summary}</div>
+									{finding.component && <div className="muted">In: {finding.component}</div>}
 									{finding.affected && <div className="muted">Affected: {finding.affected}</div>}
 									{finding.references.length > 0 && (
 										<div className="reference-links">
@@ -184,7 +185,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 	return (
 		<>
 			<div className="toolbar">
-				<SearchField placeholder="Filter by package or id…" value={search} onChange={setSearch}/>
+				<SearchField placeholder="Filter by package, component or id…" value={search} onChange={setSearch}/>
 				{!repository && candidates.length > 0 && (
 					<Select label="Repository" value={selected} onChange={setSelected} options={[{value: '', label: 'All repositories'},
 						...candidates.map(entry => ({value: entry.name, label: entry.name, hint: entry.kind === 'VIRTUAL' ? 'virtual' : entry.kind === 'REMOTE' ? 'remote' : undefined}))]}/>
@@ -225,8 +226,9 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 									</div>
 								</td>
 								<td className="shrink"><SeverityBadge severity={finding.severity} score={finding.score} vector={finding.vector}/></td>
-								<td className="vulnerability-package"><a className="name strong" href={href('repositories', finding.repository, 'packages', finding.packageName)}>{breakAfterColon(finding.packageName)}</a></td>
-								<td className="nowrap"><a className="link mono small" href={versionHref(finding.repository, finding.packageName, finding.version)}>{finding.version}</a></td>
+								<td className="vulnerability-package"><a className="name strong" href={href('repositories', finding.repository, 'packages', finding.packageName)}>{breakAfterColon(finding.packageName)}</a>
+									{finding.component && <div className="muted small">in {finding.component}</div>}</td>
+								<td className="nowrap"><a className="link mono small" href={versionHref(finding.repository, finding.packageName, finding.version)} title={finding.version}>{isDigest(finding.version) ? shortDigest(finding.version) : finding.version}</a></td>
 								{!repository && (
 									<td className="nowrap small">
 										<a className="link" href={href('repositories', finding.repository)}>{finding.repository}</a>

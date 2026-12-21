@@ -11,7 +11,7 @@ import java.util.List;
  *
  * @param scanned Whether the version is scanned, false while the scan is disabled for the repository or the type has no OSV ecosystem
  * @param scannedAt When the version was scanned last, null if it was never scanned
- * @param ecosystem The OSV ecosystem the version was queried in, null if it can not be scanned, e.g. a Debian package of an unknown release
+ * @param ecosystem The OSV ecosystem the version was queried in, for an image that of its distribution, null if nothing in the version is known to OSV
  * @param minSeverity The lowest severity the repository shows, {@code all} for every vulnerability
  * @param findings The open and the resolved vulnerabilities, the most severe first
  */

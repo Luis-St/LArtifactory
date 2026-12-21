@@ -57,7 +57,7 @@ public record BackupTable(@NonNull String name, @Nullable String repositoryColum
 	/**
 	 * The tables a backup leaves out, a full restore empties them: sessions and webhook deliveries are state of the running instance,
 	 * the signature, integrity and vulnerability results are computed again from the restored files, the permissions are the rows of the old permission model.<br>
-	 * The job runs, the checks of blobs and the cached OSV advisories are kept, they belong to the server and its storage and not to the restored instance.<br>
+	 * The job runs, the checks of blobs, the packages found in blobs and the cached OSV advisories are kept, they belong to the server and its storage and not to the restored instance.<br>
 	 */
 	public static final List<String> DERIVED = List.of("sessions", "webhook_deliveries", "signature_checks", "integrity_problems", "vulnerability_scans", "vulnerability_findings", "permissions");
 
