@@ -45,6 +45,21 @@ export function eventLabel(event: string): string {
 	return EVENT_LABELS[event] ?? event;
 }
 
+const EVENT_DESCRIPTIONS: Record<string, string> = {
+	'artifact.published': 'A file was uploaded to a repository',
+	'artifact.deleted': 'A file was deleted from a repository',
+	'package.deleted': 'A package or one of its versions was deleted',
+	'package.promoted': 'A version was copied or moved into another repository',
+	'repository.created': 'A new repository was created',
+	'repository.deleted': 'A repository was deleted with its content',
+	'integrity.problem': 'A stored file is missing or damaged',
+	'vulnerability.found': 'A scan found new vulnerabilities in a version',
+};
+
+export function eventDescription(event: string): string {
+	return EVENT_DESCRIPTIONS[event] ?? event;
+}
+
 let nextId = 1;
 
 export function createNode(kind: NodeKind, name = '', text = ''): TemplateNode {
@@ -267,15 +282,15 @@ const MESSAGES: Record<string, string> = {
 	'vulnerability.found': '{{count}} new vulnerabilities in {{target}} of {{repository}}, highest severity {{severity}}',
 };
 
-export function presets(info: WebhookEventInfo): { label: string; template: Json }[] {
+export function presets(info: WebhookEventInfo): { label: string; description: string; template: Json }[] {
 	const message = MESSAGES[info.event] ?? '{{event}}: {{target}}';
 	return [
-		{label: 'Standard fields', template: standardTemplate(info.values)},
-		{label: 'All values', template: Object.fromEntries(info.values.map(value => [value.name, `{{${value.name}}}`]))},
-		{label: 'Discord message', template: {content: message}},
-		{label: 'Discord embed', template: {embeds: [{title: eventLabel(info.event), description: message, color: 5195493, timestamp: '{{timestamp}}'}]}},
-		{label: 'Slack message', template: {text: message}},
-		{label: 'Empty body', template: {}},
+		{label: 'Standard fields', description: 'The fields of the standard body, to extend or rename them', template: standardTemplate(info.values)},
+		{label: 'All values', description: 'Every value this event offers', template: Object.fromEntries(info.values.map(value => [value.name, `{{${value.name}}}`]))},
+		{label: 'Discord message', description: 'A plain message for a Discord webhook', template: {content: message}},
+		{label: 'Discord embed', description: 'A titled card for a Discord webhook', template: {embeds: [{title: eventLabel(info.event), description: message, color: 5195493, timestamp: '{{timestamp}}'}]}},
+		{label: 'Slack message', description: 'A plain message for Slack or Mattermost', template: {text: message}},
+		{label: 'Empty body', description: 'Build everything from scratch', template: {}},
 	];
 }
 //endregion

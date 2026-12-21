@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import type {WebhookEventInfo, WebhookEventValue} from '../types';
 import {
-	cloneNode, createNode, draftProblem, eventLabel, findNode, freeName, fromJson, isContainer, type Json, moveNode, type NodeKind, nodeProblems, parseRaw, type PayloadDraft, type PayloadDrafts, presets,
+	cloneNode, createNode, draftProblem, eventDescription, eventLabel, findNode, freeName, fromJson, isContainer, type Json, moveNode, type NodeKind, nodeProblems, parseRaw, type PayloadDraft, type PayloadDrafts, presets,
 	preview, replaceNode, standardTemplate, type TemplateNode, toJson, updateNode, valuePaths,
 } from '../webhookTemplate';
 import {Icon} from './icons';
@@ -92,7 +92,7 @@ export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEven
 			<div className="payload-toolbar">
 				<div>
 					<h3>{eventLabel(info.event)}</h3>
-					<code className="faint">{info.event}</code>
+					<small className="muted">{eventDescription(info.event)}</small>
 				</div>
 				<Segmented label="Request body" value={mode} onChange={next => {
 					// The builder can not show json that is not valid, leaving the editor would lose the text
@@ -107,13 +107,22 @@ export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEven
 					]}/>
 				)}
 			</div>
-			<div className={`payload-columns${custom ? '' : ' payload-columns-standard'}`}>
+			<div className="payload-columns">
 				<div className="payload-editor">
 					{!custom && (
-						<div className="payload-standard">
-							<p>This event sends the standard body of LArtifactory. Switch to the builder to define the whole body yourself.</p>
-							<button type="button" className="btn btn-primary" onClick={() => setMode('builder')}>Customize body</button>
-						</div>
+						<>
+							<button type="button" className="builder-card builder-card-active" aria-pressed="true">
+								<Icon name="check" size={16}/>
+								<span><strong>Standard body</strong><small className="muted">The body of LArtifactory as shown in the preview, nothing to configure</small></span>
+							</button>
+							<h4 className="builder-heading">Or build your own body, starting from</h4>
+							<div className="builder-cards">
+								{/* A body that was switched off is still there and can be continued */}
+								{root && <PresetCard label="Your last body" description="Continue with the body you switched off" onSelect={() => setMode('builder')}/>}
+								{presets(info).map(preset => <PresetCard key={preset.label} label={preset.label} description={preset.description} onSelect={() => start(preset.template)}/>)}
+								{others.map(([event, other]) => <PresetCard key={event} label={`Copy of ${eventLabel(event)}`} description="The body you built for that event" onSelect={() => start(toJson(other.root))}/>)}
+							</div>
+						</>
 					)}
 					{custom && raw === null && root && <Tree root={root} values={info.values} selected={selected} onSelect={select} onChange={setRoot}/>}
 					{raw !== null && custom && (
@@ -129,6 +138,15 @@ export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEven
 				</div>
 			</div>
 		</div>
+	);
+}
+
+function PresetCard({label, description, onSelect}: { label: string; description: string; onSelect: () => void }) {
+	return (
+		<button type="button" className="builder-card" onClick={onSelect}>
+			<Icon name="plus" size={16}/>
+			<span><strong>{label}</strong><small className="muted">{description}</small></span>
+		</button>
 	);
 }
 
