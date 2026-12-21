@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "net.luis"
-version = "2.5.0"
+version = "2.6.0"
 
 java {
 	toolchain {
