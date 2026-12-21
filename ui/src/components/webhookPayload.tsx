@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import type {WebhookEventInfo, WebhookEventValue} from '../types';
 import {
 	cloneNode, createNode, draftProblem, eventDescription, eventLabel, findNode, freeName, fromJson, isContainer, type Json, moveNode, type NodeKind, nodeProblems, parseRaw, type PayloadDraft, type PayloadDrafts, presets,
@@ -6,7 +6,7 @@ import {
 } from '../webhookTemplate';
 import {Icon} from './icons';
 import {Select} from './Select';
-import {CodeBlock, Menu, Segmented} from './ui';
+import {CodeBlock, Menu, Segmented, Tabs} from './ui';
 
 const KINDS: { value: NodeKind; label: string }[] = [
 	{value: 'text', label: 'Text'},
@@ -20,18 +20,37 @@ const KINDS: { value: NodeKind; label: string }[] = [
 type TextControl = HTMLInputElement | HTMLTextAreaElement;
 
 /**
- * The page of one event: the standard body, or a custom one that is edited as a tree or as json, with the values of the event and a preview next to it.
+ * Two or more options of which one is picked, each with an explanation.
+ */
+export function Choice<T extends string>({label, value, onChange, options}: { label: string; value: T; onChange: (value: T) => void; options: { id: T; label: string; description: string }[] }) {
+	const name = useId();
+	return (
+		<div className="builder-choice" role="radiogroup" aria-label={label}>
+			{options.map(option => (
+				<label key={option.id} className={`builder-card${option.id === value ? ' builder-card-active' : ''}`}>
+					<input type="radio" name={name} checked={option.id === value} onChange={() => onChange(option.id)}/>
+					<span><strong>{option.label}</strong><small className="muted">{option.description}</small></span>
+				</label>
+			))}
+		</div>
+	);
+}
+
+/**
+ * The step of one event: its default payload, or a custom one that is edited as a tree or as json next to the values it can use.
  */
 export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEventInfo; draft: PayloadDraft | undefined; drafts: PayloadDrafts; onChange: (draft: PayloadDraft) => void }) {
 	// The value a click in the list of values inserts into, a text of the tree (its id) or the json editor
 	const [selected, setSelected] = useState<number | 'raw' | null>(null);
+	const [panel, setPanel] = useState<'values' | 'preview'>('values');
 	const control = useRef<TextControl | null>(null);
 	const caret = useRef<number | null>(null);
 	const custom = draft?.custom ?? false;
-	const root = draft?.root;
+	const root = draft?.root ?? null;
 	const raw = draft?.raw ?? null;
 	const problem = draftProblem(draft, info.values);
-	const rawError = raw === null ? undefined : (parsed => 'error' in parsed ? parsed.error : undefined)(parseRaw(raw));
+	const parsedRaw = raw === null ? null : parseRaw(raw);
+	const rawError = parsedRaw !== null && 'error' in parsedRaw;
 	
 	// The caret belongs behind an inserted placeholder, react would leave it at the end of the text
 	useEffect(() => {
@@ -51,13 +70,16 @@ export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEven
 		setSelected(null);
 		onChange({custom: true, root: fromJson(template), raw: raw === null ? null : JSON.stringify(template, null, 2)});
 	};
-	const setMode = (mode: 'standard' | 'builder' | 'json') => {
+	// The custom payload is kept while the default one is used, so switching back continues with it
+	const setCustom = (next: boolean) => {
 		setSelected(null);
-		const current = root ?? fromJson(standardTemplate(info.values));
-		if (mode === 'standard') {
-			onChange({custom: false, root: current, raw: null});
-		} else {
-			onChange({custom: true, root: current, raw: mode === 'json' ? raw ?? JSON.stringify(toJson(current), null, 2) : null});
+		onChange({custom: next, root: root ?? fromJson(standardTemplate(info.values)), raw});
+	};
+	const setEditor = (editor: 'builder' | 'json') => {
+		// The builder can not show json that is not valid, leaving the editor would lose the text
+		if (root && !(rawError && editor === 'builder')) {
+			setSelected(null);
+			onChange({custom: true, root, raw: editor === 'json' ? raw ?? JSON.stringify(toJson(root), null, 2) : null});
 		}
 	};
 	
@@ -85,8 +107,6 @@ export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEven
 	};
 	
 	const others = Object.entries(drafts).filter(([event, other]) => event !== info.event && other.custom);
-	const mode = !custom ? 'standard' : raw === null ? 'builder' : 'json';
-	const template: Json = custom && root ? toJson(root) : standardTemplate(info.values);
 	return (
 		<div className="payload-page">
 			<div className="payload-toolbar">
@@ -94,98 +114,178 @@ export function PayloadPage({info, draft, drafts, onChange}: { info: WebhookEven
 					<h3>{eventLabel(info.event)}</h3>
 					<small className="muted">{eventDescription(info.event)}</small>
 				</div>
-				<Segmented label="Request body" value={mode} onChange={next => {
-					// The builder can not show json that is not valid, leaving the editor would lose the text
-					if (!(rawError && next === 'builder')) {
-						setMode(next);
-					}
-				}} options={[{id: 'standard', label: 'Standard'}, {id: 'builder', label: 'Builder'}, {id: 'json', label: 'JSON'}]}/>
-				{custom && (
-					<Menu label="Start from" trigger={<span className="btn btn-secondary btn-small">Start from<Icon name="chevron-down" size={14}/></span>} items={[
-						...presets(info).map(preset => ({label: preset.label, onSelect: () => start(preset.template)})),
-						...others.map(([event, other]) => ({label: `Copy of ${eventLabel(event)}`, onSelect: () => start(toJson(other.root))})),
-					]}/>
-				)}
 			</div>
-			<div className="payload-columns">
-				<div className="payload-editor">
-					{!custom && (
-						<>
-							<button type="button" className="builder-card builder-card-active" aria-pressed="true">
-								<Icon name="check" size={16}/>
-								<span><strong>Standard body</strong><small className="muted">The body of LArtifactory as shown in the preview, nothing to configure</small></span>
-							</button>
-							<h4 className="builder-heading">Or build your own body, starting from</h4>
-							<div className="builder-cards">
-								{/* A body that was switched off is still there and can be continued */}
-								{root && <PresetCard label="Your last body" description="Continue with the body you switched off" onSelect={() => setMode('builder')}/>}
-								{presets(info).map(preset => <PresetCard key={preset.label} label={preset.label} description={preset.description} onSelect={() => start(preset.template)}/>)}
-								{others.map(([event, other]) => <PresetCard key={event} label={`Copy of ${eventLabel(event)}`} description="The body you built for that event" onSelect={() => start(toJson(other.root))}/>)}
-							</div>
-						</>
-					)}
-					{custom && raw === null && root && <Tree root={root} values={info.values} selected={selected} onSelect={select} onChange={setRoot}/>}
-					{raw !== null && custom && (
-						<>
-							<textarea className="payload-raw" spellCheck={false} aria-label="Body as JSON" value={raw} onChange={event => setRaw(event.target.value)} onFocus={event => select('raw', event.target)}/>
-							{problem && <small className="payload-problem">{problem}</small>}
-						</>
-					)}
-				</div>
-				<div className="payload-side">
-					{custom && <Values values={info.values} hint={selected === null ? 'Click to add a field, or select a text first to insert it there' : 'Click to insert at the cursor'} onInsert={insert}/>}
-					<CodeBlock title="Preview with sample values" code={rawError ? 'The JSON is not valid' : preview(template, info.values)}/>
-				</div>
+			<div className="payload-choice">
+				<Choice label="Payload" value={custom ? 'custom' : 'default'} onChange={value => setCustom(value === 'custom')} options={[
+					{id: 'default', label: 'Use the default payload', description: 'Send the fields LArtifactory sends for this event'},
+					{id: 'custom', label: 'Customize the payload', description: 'Define every field of the request body yourself'},
+				]}/>
 			</div>
+			{!custom || !root ? (
+				<div className="payload-default"><CodeBlock title="Default payload" code={preview(standardTemplate(info.values), info.values)}/></div>
+			) : (
+				<div className="payload-columns">
+					<div className="payload-editor">
+						<div className="payload-tools">
+							<Segmented label="Editor" value={raw === null ? 'builder' : 'json'} onChange={setEditor} options={[{id: 'builder', label: 'Builder'}, {id: 'json', label: 'JSON'}]}/>
+							<Menu label="Start from" trigger={<span className="btn btn-secondary btn-small">Start from<Icon name="chevron-down" size={14}/></span>} items={[
+								...presets(info).map(preset => ({label: preset.label, onSelect: () => start(preset.template)})),
+								...others.map(([event, other]) => ({label: `Copy of ${eventLabel(event)}`, onSelect: () => start(toJson(other.root))})),
+							]}/>
+						</div>
+						{raw === null ? <Tree root={root} values={info.values} selected={selected} onSelect={select} onChange={setRoot}/> : (
+							<>
+								<textarea className="payload-raw" spellCheck={false} aria-label="Body as JSON" value={raw} onChange={event => setRaw(event.target.value)} onFocus={event => select('raw', event.target)}/>
+								{problem && <small className="payload-problem">{problem}</small>}
+							</>
+						)}
+					</div>
+					<div className="payload-side">
+						<Tabs tabs={[{id: 'values', label: 'Available values'}, {id: 'preview', label: 'Preview'}]} active={panel} onChange={setPanel}/>
+						{panel === 'values'
+							? <Values values={info.values} hint={selected === null ? 'Type {{ in a text to pick one of these values, or click one to add it as a field.' : 'Click a value to insert it at the cursor.'} onInsert={insert}/>
+							: <CodeBlock title="With sample values" code={rawError ? 'The JSON is not valid' : preview(toJson(root), info.values)}/>}
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }
 
-function PresetCard({label, description, onSelect}: { label: string; description: string; onSelect: () => void }) {
+function sampleText(sample: Json): string {
+	return sample === null ? 'null' : typeof sample === 'string' ? sample : JSON.stringify(sample);
+}
+
+/**
+ * The placeholders of the event with what they stand for, those inside of an object or a list are listed below it once it is expanded.
+ */
+function Values({values, hint, onInsert}: { values: WebhookEventValue[]; hint: string; onInsert: (path: string) => void }) {
+	const [open, setOpen] = useState<string | null>(null);
 	return (
-		<button type="button" className="builder-card" onClick={onSelect}>
-			<Icon name="plus" size={16}/>
-			<span><strong>{label}</strong><small className="muted">{description}</small></span>
-		</button>
+		<div className="payload-values">
+			<small className="muted">{hint}</small>
+			{values.map(value => {
+				const [own, ...inner] = valuePaths(value);
+				return (
+					<div key={value.name}>
+						<div className="payload-value-row">
+							{/* The text that is edited keeps the focus and with it the position of the cursor */}
+							<button type="button" className="payload-value" onMouseDown={event => event.preventDefault()} onClick={() => onInsert(value.name)}>
+								<code>{`{{${value.name}}}`}</code>
+								<small>{value.description}</small>
+								<small className="faint payload-sample">{`e.g. ${sampleText(own.sample)}`}</small>
+							</button>
+							{inner.length > 0 && (
+								<button type="button" className="icon-btn" aria-expanded={open === value.name} aria-label={`Values inside of ${value.name}`} title="Values inside" onMouseDown={event => event.preventDefault()}
+										onClick={() => setOpen(current => current === value.name ? null : value.name)}><Icon name="chevron-down" size={14}/></button>
+							)}
+						</div>
+						{open === value.name && inner.map(entry => (
+							<button key={entry.path} type="button" className="payload-value payload-value-inner" onMouseDown={event => event.preventDefault()} onClick={() => onInsert(entry.path)}>
+								<code>{`{{${entry.path}}}`}</code>
+								<small className="faint payload-sample">{`e.g. ${sampleText(entry.sample)}`}</small>
+							</button>
+						))}
+					</div>
+				);
+			})}
+		</div>
 	);
 }
 
 /**
- * The values of the event, those inside of an object or a list are listed below it once it is expanded.
+ * A text that suggests the values of the event once {{ is typed.
  */
-function Values({values, hint, onInsert}: { values: WebhookEventValue[]; hint: string; onInsert: (path: string) => void }) {
-	const [open, setOpen] = useState<string | null>(null);
-	const sampleText = (sample: Json) => sample === null ? 'null' : typeof sample === 'string' ? sample : JSON.stringify(sample);
+function TemplateText({value, values, label, onChange, onFocus}: { value: string; values: WebhookEventValue[]; label: string; onChange: (value: string) => void; onFocus: (element: TextControl) => void }) {
+	const input = useRef<HTMLTextAreaElement>(null);
+	const popup = useRef<HTMLDivElement>(null);
+	const caret = useRef<number | null>(null);
+	const id = useId();
+	const [query, setQuery] = useState<{ text: string; from: number; to: number } | null>(null);
+	const [active, setActive] = useState(0);
+	const [position, setPosition] = useState({top: 0, left: 0});
+	
+	const search = query?.text.toLowerCase() ?? '';
+	const matches = query === null ? [] : values.flatMap(entry => valuePaths(entry).map((path, index) => ({...path, description: index === 0 ? entry.description : ''})))
+		// The values inside of another one are only listed when they are searched for
+		.filter(entry => search ? entry.path.toLowerCase().includes(search) : !entry.path.includes('.'))
+		.sort((first, second) => Number(second.path.toLowerCase().startsWith(search)) - Number(first.path.toLowerCase().startsWith(search)));
+	const open = matches.length > 0;
+	
+	const update = (element: HTMLTextAreaElement) => {
+		const to = element.selectionStart;
+		const typed = /\{\{\s*([A-Za-z0-9._-]*)$/.exec(element.value.slice(0, to));
+		setQuery(typed ? {text: typed[1], from: typed.index, to} : null);
+		setActive(0);
+	};
+	const choose = (path: string) => {
+		if (query) {
+			// Closing braces that are already there belong to the placeholder that is completed
+			const rest = value.slice(query.to).replace(/^[A-Za-z0-9._-]*\s*}}/, '');
+			caret.current = query.from + path.length + 4;
+			onChange(`${value.slice(0, query.from)}{{${path}}}${rest}`);
+			setQuery(null);
+		}
+	};
+	
+	useLayoutEffect(() => {
+		if (caret.current !== null && input.current) {
+			input.current.setSelectionRange(caret.current, caret.current);
+			caret.current = null;
+		}
+	});
+	useLayoutEffect(() => {
+		if (open && input.current && popup.current) {
+			const rect = input.current.getBoundingClientRect();
+			const height = popup.current.offsetHeight;
+			setPosition({
+				top: rect.bottom + 4 + height <= window.innerHeight - 8 ? rect.bottom + 4 : Math.max(8, rect.top - 4 - height),
+				left: Math.max(8, Math.min(rect.left, window.innerWidth - popup.current.offsetWidth - 8)),
+			});
+		}
+	}, [open, matches.length, value]);
+	useEffect(() => {
+		popup.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({block: 'nearest'});
+	}, [active]);
+	
+	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (!open) {
+			return;
+		}
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			setActive(current => (current + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+		} else if (event.key === 'Enter' || event.key === 'Tab') {
+			choose(matches[active].path);
+		} else if (event.key === 'Escape') {
+			// Only close the suggestions, not the dialog
+			event.stopPropagation();
+			setQuery(null);
+		} else {
+			return;
+		}
+		event.preventDefault();
+	};
+	
 	return (
-		<div className="payload-values">
-			<div className="payload-values-header"><strong>Values</strong><small className="muted">{hint}</small></div>
-			<div className="payload-values-list">
-				{values.map(value => {
-					const [own, ...inner] = valuePaths(value);
-					return (
-						<div key={value.name}>
-							<div className="payload-value-row">
-								{/* The text that is edited keeps the focus and with it the position of the cursor */}
-								<button type="button" className="payload-value" title={value.description} onMouseDown={event => event.preventDefault()} onClick={() => onInsert(value.name)}>
-									<code>{value.name}</code>
-									<span className="faint">{sampleText(own.sample)}</span>
-								</button>
-								{inner.length > 0 && (
-									<button type="button" className="icon-btn" aria-expanded={open === value.name} aria-label={`Values inside of ${value.name}`} title="Values inside" onMouseDown={event => event.preventDefault()}
-											onClick={() => setOpen(current => current === value.name ? null : value.name)}><Icon name="chevron-down" size={14}/></button>
-								)}
-							</div>
-							{open === value.name && inner.map(entry => (
-								<button key={entry.path} type="button" className="payload-value payload-value-inner" onMouseDown={event => event.preventDefault()} onClick={() => onInsert(entry.path)}>
-									<code>{entry.path.slice(value.name.length + 1)}</code>
-									<span className="faint">{sampleText(entry.sample)}</span>
-								</button>
-							))}
+		<>
+			<textarea ref={input} rows={value.split('\n').length} value={value} aria-label={label} placeholder="Text, type {{ to use a value" autoComplete="off" spellCheck={false}
+					  role="combobox" aria-expanded={open} aria-controls={open ? id : undefined} aria-autocomplete="list" aria-activedescendant={open ? `${id}-${active}` : undefined}
+					  onChange={event => {
+						  onChange(event.target.value);
+						  update(event.target);
+					  }} onFocus={event => onFocus(event.target)} onBlur={() => setQuery(null)} onClick={() => setQuery(null)} onKeyDown={onKeyDown}/>
+			{open && (
+				<div ref={popup} id={id} className="select-popup payload-suggestions" role="listbox" aria-label="Values" style={position}>
+					{matches.map((entry, index) => (
+						<div key={entry.path} id={`${id}-${index}`} data-index={index} role="option" aria-selected={index === active} className={`payload-suggestion${index === active ? ' select-option-active' : ''}`}
+							 onMouseEnter={() => setActive(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(entry.path)}>
+							<code>{`{{${entry.path}}}`}</code>
+							<small className="muted">{entry.description || sampleText(entry.sample)}</small>
 						</div>
-					);
-				})}
-			</div>
-		</div>
+					))}
+				</div>
+			)}
+		</>
 	);
 }
 
@@ -248,8 +348,7 @@ function Row({parent, node, index, problems, ...props}: TreeProps & { parent: Te
 					: <input className="payload-name" value={node.name} onChange={event => change({name: event.target.value})} aria-label="Field name" placeholder="name" autoFocus={!node.name}/>}
 				<Select label={`Type of ${label}`} value={node.kind} onChange={setKind} options={KINDS}/>
 				<div className="payload-content">
-					{node.kind === 'text' && <textarea rows={node.text.split('\n').length} value={node.text} onChange={event => change({text: event.target.value})} onFocus={event => onSelect(node.id, event.target)}
-													   aria-label={`Value of ${label}`} placeholder="Text and {{values}}"/>}
+					{node.kind === 'text' && <TemplateText value={node.text} values={props.values} label={`Value of ${label}`} onChange={text => change({text})} onFocus={element => onSelect(node.id, element)}/>}
 					{node.kind === 'number' && <input value={node.text} inputMode="decimal" onChange={event => change({text: event.target.value})} aria-label={`Value of ${label}`} placeholder="0"/>}
 					{node.kind === 'boolean' && <Segmented label={`Value of ${label}`} value={node.checked ? 'true' : 'false'} onChange={value => change({checked: value === 'true'})} options={[{id: 'true', label: 'true'}, {id: 'false', label: 'false'}]}/>}
 					{node.kind === 'null' && <span className="faint">null</span>}

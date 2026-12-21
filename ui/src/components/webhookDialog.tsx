@@ -2,11 +2,11 @@ import {type FormEvent, type ReactNode, useRef, useState} from 'react';
 import {api} from '../api';
 import {useAsync} from '../hooks';
 import {sortRepositories, type Webhook, WEBHOOK_EVENTS} from '../types';
-import {draftProblem, eventDescription, eventLabel, type PayloadDrafts, preview, standardTemplate, toDrafts, toJson, toPayloads} from '../webhookTemplate';
+import {draftProblem, eventDescription, eventLabel, type PayloadDrafts, toDrafts, toPayloads} from '../webhookTemplate';
 import {Icon} from './icons';
 import {Select} from './Select';
-import {Badge, Button, CodeBlock, ConfirmDialog, ErrorBox, errorText, Field, Modal, Segmented, Spinner, TYPE_INFO} from './ui';
-import {PayloadPage} from './webhookPayload';
+import {Badge, Button, ConfirmDialog, ErrorBox, errorText, Field, Modal, Spinner, TYPE_INFO} from './ui';
+import {Choice, PayloadPage} from './webhookPayload';
 
 const TARGET = 'target';
 const EVENTS = 'events';
@@ -27,7 +27,6 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 	const [removeSecret, setRemoveSecret] = useState(false);
 	const [all, setAll] = useState(webhook ? webhook.events.length === 0 : false);
 	const [events, setEvents] = useState<string[]>(webhook?.events ?? []);
-	const [shown, setShown] = useState<string>(webhook?.events[0] ?? WEBHOOK_EVENTS[0]);
 	const [drafts, setDrafts] = useState<PayloadDrafts>(() => toDrafts(webhook?.payloads ?? []));
 	const [discarding, setDiscarding] = useState(false);
 	const [busy, setBusy] = useState(false);
@@ -66,7 +65,6 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 	};
 	const toggleEvent = (event: string) => {
 		setError(undefined);
-		setShown(event);
 		setEvents(current => current.includes(event) ? current.filter(entry => entry !== event) : [...current, event]);
 	};
 	
@@ -95,17 +93,6 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 		}
 	};
 	
-	const body = (event: string) => {
-		const info = infoOf(event);
-		return info ? preview(drafts[event]?.custom ? toJson(drafts[event].root) : standardTemplate(info.values), info.values) : '';
-	};
-	const request = (event: string) => [
-		`POST ${url.trim() || 'https://…'}`,
-		'Content-Type: application/json',
-		`X-LArtifactory-Event: ${event}`,
-		'X-LArtifactory-Delivery: 5f0c…',
-		...(signed ? ['X-LArtifactory-Signature: sha256=…'] : []),
-	].join('\n');
 	const stepButton = (entry: string, label: string, hint: string) => {
 		const problem = problemOf(entry);
 		const seen = visited.includes(entry) || webhook !== undefined;
@@ -122,12 +109,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 	let page: ReactNode;
 	if (step === TARGET) {
 		page = (
-			<BuilderPage title="Target" description="Where the requests are sent to and which repository they are about" side={
-				<>
-					<CodeBlock title="Request" code={request(received[0] ?? WEBHOOK_EVENTS[0])}/>
-					<p className="muted small builder-note">Every event is sent as a JSON POST. A delivery that fails is retried twice, all attempts carry the same delivery id.</p>
-				</>
-			}>
+			<BuilderPage title="Target" description="Where the requests are sent to and which repository they are about">
 				<Field label="Payload URL" hint="An http(s) endpoint that receives a POST for each event">
 					<input value={url} onChange={e => {
 						setError(undefined);
@@ -153,32 +135,28 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 		);
 	} else if (step === EVENTS) {
 		page = (
-			<BuilderPage title="Events" description="Every event you select gets its own step to build its request body" actions={
-				<Segmented label="Received events" value={all ? 'all' : 'selected'} onChange={value => {
+			<BuilderPage title="Events" description="Every event gets its own step where you can customize its payload">
+				<Choice label="Received events" value={all ? 'all' : 'selected'} onChange={value => {
 					setError(undefined);
 					setAll(value === 'all');
-				}} options={[{id: 'selected', label: 'Selected events'}, {id: 'all', label: 'All events'}]}/>
-			} side={<CodeBlock title={`Body of ${eventLabel(shown)}`} code={body(shown)}/>}>
+				}} options={[
+					{id: 'selected', label: 'Selected events', description: 'Only the events you pick below'},
+					{id: 'all', label: 'All events', description: 'Every event, also those that are added in later versions'},
+				]}/>
+				<h4 className="builder-heading">{all ? 'All events are received' : `${received.length} of ${WEBHOOK_EVENTS.length} events selected`}</h4>
 				<div className="builder-cards">
 					{WEBHOOK_EVENTS.map(event => (
-						<label key={event} className={`builder-card${received.includes(event) ? ' builder-card-active' : ''}`} onMouseEnter={() => setShown(event)}>
-							<input type="checkbox" checked={received.includes(event)} disabled={all} onChange={() => toggleEvent(event)} onFocus={() => setShown(event)}/>
+						<label key={event} className={`builder-card${received.includes(event) ? ' builder-card-active' : ''}`}>
+							<input type="checkbox" checked={received.includes(event)} disabled={all} onChange={() => toggleEvent(event)}/>
 							<span><strong>{eventLabel(event)}</strong><small className="muted">{eventDescription(event)}</small></span>
 						</label>
 					))}
 				</div>
-				<small className="muted">{all ? 'Events that are added in later versions are received too.' : `${received.length} of ${WEBHOOK_EVENTS.length} events selected`}</small>
 			</BuilderPage>
 		);
 	} else if (step === REVIEW) {
-		const event = received.includes(shown as typeof received[number]) ? shown : received[0];
 		page = (
-			<BuilderPage title="Review" description="Check the webhook before it is saved" side={event && (
-				<>
-					<CodeBlock title="Request" code={request(event)}/>
-					<CodeBlock title={`Body of ${eventLabel(event)}`} code={body(event)}/>
-				</>
-			)}>
+			<BuilderPage title="Review" description="Check the webhook before it is saved">
 				<section className="builder-review">
 					<div className="builder-review-header"><h4>Target</h4><Button small variant="ghost" type="button" onClick={() => go(TARGET)}>Edit</Button></div>
 					<dl className="details">
@@ -191,9 +169,9 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 					<div className="builder-review-header"><h4>{all ? 'All events' : received.length === 1 ? '1 event' : `${received.length} events`}</h4><Button small variant="ghost" type="button" onClick={() => go(EVENTS)}>Edit</Button></div>
 					<div className="builder-review-events">
 						{received.map(entry => (
-							<div key={entry} className={entry === event ? 'builder-review-active' : ''}>
-								<button type="button" onClick={() => setShown(entry)}>{eventLabel(entry)}</button>
-								{problemOf(entry) ? <Badge tone="danger">invalid</Badge> : drafts[entry]?.custom ? <Badge tone="accent">custom body</Badge> : <Badge>standard body</Badge>}
+							<div key={entry}>
+								<span>{eventLabel(entry)}</span>
+								{problemOf(entry) ? <Badge tone="danger">invalid</Badge> : drafts[entry]?.custom ? <Badge tone="accent">custom payload</Badge> : <Badge>default payload</Badge>}
 								<Button small variant="ghost" type="button" onClick={() => go(entry)}>Edit</Button>
 							</div>
 						))}
@@ -220,7 +198,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 				<nav className="builder-steps" aria-label="Steps">
 					{stepButton(TARGET, 'Target', signed ? 'Signed' : 'Unsigned')}
 					{stepButton(EVENTS, 'Events', all ? 'All events' : `${received.length} selected`)}
-					{received.map(event => stepButton(event, eventLabel(event), drafts[event]?.custom ? 'Custom body' : 'Standard body'))}
+					{received.map(event => stepButton(event, eventLabel(event), drafts[event]?.custom ? 'Custom payload' : 'Default payload'))}
 					{stepButton(REVIEW, 'Review', webhook ? 'Check and save' : 'Check and create')}
 				</nav>
 				<div className="builder-page" key={step}>{page}</div>
@@ -243,19 +221,15 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 }
 
 /**
- * The layout every step has: a header, the content and a panel that shows what is sent.
+ * The layout of a step without a builder: the same header as every step and the content over the full width.
  */
-function BuilderPage({title, description, actions, side, children}: { title: string; description: string; actions?: ReactNode; side: ReactNode; children: ReactNode }) {
+function BuilderPage({title, description, children}: { title: string; description: string; children: ReactNode }) {
 	return (
 		<div className="payload-page">
 			<div className="payload-toolbar">
 				<div><h3>{title}</h3><small className="muted">{description}</small></div>
-				{actions}
 			</div>
-			<div className="payload-columns">
-				<div className="payload-editor builder-content">{children}</div>
-				<div className="payload-side">{side}</div>
-			</div>
+			<div className="builder-content">{children}</div>
 		</div>
 	);
 }

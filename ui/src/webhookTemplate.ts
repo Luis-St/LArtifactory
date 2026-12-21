@@ -282,15 +282,15 @@ const MESSAGES: Record<string, string> = {
 	'vulnerability.found': '{{count}} new vulnerabilities in {{target}} of {{repository}}, highest severity {{severity}}',
 };
 
-export function presets(info: WebhookEventInfo): { label: string; description: string; template: Json }[] {
+export function presets(info: WebhookEventInfo): { label: string; template: Json }[] {
 	const message = MESSAGES[info.event] ?? '{{event}}: {{target}}';
 	return [
-		{label: 'Standard fields', description: 'The fields of the standard body, to extend or rename them', template: standardTemplate(info.values)},
-		{label: 'All values', description: 'Every value this event offers', template: Object.fromEntries(info.values.map(value => [value.name, `{{${value.name}}}`]))},
-		{label: 'Discord message', description: 'A plain message for a Discord webhook', template: {content: message}},
-		{label: 'Discord embed', description: 'A titled card for a Discord webhook', template: {embeds: [{title: eventLabel(info.event), description: message, color: 5195493, timestamp: '{{timestamp}}'}]}},
-		{label: 'Slack message', description: 'A plain message for Slack or Mattermost', template: {text: message}},
-		{label: 'Empty body', description: 'Build everything from scratch', template: {}},
+		{label: 'Default fields', template: standardTemplate(info.values)},
+		{label: 'All values', template: Object.fromEntries(info.values.map(value => [value.name, `{{${value.name}}}`]))},
+		{label: 'Discord message', template: {content: message}},
+		{label: 'Discord embed', template: {embeds: [{title: eventLabel(info.event), description: message, color: 5195493, timestamp: '{{timestamp}}'}]}},
+		{label: 'Slack message', template: {text: message}},
+		{label: 'Empty body', template: {}},
 	];
 }
 //endregion
