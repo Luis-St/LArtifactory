@@ -253,14 +253,16 @@ export interface Webhook {
 	active: boolean;
 	createdAt: string;
 	createdBy: string | null;
-	/** Only the events with a custom payload, every other event has the standard payload */
+	/** Only the events with a custom payload or an own path */
 	payloads: WebhookPayload[];
 }
 
 export interface WebhookPayload {
 	event: string;
-	/** The body with placeholders like {{repository}} in its texts */
-	template: Json;
+	/** Appended to the url for this event */
+	path?: string | null;
+	/** The body with placeholders like {{repository}} in its texts, none for the default one */
+	template?: Json;
 }
 
 export interface WebhookEventInfo {

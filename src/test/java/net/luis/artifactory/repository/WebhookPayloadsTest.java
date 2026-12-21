@@ -16,7 +16,7 @@ class WebhookPayloadsTest {
 	private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
 	
 	private static String stored(String event, String template) {
-		return WebhookPayloads.serialize(List.of(new WebhookPayload(event, Json.parse(template))));
+		return WebhookPayloads.serialize(List.of(new WebhookPayload(event, null, Json.parse(template)))).templates();
 	}
 	
 	private static JsonNode render(String stored, WebhookEvent event) {
@@ -67,10 +67,65 @@ class WebhookPayloadsTest {
 	
 	@Test
 	void payloadsRoundTripAndMissingTemplatesAreDropped() {
-		assertNull(WebhookPayloads.serialize(List.of()));
-		assertNull(WebhookPayloads.serialize(List.of(new WebhookPayload(WebhookService.ARTIFACT_PUBLISHED, null))));
-		List<WebhookPayload> payloads = List.of(new WebhookPayload(WebhookService.ARTIFACT_PUBLISHED, Json.parse("{\"text\":[\"{{target}}\"]}")));
+		assertEquals(WebhookPayloads.Stored.NONE, WebhookPayloads.serialize(List.of()));
+		assertEquals(WebhookPayloads.Stored.NONE, WebhookPayloads.serialize(List.of(new WebhookPayload(WebhookService.ARTIFACT_PUBLISHED, " / ", null))));
+		List<WebhookPayload> payloads = List.of(
+			new WebhookPayload(WebhookService.ARTIFACT_PUBLISHED, "/published", Json.parse("{\"text\":[\"{{target}}\"]}")),
+			new WebhookPayload(WebhookService.ARTIFACT_DELETED, "?a=b", null),
+			new WebhookPayload(WebhookService.PACKAGE_DELETED, null, Json.parse("{}")));
 		assertEquals(payloads, WebhookPayloads.deserialize(WebhookPayloads.serialize(payloads)));
+	}
+	
+	private static String url(String base, String path) {
+		return WebhookPayloads.url(base, WebhookPayloads.serialize(List.of(new WebhookPayload(WebhookService.ARTIFACT_PUBLISHED, path, null))).paths(), WebhookService.ARTIFACT_PUBLISHED);
+	}
+	
+	@Test
+	void pathIsAppendedToTheUrl() {
+		assertEquals("https://a.example/hook", url("https://a.example/hook", null));
+		assertEquals("https://a.example/hook/x/y", url("https://a.example/hook", "x/y"));
+		assertEquals("https://a.example/hook/x", url("https://a.example/hook/", " /x "));
+		assertEquals("https://a.example/x", url("https://a.example", "/x"));
+		assertEquals("https://a.example/hook/x?token=1&b=2", url("https://a.example/hook?token=1#top", "/x?b=2"));
+		assertEquals("https://a.example/hook?b=2", url("https://a.example/hook", "?b=2"));
+		assertEquals("https://a.example", WebhookPayloads.url("https://a.example", "{\"artifact.deleted\":\"/x\"}", WebhookService.ARTIFACT_PUBLISHED), "only the event with the path");
+		for (String invalid : List.of("/../admin", "https://evil.example/x", "/a#b", "/a b", "/{{target}}", "/" + "x".repeat(WebhookPayloads.MAX_PATH_LENGTH))) {
+			assertThrows(IllegalArgumentException.class, () -> url("https://a.example", invalid), invalid);
+		}
+	}
+	
+	@Test
+	void listsAreRepeated() {
+		ObjectNode details = (ObjectNode) Json.parse("{\"vulnerabilities\":[{\"id\":\"A\",\"aliases\":[\"1\",\"2\"]},{\"id\":\"B\",\"aliases\":[]},{\"id\":\"C\"}]}");
+		WebhookEvent event = WebhookEvent.of(WebhookService.VULNERABILITY_FOUND, "releases", "lib@1", details);
+		JsonNode body = render(stored(WebhookService.VULNERABILITY_FOUND, """
+			{"list": {"$each": "vulnerabilities", "$item": {"name": "{{item.id}} of {{target}}", "also": {"$each": "item.aliases", "$item": "CVE-{{item}}"}}},
+			 "ids": {"$each": "details.vulnerabilities", "$item": "{{item.id}}"}, "none": {"$each": "package", "$item": 1}}
+			"""), event);
+		assertEquals(Json.parse("""
+			{"list": [{"name": "A of lib@1", "also": ["CVE-1", "CVE-2"]}, {"name": "B of lib@1", "also": []}, {"name": "C of lib@1", "also": []}], "ids": ["A", "B", "C"], "none": []}
+			"""), body);
+	}
+	
+	@Test
+	void repeatedListsAreLimited() {
+		ObjectNode details = Json.object();
+		for (int i = 0; i < 200; i++) {
+			details.withArray("vulnerabilities").add(i);
+		}
+		String nested = "{\"$each\":\"vulnerabilities\",\"$item\":{\"$each\":\"vulnerabilities\",\"$item\":{\"$each\":\"vulnerabilities\",\"$item\":1}}}";
+		String body = WebhookPayloads.render(stored(WebhookService.VULNERABILITY_FOUND, nested), WebhookEvent.of(WebhookService.VULNERABILITY_FOUND, "releases", "a", details), NOW);
+		assertTrue(body.length() < 3 * WebhookPayloads.MAX_REPEATED, String.valueOf(body.length()));
+	}
+	
+	@Test
+	void invalidRepeatedListsAreRejected() {
+		assertInvalid("{\"a\":\"{{item}}\"}");
+		assertInvalid("{\"$each\":\"unknown\",\"$item\":1}");
+		assertInvalid("{\"$each\":\"target\"}");
+		assertInvalid("{\"$item\":1}");
+		assertInvalid("{\"$each\":1,\"$item\":1}");
+		assertInvalid("{\"$each\":\"target\",\"$item\":1,\"more\":1}");
 	}
 	
 	@Test

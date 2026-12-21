@@ -65,16 +65,12 @@ public class WebhookAdminHandler {
 		return joined.isEmpty() ? null : joined.toString();
 	}
 	
-	/**
-	 * Converts custom payloads into their stored form, an empty string if every event has the standard payload.<br>
-	 */
-	@Nullable
-	private static String validatePayloads(@Nullable List<WebhookPayload> payloads) {
+	private static WebhookPayloads.@Nullable Stored validatePayloads(@Nullable List<WebhookPayload> payloads) {
 		if (payloads == null) {
 			return null;
 		}
 		try {
-			return Objects.requireNonNullElse(WebhookPayloads.serialize(payloads), "");
+			return WebhookPayloads.serialize(payloads);
 		} catch (IllegalArgumentException e) {
 			throw HttpError.badRequest(Objects.requireNonNullElse(e.getMessage(), "Invalid payload"));
 		}
@@ -111,7 +107,7 @@ public class WebhookAdminHandler {
 	@OpenApi(
 		summary = "Create a webhook",
 		description = "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted, integrity.problem, vulnerability.found (empty = all). "
-			+ "The payloads replace the standard body per event, their values are texts with placeholders like {{repository}}",
+			+ "The payloads replace the standard body per event, their texts can have placeholders like {{repository}}, and can append a path to the url",
 		operationId = "createWebhook",
 		path = "/api/webhooks",
 		methods = HttpMethod.POST,
@@ -132,8 +128,8 @@ public class WebhookAdminHandler {
 		if (secret != null && secret.length() > 256) {
 			throw HttpError.badRequest("Secret must have at most 256 characters");
 		}
-		String payloads = validatePayloads(request.payloads());
-		WebhookEntity webhook = this.services.webhooks().create(repository, url, secret, events, request.active() == null || request.active(), principal.username(), payloads == null || payloads.isEmpty() ? null : payloads);
+		WebhookPayloads.Stored payloads = validatePayloads(request.payloads());
+		WebhookEntity webhook = this.services.webhooks().create(repository, url, secret, events, request.active() == null || request.active(), principal.username(), payloads == null ? WebhookPayloads.Stored.NONE : payloads);
 		this.services.audit().record(principal.username(), AuditService.WEBHOOK_CREATE, repository, webhook.id(), Requests.clientIp(ctx, this.services.config()), url);
 		ctx.status(201).json(WebhookResponse.of(webhook));
 	}
@@ -176,7 +172,7 @@ public class WebhookAdminHandler {
 		if (secret != null && secret.length() > 256) {
 			throw HttpError.badRequest("Secret must have at most 256 characters");
 		}
-		String payloads = validatePayloads(request.payloads());
+		WebhookPayloads.Stored payloads = validatePayloads(request.payloads());
 		this.services.webhooks().update(webhook.id(), url, events, request.active(), repository, secret, payloads);
 		List<String> changed = new ArrayList<>();
 		if (url != null) {

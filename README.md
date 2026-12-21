@@ -1540,7 +1540,8 @@ The last delivery attempts are recorded and can be inspected in the web UI or vi
 The dialog of a webhook has a page per event with a builder for the JSON body, because services like chat tools expect their own structure.
 The builder edits objects, lists, texts, numbers, booleans and `null`, offers the values of the event and previews the body with sample values.
 The body can also be edited as JSON, which is quicker for a structure copied from the documentation of the receiver.
-The API takes the same body as `template` in `payloads`, an event that is not listed sends the standard body.
+The API takes the same body as `template` in `payloads`, an event without a template sends the standard body.
+The `path` of an event is appended to the url of the webhook, so one webhook can serve a receiver that has an endpoint per event.
 
 ```json
 {
@@ -1548,6 +1549,7 @@ The API takes the same body as `template` in `payloads`, an event that is not li
 	"events": ["package.promoted"],
 	"payloads": [{
 		"event": "package.promoted",
+		"path": "/promotions",
 		"template": {
 			"content": "{{actor}} promoted {{package}} {{version}} to {{repository}}",
 			"embeds": [{"title": "{{target}}", "color": 5195493}]
@@ -1560,7 +1562,11 @@ The API takes the same body as `template` in `payloads`, an event that is not li
 - A text that is only one placeholder is replaced by the value with its JSON type, so numbers and objects are not turned into text.
 - Dots reach into a value, `{{vulnerabilities.0.id}}` is the id of the first finding.
 - A placeholder the event has no value for becomes `null`, or empty inside of a longer text.
-- `PATCH` with `payloads` replaces all of them, an empty list restores the standard body of every event.
+- An object with exactly `$each` and `$item` becomes a list with the item for every entry of a value, and the entry is `{{item}}` inside of it.
+  `{"$each": "vulnerabilities", "$item": {"id": "{{item.id}}"}}` is therefore a list of the ids of all findings.
+  Repeated lists can be nested, all of them together have at most 10000 entries because nested lists multiply.
+- A path has at most 512 characters and can have a query, which is added to the query of the url. A `ping` is always sent to the url itself.
+- `PATCH` with `payloads` replaces all of them, an empty list restores the standard body and the url of every event.
 
 | Event                                      | Placeholders besides `event`, `repository`, `target` and `timestamp`      |
 |--------------------------------------------|---------------------------------------------------------------------------|

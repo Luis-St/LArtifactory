@@ -3,7 +3,7 @@ import type {WebhookEventInfo, WebhookEventValue, WebhookPayload} from './types'
 /** A json value as the server sends and receives it. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-export type NodeKind = 'text' | 'number' | 'boolean' | 'null' | 'object' | 'list';
+export type NodeKind = 'text' | 'number' | 'boolean' | 'null' | 'object' | 'list' | 'repeat';
 
 /**
  * A value of the body in the builder. Unlike json it keeps what is not valid yet, e.g. two fields of the same name while one is renamed.
@@ -13,9 +13,10 @@ export interface TemplateNode {
 	kind: NodeKind;
 	/** The name in the surrounding object, unused in a list */
 	name: string;
-	/** The content of a text or a number */
+	/** The content of a text or a number, or the list a repeat goes through */
 	text: string;
 	checked: boolean;
+	/** The fields or entries, a repeat has the one entry that is sent for every entry of its list */
 	children: TemplateNode[];
 }
 
@@ -67,7 +68,7 @@ export function createNode(kind: NodeKind, name = '', text = ''): TemplateNode {
 }
 
 export function isContainer(node: TemplateNode): boolean {
-	return node.kind === 'object' || node.kind === 'list';
+	return node.kind === 'object' || node.kind === 'list' || node.kind === 'repeat';
 }
 
 export function fromJson(value: Json, name = ''): TemplateNode {
@@ -82,6 +83,9 @@ export function fromJson(value: Json, name = ''): TemplateNode {
 	}
 	if (typeof value === 'boolean') {
 		return {...createNode('boolean', name), checked: value};
+	}
+	if (!Array.isArray(value) && Object.keys(value).length === 2 && typeof value.$each === 'string' && value.$item !== undefined) {
+		return {...createNode('repeat', name, value.$each), children: [fromJson(value.$item)]};
 	}
 	return Array.isArray(value)
 		? {...createNode('list', name), children: value.map(child => fromJson(child))}
@@ -100,6 +104,8 @@ export function toJson(node: TemplateNode): Json {
 			return null;
 		case 'list':
 			return node.children.map(toJson);
+		case 'repeat':
+			return {$each: node.text, $item: node.children.length > 0 ? toJson(node.children[0]) : null};
 		case 'object':
 			return Object.fromEntries(node.children.map(child => [child.name.trim(), toJson(child)]));
 	}
@@ -166,6 +172,10 @@ function resolve(path: string, samples: Map<string, Json>): Json {
 }
 
 function fill(template: Json, samples: Map<string, Json>): Json {
+	if (template !== null && typeof template === 'object' && !Array.isArray(template) && typeof template.$each === 'string' && '$item' in template) {
+		const entries = resolve(template.$each, samples);
+		return Array.isArray(entries) ? entries.map(entry => fill(template.$item, new Map(samples).set('item', entry))) : [];
+	}
 	if (Array.isArray(template)) {
 		return template.map(child => fill(child, samples));
 	}
@@ -192,12 +202,82 @@ export function preview(template: Json, values: WebhookEventValue[]): string {
 function unknownPlaceholder(text: string, values: WebhookEventValue[]): string | undefined {
 	return [...text.matchAll(new RegExp(PATTERN, 'g'))].map(match => match[1].split('.')[0]).find(name => !values.some(value => value.name === name));
 }
+
+function sampleOf(path: string, values: WebhookEventValue[]): Json {
+	return resolve(path, new Map(values.map(value => [value.name, JSON.parse(value.sample) as Json])));
+}
+
+/** The placeholder a text consists of, if it is nothing else. */
+export function onlyPlaceholder(text: string): string | undefined {
+	return new RegExp(`^${PATTERN}$`).exec(text.trim())?.[1];
+}
+
+/** The values inside of a repeated entry: those around it and the entry itself. */
+export function itemValues(list: string, values: WebhookEventValue[]): WebhookEventValue[] {
+	const entries = sampleOf(list, values);
+	return [
+		{name: 'item', description: `The current entry of ${list || 'the list'}`, standard: false, sample: JSON.stringify(Array.isArray(entries) ? entries[0] ?? null : null)},
+		...values.filter(value => value.name !== 'item'),
+	];
+}
+
+/** The lists that can be repeated. */
+export function listPaths(values: WebhookEventValue[]): string[] {
+	return values.flatMap(valuePaths).filter(entry => Array.isArray(entry.sample)).map(entry => entry.path);
+}
+
+/** The values the node with the id can use, a repeat around it adds its entry. */
+export function valuesAt(root: TemplateNode, id: number, values: WebhookEventValue[]): WebhookEventValue[] {
+	const child = root.children.find(entry => findNode(entry, id));
+	return child ? valuesAt(child, id, root.kind === 'repeat' ? itemValues(root.text, values) : values) : values;
+}
+
+/** Whether a value has something inside that can be customized field by field. */
+export function isExpandable(path: string, values: WebhookEventValue[]): boolean {
+	const sample = sampleOf(path, values);
+	return Array.isArray(sample) ? sample.length > 0 : sample !== null && typeof sample === 'object';
+}
+
+/** The template of a value with every field of its own: an object with its fields, a repeat for a list. */
+export function expandValue(path: string, values: WebhookEventValue[]): Json {
+	const expand = (current: string, sample: Json): Json => {
+		if (Array.isArray(sample)) {
+			return sample.length > 0 ? {$each: current, $item: expand('item', sample[0])} : `{{${current}}}`;
+		}
+		return sample !== null && typeof sample === 'object'
+			? Object.fromEntries(Object.entries(sample).map(([key, child]) => [key, expand(`${current}.${key}`, child)]))
+			: `{{${current}}}`;
+	};
+	return expand(path, sampleOf(path, values));
+}
+//endregion
+
+//region Urls, the same rules as WebhookPayloads of the server
+export function pathProblem(path: string): string | undefined {
+	const text = path.trim();
+	if (text.includes('://') || text.includes('#') || text.split('?')[0].split('/').includes('..')) {
+		return 'The sub URL must be a path below the payload URL, without ".." and "#"';
+	}
+	return /[^A-Za-z0-9\-._~:/?@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})/.test(text) ? 'The sub URL has characters that are not allowed in a URL' : undefined;
+}
+
+export function joinUrl(base: string, path: string): string {
+	const text = path.trim();
+	if (!text || text === '/') {
+		return base;
+	}
+	const [url, query] = base.split('#')[0].split(/\?(.*)/s);
+	const [appended, more] = (/^[/?]/.test(text) ? text : `/${text}`).split(/\?(.*)/s);
+	const queries = [query, more].filter(Boolean).join('&');
+	return `${appended ? url.replace(/\/+$/, '') + appended : url}${queries ? `?${queries}` : ''}`;
+}
 //endregion
 
 /** What is wrong with the values of a template, by the id of the node. */
 export function nodeProblems(root: TemplateNode, values: WebhookEventValue[]): Map<number, string> {
 	const problems = new Map<number, string>();
-	const visit = (node: TemplateNode) => {
+	const visit = (node: TemplateNode, values: WebhookEventValue[]) => {
+		const inside = node.kind === 'repeat' ? itemValues(node.text, values) : values;
 		const names = new Set<string>();
 		for (const child of node.children) {
 			const name = child.name.trim();
@@ -207,17 +287,20 @@ export function nodeProblems(root: TemplateNode, values: WebhookEventValue[]): M
 				problems.set(child.id, `"${name}" is already used in this object`);
 			}
 			names.add(name);
-			visit(child);
+			visit(child, inside);
 		}
 		const unknown = node.kind === 'text' ? unknownPlaceholder(node.text, values) : undefined;
 		if (unknown && !problems.has(node.id)) {
 			problems.set(node.id, `This event has no value "${unknown}"`);
 		}
+		if (node.kind === 'repeat' && !Array.isArray(sampleOf(node.text, values)) && !problems.has(node.id)) {
+			problems.set(node.id, node.text ? `"${node.text}" is not a list of this event` : 'Choose the list to repeat');
+		}
 		if (node.kind === 'number' && !NUMBER.test(node.text.trim()) && !problems.has(node.id)) {
 			problems.set(node.id, 'Not a valid number');
 		}
 	};
-	visit(root);
+	visit(root, values);
 	return problems;
 }
 
@@ -246,15 +329,16 @@ export function draftProblem(draft: PayloadDraft | undefined, values: WebhookEve
 }
 
 export function toDrafts(payloads: WebhookPayload[]): PayloadDrafts {
-	return Object.fromEntries(payloads.map(payload => [payload.event, {custom: true, root: fromJson(payload.template), raw: null}]));
+	return Object.fromEntries(payloads.flatMap(payload => payload.template === null || payload.template === undefined ? [] : [[payload.event, {custom: true, root: fromJson(payload.template), raw: null}]]));
 }
 
-export function toPayloads(events: readonly string[], drafts: PayloadDrafts): WebhookPayload[] {
-	return events.filter(event => drafts[event]?.custom).map(event => ({event, template: toJson(drafts[event].root)}));
+export function toPayloads(events: readonly string[], drafts: PayloadDrafts, paths: Record<string, string>): WebhookPayload[] {
+	return events.map(event => ({event, path: paths[event]?.trim() || undefined, template: drafts[event]?.custom ? toJson(drafts[event].root) : undefined}))
+		.filter(payload => payload.path !== undefined || payload.template !== undefined);
 }
 
 export function standardTemplate(values: WebhookEventValue[]): Json {
-	return Object.fromEntries(values.filter(value => value.standard).map(value => [value.name, `{{${value.name}}}`]));
+	return Object.fromEntries(values.filter(value => value.standard).map(value => [value.name, expandValue(value.name, values)]));
 }
 
 /** The values with the paths into their samples, e.g. vulnerabilities.0.id, so what is inside of a value can be found and inserted too. */
@@ -284,9 +368,10 @@ const MESSAGES: Record<string, string> = {
 
 export function presets(info: WebhookEventInfo): { label: string; template: Json }[] {
 	const message = MESSAGES[info.event] ?? '{{event}}: {{target}}';
+	// What is inside of the details is offered as values of its own too
 	return [
 		{label: 'Default fields', template: standardTemplate(info.values)},
-		{label: 'All values', template: Object.fromEntries(info.values.map(value => [value.name, `{{${value.name}}}`]))},
+		{label: 'All values', template: Object.fromEntries(info.values.filter(value => value.name !== 'details').map(value => [value.name, expandValue(value.name, info.values)]))},
 		{label: 'Discord message', template: {content: message}},
 		{label: 'Discord embed', template: {embeds: [{title: eventLabel(info.event), description: message, color: 5195493, timestamp: '{{timestamp}}'}]}},
 		{label: 'Slack message', template: {text: message}},

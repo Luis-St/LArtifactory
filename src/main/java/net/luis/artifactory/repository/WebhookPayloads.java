@@ -8,6 +8,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -19,13 +20,20 @@ import static net.luis.artifactory.repository.WebhookService.*;
  * The request bodies of webhooks: the standard payload every event has, and the custom payloads a webhook can define per event type.<br>
  * <p>
  *     A custom payload is a json object or list whose texts can have placeholders. A dot reaches into a value, {@code {{vulnerabilities.0.id}}}.
- *     The payloads are stored as a json object that maps the event type to its template.
+ *     An object with {@code $each} and {@code $item} repeats the item for every entry of a list, the entry is the value {@code item} inside of it.
+ *     The payloads are stored as a json object that maps the event type to its template, and the paths as one that maps it to its path.
  * </p>
  */
 public final class WebhookPayloads {
 	
 	public static final int MAX_TEMPLATE_LENGTH = 65_536;
 	public static final int MAX_DEPTH = 20;
+	public static final int MAX_PATH_LENGTH = 512;
+	/** The entries all repeated lists of one payload can have together, nested lists would otherwise multiply without a limit. */
+	public static final int MAX_REPEATED = 10_000;
+	
+	private static final String EACH = "$each";
+	private static final String ITEM = "$item";
 	
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9]+(?:\\.[A-Za-z0-9_-]+)*)\\s*}}");
 	private static final Map<String, List<Value>> VALUES = values();
@@ -42,13 +50,14 @@ public final class WebhookPayloads {
 		Value type = text("type", "The type of the repository", "maven");
 		
 		ObjectNode problem = Json.object();
-		problem.put("kind", "size").put("sha256", digest).put("expectedSize", 2048).put("actualSize", 1024);
+		String damaged = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+		problem.put("kind", "digest").put("sha256", digest).put("expectedSize", 2048).put("actualSize", 2048).put("actualSha256", damaged);
 		ObjectNode findings = Json.object();
 		findings.put("package", "com.example:lib").put("version", "1.4.0");
 		ObjectNode finding = findings.putArray("vulnerabilities").addObject();
 		finding.put("id", "GHSA-jfh8-c2jp-5v3q").put("severity", "critical").put("score", 10.0);
 		finding.putArray("aliases").add("CVE-2021-44228");
-		finding.put("summary", "Remote code injection in Log4j");
+		finding.put("summary", "Remote code injection in Log4j").put("component", "org.apache.logging.log4j:log4j-core 2.14.1");
 		
 		String file = "com/example/lib/1.4.0/lib-1.4.0.jar";
 		Map<String, List<Value>> values = new LinkedHashMap<>();
@@ -61,11 +70,11 @@ public final class WebhookPayloads {
 		values.put(REPOSITORY_DELETED, event(REPOSITORY_DELETED, "The type of the repository", "maven", type, actor));
 		values.put(INTEGRITY_PROBLEM, event(INTEGRITY_PROBLEM, "The path of the damaged file", file,
 			new Value("details", "All details of the problem as an object", true, problem),
-			text("kind", "The kind of the problem: missing, size or digest", "size"),
+			text("kind", "The kind of the problem: missing, size or digest", "digest"),
 			text("sha256", "The expected digest", digest),
 			new Value("expectedSize", "The expected size in bytes", false, Json.MAPPER.valueToTree(2048)),
-			new Value("actualSize", "The size found in the storage, null if unknown", false, Json.MAPPER.valueToTree(1024)),
-			text("actualSha256", "The digest found in the storage, null if unknown", null)));
+			new Value("actualSize", "The size found in the storage, null if unknown", false, Json.MAPPER.valueToTree(2048)),
+			text("actualSha256", "The digest found in the storage, null if unknown", damaged)));
 		values.put(VULNERABILITY_FOUND, event(VULNERABILITY_FOUND, "The package and the version", "com.example:lib@1.4.0",
 			new Value("details", "The package, the version and the findings as an object", true, findings), packageName, version,
 			new Value("vulnerabilities", "The new findings as a list of objects", false, findings.get("vulnerabilities")),
@@ -127,13 +136,13 @@ public final class WebhookPayloads {
 	
 	//region Definition
 	/**
-	 * Validates custom payloads and converts them into the stored form.<br>
+	 * Validates custom payloads and paths and converts them into the stored form.<br>
 	 *
-	 * @return The stored form, null if every event has the standard payload
-	 * @throws IllegalArgumentException If a payload is invalid
+	 * @throws IllegalArgumentException If a payload or a path is invalid
 	 */
-	@Nullable
-	public static String serialize(@NonNull List<WebhookPayload> payloads) {
+	@NonNull
+	public static Stored serialize(@NonNull List<WebhookPayload> payloads) {
+		ObjectNode paths = Json.object();
 		ObjectNode stored = Json.object();
 		Set<String> events = new HashSet<>();
 		for (WebhookPayload payload : payloads) {
@@ -145,6 +154,10 @@ public final class WebhookPayloads {
 			valuesOf(event).forEach(value -> available.add(value.name()));
 			if (!events.add(event)) {
 				throw new IllegalArgumentException("The event '" + event + "' has more than one payload");
+			}
+			String path = normalizePath(event, payload.path());
+			if (path != null) {
+				paths.put(event, path);
 			}
 			if (payload.template() == null) {
 				continue;
@@ -159,12 +172,69 @@ public final class WebhookPayloads {
 			}
 			stored.set(event, template);
 		}
-		return stored.isEmpty() ? null : Json.write(stored);
+		return new Stored(stored.isEmpty() ? null : Json.write(stored), paths.isEmpty() ? null : Json.write(paths));
+	}
+	
+	@Nullable
+	private static String normalizePath(@NonNull String event, @Nullable String path) {
+		if (path == null || path.isBlank() || "/".equals(path.strip())) {
+			return null;
+		}
+		String stripped = path.strip();
+		String normalized = stripped.startsWith("/") || stripped.startsWith("?") ? stripped : "/" + stripped;
+		if (normalized.length() > MAX_PATH_LENGTH) {
+			throw new IllegalArgumentException("The path of '" + event + "' must have at most " + MAX_PATH_LENGTH + " characters");
+		}
+		if (normalized.contains("://") || normalized.contains("#") || Arrays.asList(normalized.split("\\?", 2)[0].split("/")).contains("..")) {
+			throw new IllegalArgumentException("The path of '" + event + "' must be a path below the url, without '..' and '#'");
+		}
+		try {
+			URI.create("http://localhost" + normalized);
+		} catch (IllegalArgumentException e) {
+			throw new IllegalArgumentException("The path of '" + event + "' has characters that are not allowed in a url");
+		}
+		return normalized;
+	}
+	
+	/**
+	 * Returns the url an event is sent to, the path of the event is appended to the path of the url and its query to the query of the url.<br>
+	 *
+	 * @param paths The stored paths of the webhook, null if it has none
+	 */
+	@NonNull
+	public static String url(@NonNull String base, @Nullable String paths, @NonNull String event) {
+		String path = paths == null ? null : Json.text(Json.parseObject(paths), event);
+		if (path == null) {
+			return base;
+		}
+		String[] url = base.split("#", 2)[0].split("\\?", 2);
+		String[] appended = path.split("\\?", 2);
+		String joined = appended[0].isEmpty() ? url[0] : url[0].replaceAll("/+$", "") + appended[0];
+		StringJoiner query = new StringJoiner("&");
+		for (String[] parts : List.of(url, appended)) {
+			if (parts.length == 2 && !parts[1].isEmpty()) {
+				query.add(parts[1]);
+			}
+		}
+		return query.length() == 0 ? joined : joined + "?" + query;
 	}
 	
 	private static void validate(@NonNull String event, @NonNull JsonNode template, @NonNull Set<String> available, int depth) {
 		if (depth > MAX_DEPTH) {
 			throw new IllegalArgumentException("The payload of '" + event + "' must be nested at most " + MAX_DEPTH + " levels deep");
+		}
+		if (template.has(EACH) || template.has(ITEM)) {
+			if (template.size() != 2 || !template.has(ITEM) || !template.path(EACH).isString()) {
+				throw new IllegalArgumentException("A repeated list of '" + event + "' needs exactly the fields '" + EACH + "' with the name of a list and '" + ITEM + "'");
+			}
+			String name = template.get(EACH).asString().split("\\.", 2)[0];
+			if (!available.contains(name)) {
+				throw new IllegalArgumentException("The event '" + event + "' has no value '" + name + "' to repeat, available: " + String.join(", ", new TreeSet<>(available)));
+			}
+			Set<String> inside = new HashSet<>(available);
+			inside.add("item");
+			validate(event, template.get(ITEM), inside, depth + 1);
+			return;
 		}
 		if (template.isString()) {
 			Matcher matcher = PLACEHOLDER.matcher(template.asString());
@@ -181,15 +251,13 @@ public final class WebhookPayloads {
 	}
 	
 	/**
-	 * Reads the custom payloads from their stored form, events with the standard payload are left out.<br>
+	 * Reads the custom payloads and paths from their stored form, events that have neither are left out.<br>
 	 */
 	@NonNull
-	public static List<WebhookPayload> deserialize(@Nullable String stored) {
-		List<WebhookPayload> payloads = new ArrayList<>();
-		for (Map.Entry<String, JsonNode> entry : Json.parseObject(stored).properties()) {
-			payloads.add(new WebhookPayload(entry.getKey(), entry.getValue()));
-		}
-		return payloads;
+	public static List<WebhookPayload> deserialize(@NonNull Stored stored) {
+		ObjectNode templates = Json.parseObject(stored.templates());
+		ObjectNode paths = Json.parseObject(stored.paths());
+		return EVENTS.stream().filter(event -> templates.has(event) || paths.has(event)).map(event -> new WebhookPayload(event, Json.text(paths, event), templates.get(event))).toList();
 	}
 	//endregion
 	
@@ -210,53 +278,81 @@ public final class WebhookPayloads {
 			standard.set("details", event.details());
 		}
 		JsonNode template = stored == null ? null : Json.parseObject(stored).get(event.type());
-		return Json.write(template == null ? standard : fill(template, standard, event));
+		return Json.write(template == null ? standard : new Renderer(standard, event).fill(template, null));
 	}
 	
-	@NonNull
-	private static JsonNode fill(@NonNull JsonNode template, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
-		if (template.isObject()) {
-			ObjectNode filled = Json.object();
-			template.properties().forEach(entry -> filled.set(entry.getKey(), fill(entry.getValue(), standard, event)));
-			return filled;
+	/**
+	 * Fills the template of one event, it counts the repeated entries of the whole payload.<br>
+	 */
+	private static final class Renderer {
+		
+		private final ObjectNode standard;
+		private final WebhookEvent event;
+		private int repeated;
+		
+		private Renderer(@NonNull ObjectNode standard, @NonNull WebhookEvent event) {
+			this.standard = standard;
+			this.event = event;
 		}
-		if (template.isArray()) {
-			ArrayNode filled = Json.array();
-			template.forEach(child -> filled.add(fill(child, standard, event)));
-			return filled;
-		}
-		if (!template.isString()) {
-			return template;
-		}
-		Matcher whole = PLACEHOLDER.matcher(template.asString().strip());
-		if (whole.matches()) {
-			return resolve(whole.group(1), standard, event);
-		}
-		return Json.MAPPER.valueToTree(PLACEHOLDER.matcher(template.asString()).replaceAll(match -> {
-			JsonNode value = resolve(match.group(1), standard, event);
-			return Matcher.quoteReplacement(value.isNull() ? "" : value.isString() ? value.asString() : Json.write(value));
-		}));
-	}
-	
-	@NonNull
-	private static JsonNode resolve(@NonNull String placeholder, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
-		String[] path = placeholder.split("\\.");
-		JsonNode value = value(path[0], standard, event);
-		for (int i = 1; i < path.length && value != null; i++) {
-			value = value.isArray() ? path[i].matches("\\d{1,6}") ? value.get(Integer.parseInt(path[i])) : null : value.get(path[i]);
-		}
-		return value == null ? Json.MAPPER.nullNode() : value;
-	}
-	
-	@Nullable
-	private static JsonNode value(@NonNull String name, @NonNull ObjectNode standard, @NonNull WebhookEvent event) {
-		for (ObjectNode source : Arrays.asList(standard, event.values(), event.details())) {
-			JsonNode value = source == null ? null : source.get(name);
-			if (value != null) {
-				return value;
+		
+		@NonNull
+		private JsonNode fill(@NonNull JsonNode template, @Nullable JsonNode item) {
+			if (template.isObject() && template.has(EACH) && template.has(ITEM)) {
+				ArrayNode filled = Json.array();
+				JsonNode entries = this.resolve(template.get(EACH).asString(""), item);
+				if (entries.isArray()) {
+					for (JsonNode entry : entries) {
+						if (++this.repeated > MAX_REPEATED) {
+							break;
+						}
+						filled.add(this.fill(template.get(ITEM), entry));
+					}
+				}
+				return filled;
 			}
+			if (template.isObject()) {
+				ObjectNode filled = Json.object();
+				template.properties().forEach(entry -> filled.set(entry.getKey(), this.fill(entry.getValue(), item)));
+				return filled;
+			}
+			if (template.isArray()) {
+				ArrayNode filled = Json.array();
+				template.forEach(child -> filled.add(this.fill(child, item)));
+				return filled;
+			}
+			if (!template.isString()) {
+				return template;
+			}
+			Matcher whole = PLACEHOLDER.matcher(template.asString().strip());
+			if (whole.matches()) {
+				return this.resolve(whole.group(1), item);
+			}
+			return Json.MAPPER.valueToTree(PLACEHOLDER.matcher(template.asString()).replaceAll(match -> {
+				JsonNode value = this.resolve(match.group(1), item);
+				return Matcher.quoteReplacement(value.isNull() ? "" : value.isString() ? value.asString() : Json.write(value));
+			}));
 		}
-		return null;
+		
+		@NonNull
+		private JsonNode resolve(@NonNull String placeholder, @Nullable JsonNode item) {
+			String[] path = placeholder.split("\\.");
+			JsonNode value = path.length == 0 ? null : item != null && "item".equals(path[0]) ? item : this.value(path[0]);
+			for (int i = 1; i < path.length && value != null; i++) {
+				value = value.isArray() ? path[i].matches("\\d{1,6}") ? value.get(Integer.parseInt(path[i])) : null : value.get(path[i]);
+			}
+			return value == null ? Json.MAPPER.nullNode() : value;
+		}
+		
+		@Nullable
+		private JsonNode value(@NonNull String name) {
+			for (ObjectNode source : Arrays.asList(this.standard, this.event.values(), this.event.details())) {
+				JsonNode value = source == null ? null : source.get(name);
+				if (value != null) {
+					return value;
+				}
+			}
+			return null;
+		}
 	}
 	//endregion
 	
@@ -269,4 +365,15 @@ public final class WebhookPayloads {
 	 * @param sample An example of the value
 	 */
 	public record Value(@NonNull String name, @NonNull String description, boolean standard, @NonNull JsonNode sample) {}
+	
+	/**
+	 * The custom payloads of a webhook as they are stored.<br>
+	 *
+	 * @param templates The templates by event type as json, null if every event has the standard payload
+	 * @param paths The paths by event type as json, null if no event has one
+	 */
+	public record Stored(@Nullable String templates, @Nullable String paths) {
+		
+		public static final Stored NONE = new Stored(null, null);
+	}
 }

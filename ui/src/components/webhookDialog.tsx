@@ -2,7 +2,7 @@ import {type FormEvent, type ReactNode, useRef, useState} from 'react';
 import {api} from '../api';
 import {useAsync} from '../hooks';
 import {sortRepositories, type Webhook, WEBHOOK_EVENTS} from '../types';
-import {draftProblem, eventDescription, eventLabel, type PayloadDrafts, toDrafts, toPayloads} from '../webhookTemplate';
+import {draftProblem, eventDescription, eventLabel, joinUrl, pathProblem, type PayloadDrafts, toDrafts, toPayloads} from '../webhookTemplate';
 import {Icon} from './icons';
 import {Select} from './Select';
 import {Badge, Button, ConfirmDialog, ErrorBox, errorText, Field, Modal, Spinner, TYPE_INFO} from './ui';
@@ -28,6 +28,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 	const [all, setAll] = useState(webhook ? webhook.events.length === 0 : false);
 	const [events, setEvents] = useState<string[]>(webhook?.events ?? []);
 	const [drafts, setDrafts] = useState<PayloadDrafts>(() => toDrafts(webhook?.payloads ?? []));
+	const [paths, setPaths] = useState<Record<string, string>>(() => Object.fromEntries((webhook?.payloads ?? []).map(payload => [payload.event, payload.path ?? ''])));
 	const [discarding, setDiscarding] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -44,9 +45,9 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 		if (entry === EVENTS) {
 			return received.length === 0 ? 'Select at least one event' : undefined;
 		}
-		return entry === REVIEW ? undefined : draftProblem(drafts[entry], infoOf(entry)?.values ?? []);
+		return entry === REVIEW ? undefined : pathProblem(paths[entry] ?? '') ?? draftProblem(drafts[entry], infoOf(entry)?.values ?? []);
 	};
-	const state = JSON.stringify([url, repository, secret, removeSecret, all, events, Object.entries(drafts).filter(([, draft]) => draft.custom)]);
+	const state = JSON.stringify([url, repository, secret, removeSecret, all, events, Object.entries(drafts).filter(([, draft]) => draft.custom), Object.entries(paths).filter(([, path]) => path.trim())]);
 	const initial = useRef(state);
 	const close = () => state === initial.current ? onClose() : setDiscarding(true);
 	
@@ -78,7 +79,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 		setBusy(true);
 		setError(undefined);
 		// Only what the dialog shows is saved, the body of an event that is not received is dropped
-		const payloads = toPayloads(received, drafts);
+		const payloads = toPayloads(received, drafts, paths);
 		const selected = all ? [] : events;
 		try {
 			if (webhook) {
@@ -110,7 +111,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 	if (step === TARGET) {
 		page = (
 			<BuilderPage title="Target" description="Where the requests are sent to and which repository they are about">
-				<Field label="Payload URL" hint="An http(s) endpoint that receives a POST for each event">
+				<Field label="Payload URL" hint="An http(s) endpoint that receives a POST for each event, every event can add its own sub URL to it">
 					<input value={url} onChange={e => {
 						setError(undefined);
 						setUrl(e.target.value);
@@ -170,7 +171,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 					<div className="builder-review-events">
 						{received.map(entry => (
 							<div key={entry}>
-								<span>{eventLabel(entry)}</span>
+								<span>{eventLabel(entry)}<small className="muted break">{joinUrl(url.trim(), paths[entry] ?? '')}</small></span>
 								{problemOf(entry) ? <Badge tone="danger">invalid</Badge> : drafts[entry]?.custom ? <Badge tone="accent">custom payload</Badge> : <Badge>default payload</Badge>}
 								<Button small variant="ghost" type="button" onClick={() => go(entry)}>Edit</Button>
 							</div>
@@ -182,7 +183,10 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 	} else {
 		const info = infoOf(step);
 		page = infos.error ? <ErrorBox error={infos.error} onRetry={infos.reload}/> : !info ? <Spinner/> : (
-			<PayloadPage info={info} draft={drafts[step]} drafts={drafts} onChange={draft => {
+			<PayloadPage info={info} url={url.trim()} path={paths[step] ?? ''} onPath={path => {
+				setError(undefined);
+				setPaths(current => ({...current, [step]: path}));
+			}} draft={drafts[step]} drafts={drafts} onChange={draft => {
 				setError(undefined);
 				setDrafts(current => ({...current, [step]: draft}));
 			}}/>
@@ -198,7 +202,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 				<nav className="builder-steps" aria-label="Steps">
 					{stepButton(TARGET, 'Target', signed ? 'Signed' : 'Unsigned')}
 					{stepButton(EVENTS, 'Events', all ? 'All events' : `${received.length} selected`)}
-					{received.map(event => stepButton(event, eventLabel(event), drafts[event]?.custom ? 'Custom payload' : 'Default payload'))}
+					{received.map(event => stepButton(event, eventLabel(event), drafts[event]?.custom ? 'Custom payload' : paths[event]?.trim() ? 'Own URL' : 'Default payload'))}
 					{stepButton(REVIEW, 'Review', webhook ? 'Check and save' : 'Check and create')}
 				</nav>
 				<div className="builder-page" key={step}>{page}</div>

@@ -161,8 +161,10 @@ class IntegrityIntegrationTest {
 	@Test
 	void webhooksSendCustomPayloads() throws Exception {
 		List<JsonNode> received = new CopyOnWriteArrayList<>();
+		List<String> paths = new CopyOnWriteArrayList<>();
 		this.upstream.createContext("/custom-hook", exchange -> {
 			try (exchange) {
+				paths.add(exchange.getRequestURI().toString());
 				received.add(Json.parse(exchange.getRequestBody().readAllBytes()));
 				exchange.sendResponseHeaders(204, -1);
 			}
@@ -171,7 +173,7 @@ class IntegrityIntegrationTest {
 		assertEquals(8, Json.parse(this.expect(200, "GET", "/api/webhooks/events", this.admin, null).body()).size());
 		this.expect(400, "POST", "/api/webhooks", this.admin, "{\"url\":\"" + url + "\",\"payloads\":[{\"event\":\"repository.created\",\"template\":{\"a\":\"{{version}}\"}}]}");
 		JsonNode webhook = Json.parse(this.expect(201, "POST", "/api/webhooks", this.admin, "{\"url\":\"" + url + "\",\"events\":[\"repository.created\"],"
-			+ "\"payloads\":[{\"event\":\"repository.created\",\"template\":{\"content\":\"{{actor}} created {{repository}}\",\"data\":{\"types\":[\"{{type}}\"]}}}]}").body());
+			+ "\"payloads\":[{\"event\":\"repository.created\",\"path\":\"created?a=b\",\"template\":{\"content\":\"{{actor}} created {{repository}}\",\"data\":{\"types\":[\"{{type}}\"]}}}]}").body());
 		String path = "/api/webhooks/" + webhook.get("id").asString();
 		assertEquals("{{type}}", webhook.get("payloads").get(0).get("template").get("data").get("types").get(0).asString());
 
@@ -183,6 +185,7 @@ class IntegrityIntegrationTest {
 
 		assertTrue(Json.parse(this.expect(200, "POST", path + "/test?event=repository.created", this.admin, null).body()).get("success").asBoolean());
 		assertEquals("alice created maven-releases", received.getLast().get("content").asString());
+		assertEquals(List.of("/custom-hook/created?a=b", "/custom-hook/created?a=b"), List.copyOf(paths));
 		this.expect(400, "POST", path + "/test?event=unknown", this.admin, null);
 
 		// Payloads are kept unless they are given, and an empty list restores the standard payload

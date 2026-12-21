@@ -17,6 +17,7 @@ import java.time.Instant;
  * @param createdAt When the webhook was created
  * @param createdBy The user that created the webhook, null if unknown
  * @param payloads The custom payloads per event type as json, null if every event has the standard payload
+ * @param paths The paths per event type that are appended to the url as json, null if every event is sent to the url itself
  */
 public record WebhookEntity(
 	@NonNull String id,
@@ -27,5 +28,6 @@ public record WebhookEntity(
 	boolean active,
 	@NonNull Instant createdAt,
 	@Nullable String createdBy,
-	@Nullable String payloads
+	@Nullable String payloads,
+	@Nullable String paths
 ) {}

@@ -511,7 +511,8 @@ public final class Migrations {
 			builder.dropColumn(FINDING_COMPONENT);
 			builder.dropTable(BLOB_CATALOGS);
 		}),
-		migration(Version.of(2, 14, 0), "Custom payloads of webhooks", (builder, _) -> builder.addColumn(WEBHOOK_PAYLOADS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PAYLOADS))
+		migration(Version.of(2, 14, 0), "Custom payloads of webhooks", (builder, _) -> builder.addColumn(WEBHOOK_PAYLOADS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PAYLOADS)),
+		migration(Version.of(2, 15, 0), "Paths of webhooks per event", (builder, _) -> builder.addColumn(WEBHOOK_PATHS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PATHS))
 	);
 	
 	private Migrations() {}

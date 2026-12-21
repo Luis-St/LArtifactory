@@ -10,7 +10,7 @@ import java.util.List;
  *
  * @param repository The repository to scope the webhook to, an empty string makes it apply to all repositories
  * @param secret The new signing secret, an empty string removes it
- * @param payloads The custom payloads, replaces all of them, an event that is not listed gets the standard payload
+ * @param payloads The custom payloads and paths, replaces all of them, an event that is not listed gets the standard payload and no path
  */
 public record UpdateWebhookRequest(
 	@Nullable String url,

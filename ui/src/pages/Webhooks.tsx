@@ -84,7 +84,7 @@ export function Webhooks() {
 									{webhook.events.length === 0 ? <span className="muted">All events</span> : (
 										<span className="cell-inline">{webhook.events.map(event => <Badge key={event} tone={eventTone(event)} title={event}>{eventLabel(event)}</Badge>)}</span>
 									)}
-									{webhook.payloads.length > 0 && <small className="muted webhook-custom">{webhook.payloads.length === 1 ? '1 custom payload' : `${webhook.payloads.length} custom payloads`}</small>}
+									{webhook.payloads.length > 0 && <small className="muted webhook-custom">{webhook.payloads.length === 1 ? '1 event customized' : `${webhook.payloads.length} events customized`}</small>}
 								</td>
 								<td className="shrink">{webhook.hasSecret ? <Badge tone="success">signed</Badge> : <span className="faint">unsigned</span>}</td>
 								<td className="shrink">{webhook.active ? <Badge tone="success">active</Badge> : <Badge tone="neutral">disabled</Badge>}</td>
@@ -94,7 +94,7 @@ export function Webhooks() {
 											<Button small variant="ghost" disabled={testing === webhook.id} onClick={() => test(webhook)}>{testing === webhook.id ? 'Sending…' : 'Send test'}</Button>
 											<Menu label="Webhook actions" items={[
 												{label: 'Edit webhook', icon: 'webhooks', onSelect: () => setEditing(webhook)},
-												// The ping has no custom payload, so every event with one can be tested on its own
+												// The ping goes to the url with a fixed body, so every event with an own payload or path can be tested on its own
 												...webhook.payloads.map(payload => ({label: `Test: ${eventLabel(payload.event)}`, icon: 'play' as const, onSelect: () => test(webhook, payload.event), disabled: testing === webhook.id})),
 												{label: 'Delivery history', icon: 'audit', onSelect: () => setHistory(webhook)},
 												{label: webhook.active ? 'Disable' : 'Enable', icon: webhook.active ? 'close' : 'check', onSelect: () => toggle(webhook)},

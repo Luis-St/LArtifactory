@@ -145,8 +145,8 @@ public class WebhookService {
 	}
 	
 	@NonNull
-	public WebhookEntity create(@Nullable String repository, @NonNull String url, @Nullable String secret, @Nullable String events, boolean active, @Nullable String createdBy, @Nullable String payloads) throws SqlException {
-		WebhookEntity webhook = new WebhookEntity(UUID.randomUUID().toString(), repository, url, this.credentials.seal(secret), events, active, Instant.now(), createdBy, payloads);
+	public WebhookEntity create(@Nullable String repository, @NonNull String url, @Nullable String secret, @Nullable String events, boolean active, @Nullable String createdBy, WebhookPayloads.@NonNull Stored payloads) throws SqlException {
+		WebhookEntity webhook = new WebhookEntity(UUID.randomUUID().toString(), repository, url, this.credentials.seal(secret), events, active, Instant.now(), createdBy, payloads.templates(), payloads.paths());
 		this.database.from(WEBHOOKS).insert(webhook).execute();
 		this.invalidate();
 		return webhook;
@@ -157,9 +157,9 @@ public class WebhookService {
 	 *
 	 * @param repository The repository the webhook is scoped to, an empty string removes the scope
 	 * @param secret The signing secret, an empty string removes it
-	 * @param payloads The custom payloads in their stored form, an empty string restores the standard payload of every event
+	 * @param payloads The custom payloads and paths, replaces all of them
 	 */
-	public void update(@NonNull String id, @Nullable String url, @Nullable String events, @Nullable Boolean active, @Nullable String repository, @Nullable String secret, @Nullable String payloads) throws SqlException {
+	public void update(@NonNull String id, @Nullable String url, @Nullable String events, @Nullable Boolean active, @Nullable String repository, @Nullable String secret, WebhookPayloads.@Nullable Stored payloads) throws SqlException {
 		if (repository != null) {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_REPOSITORY, repository.isEmpty() ? null : repository).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
@@ -173,7 +173,8 @@ public class WebhookService {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_EVENTS, events.isBlank() ? null : events).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
 		if (payloads != null) {
-			this.database.from(WEBHOOKS).update().set(WEBHOOK_PAYLOADS, payloads.isEmpty() ? null : payloads).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
+			this.database.from(WEBHOOKS).update().set(WEBHOOK_PAYLOADS, payloads.templates()).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
+			this.database.from(WEBHOOKS).update().set(WEBHOOK_PATHS, payloads.paths()).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
 		}
 		if (active != null) {
 			this.database.from(WEBHOOKS).update().set(WEBHOOK_ACTIVE, active).where(Sql.equalTo(WEBHOOK_ID, id)).execute();
@@ -265,7 +266,7 @@ public class WebhookService {
 	@NonNull
 	private HttpResponse<Void> send(@NonNull WebhookEntity webhook, @NonNull String event, @NonNull String deliveryId, byte @NonNull [] payload, boolean test) throws Exception {
 		HttpRequest.Builder builder = HttpRequest.newBuilder()
-			.uri(URI.create(webhook.url()))
+			.uri(URI.create(WebhookPayloads.url(webhook.url(), webhook.paths(), event)))
 			.timeout(REQUEST_TIMEOUT)
 			.header("Content-Type", "application/json")
 			.header("User-Agent", "LArtifactory-Webhook")

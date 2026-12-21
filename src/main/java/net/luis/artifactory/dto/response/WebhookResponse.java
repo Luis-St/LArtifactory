@@ -38,7 +38,7 @@ public record WebhookResponse(
 			entity.active(),
 			entity.createdAt(),
 			entity.createdBy(),
-			WebhookPayloads.deserialize(entity.payloads())
+			WebhookPayloads.deserialize(new WebhookPayloads.Stored(entity.payloads(), entity.paths()))
 		);
 	}
 }
