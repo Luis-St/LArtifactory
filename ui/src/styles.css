@@ -5033,8 +5033,8 @@ span.upload-error {
 
 /* The conditions of a notification need less room than the bodies of a webhook */
 .modal.notification-modal {
-	width: min(960px, calc(100vw - 32px));
-	height: min(680px, calc(100vh - 48px));
+	width: min(1440px, calc(100vw - 32px));
+	height: min(1020px, calc(100vh - 48px));
 }
 
 .notification-description {
