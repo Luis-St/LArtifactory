@@ -5031,12 +5031,28 @@ span.upload-error {
 	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 
+/* The conditions of a notification need less room than the bodies of a webhook */
+.modal.notification-modal {
+	width: min(960px, calc(100vw - 32px));
+	height: min(680px, calc(100vh - 48px));
+}
+
 .notification-repositories {
-	max-height: 240px;
-	margin-top: 8px;
+	max-height: 220px;
 	overflow-y: auto;
 }
 
 .job-interval .input-number {
 	width: 80px;
+}
+
+.notification-notice {
+	margin-bottom: 16px;
+}
+
+/* Only a word longer than the column is broken */
+.notification-name {
+	display: block;
+	min-width: 160px;
+	overflow-wrap: break-word;
 }

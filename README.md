@@ -1398,7 +1398,10 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `POST`                 | `/api/account/mfa/email/code`                 | Send a code by email that confirms a change of the account security                       |
 | `POST`                 | `/api/account/mfa/{method}/disable`           | Turn off `totp` or `email`                                                                |
 | `POST`                 | `/api/account/mfa/recovery-codes`             | Replace the recovery codes                                                                |
-| `GET` `PUT`            | `/api/account/notifications`                  | The mail notifications of the caller and the events its permissions allow                 |
+| `GET` `POST`           | `/api/notifications`                          | List / create mail notifications of the caller                                            |
+| `GET`                  | `/api/notifications/options`                  | The events the permissions of the caller allow and its address                            |
+| `GET` `PUT` `PATCH` `DELETE` | `/api/notifications/{id}`                     | Get / replace / turn on or off / delete a mail notification of the caller                 |
+| `POST`                 | `/api/notifications/{id}/test`                | Send the events of a mail notification with sample values to the caller                   |
 | `GET` `POST`           | `/api/password-reset`                         | Whether recovery is available / request a reset mail (`/check`, `/complete`)              |
 | `GET` `POST`           | `/api/repositories`                           | List / create repositories                                                                |
 | `GET` `PATCH` `DELETE` | `/api/repositories/{name}`                    | Get / update / delete a repository                                                        |
@@ -1519,10 +1522,10 @@ Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the mainten
 
 ### Mail notifications
 
-Every user chooses on the account page which events it gets a mail about, `GET` and `PUT /api/account/notifications` do the same.
+Every user can create mail notifications on the page `Notifications` of the web ui or with `/api/notifications`, up to 50 of them.
+A notification has a name, one or more events with optional conditions and the repositories it is about, and it can be turned off without deleting it.
 The mails go to the verified email address in the layout of the account mails, so they need a configured mail server,
 and a user without an address gets none.
-Nothing is chosen by default, because a mail nobody asked for is noise.
 
 The events are those of the [webhooks](#webhooks), and which of them a user can choose depends on its permissions:
 
@@ -1531,12 +1534,24 @@ The events are those of the [webhooks](#webhooks), and which of them a user can 
 | `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `vulnerability.found` | Users that can read at least a part of a repository |
 | `repository.created`, `repository.deleted`, `integrity.problem` | Administrators |
 
-- The permissions are checked again when a mail is created, so a user that lost access gets no further mail without changing its settings.
+Each event of a notification can be narrowed down, a condition that is not set restricts nothing:
+
+| Condition | Events | Meaning |
+| --- | --- | --- |
+| `pattern` | All but `repository.created` and `repository.deleted` | The packages or paths, in the syntax of the pattern of a grant |
+| `minSeverity` | `vulnerability.found` | `low`, `medium`, `high` or `critical`, the worst new finding of the scan has to reach it |
+| `mode` | `package.promoted` | `copy` or `move` |
+| `kinds` | `integrity.problem` | Some of `missing`, `size` and `digest` |
+| `types` | `repository.created`, `repository.deleted` | The types of the repository |
+
+- The permissions are checked again when a mail is created, so a user that lost access gets no further mail without changing its notifications.
   A grant with a pattern only covers the events of the packages or paths it matches,
   and the source of a promoted version is only named to users that can read that repository.
 - The events can be limited to selected repositories.
   `repository.created` ignores that choice, because a new repository can not be selected before it exists.
 - Changes of the user itself are left out unless it includes them, because it already knows about them.
+- An event that several notifications of a user react to is mailed once, because the second entry would tell nothing new.
+- `POST /api/notifications/{id}/test` mails the events of a notification with sample values, at most every 15 seconds.
 - Events are collected for `notifications.mail.delay` minutes after the first one and sent as one mail per user,
   because publishing a single version often stores several files.
   A mail lists at most 100 events and counts the others.

@@ -2,22 +2,25 @@ package net.luis.artifactory.notification;
 
 import net.luis.artifactory.auth.*;
 import net.luis.artifactory.database.entity.*;
+import net.luis.artifactory.dto.NotificationEvent;
+import net.luis.artifactory.dto.request.NotificationRequest;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.mail.*;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.settings.Setting;
 import net.luis.artifactory.settings.SettingsService;
+import net.luis.artifactory.util.Json;
 import net.luis.utils.io.database.Sql;
 import net.luis.utils.io.database.SqlDatabase;
+import net.luis.utils.io.database.condition.SqlCondition;
 import net.luis.utils.io.database.exception.SqlException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.*;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -40,6 +43,9 @@ public class NotificationService {
 	
 	private static final Logger LOGGER = LoggerFactory.getLogger(NotificationService.class);
 	private static final Duration TICK = Duration.ofSeconds(5);
+	private static final Duration TEST_COOLDOWN = Duration.ofSeconds(15);
+	private static final int MAX_NAME_LENGTH = 128;
+	private static final int MAX_PER_USER = 50;
 	private static final int MAX_PENDING = 10_000;
 	private static final int MAX_ATTEMPTS = 3;
 	
@@ -51,6 +57,8 @@ public class NotificationService {
 	private final SettingsService settings;
 	private final NotificationMails mails;
 	private final ScheduledExecutorService executor;
+	/** When the last test of a user was sent. */
+	private final Map<String, Instant> tests = new ConcurrentHashMap<>();
 	/** Guarded by itself. */
 	private final List<Pending> pending = new ArrayList<>();
 	/** The events that did not fit since the last mails, guarded by the pending events. */
@@ -69,7 +77,7 @@ public class NotificationService {
 		settings.register(DELAY);
 	}
 	
-	//region Settings of a user
+	//region Notifications of a user
 	
 	/**
 	 * Returns the event types the user can choose: all for administrators, those about the content of repositories for users that can read at least a part of one.<br>
@@ -89,24 +97,93 @@ public class NotificationService {
 	}
 	
 	@NonNull
-	public MailNotificationEntity settings(@NonNull String username) throws SqlException {
-		MailNotificationEntity entity = this.database.from(MAIL_NOTIFICATIONS).select().where(Sql.equalTo(NOTIFICATION_USERNAME, username)).fetchOneOrNull();
-		return entity == null ? MailNotificationEntity.empty(username) : entity;
+	public List<MailNotificationEntity> list(@NonNull String username) throws SqlException {
+		return this.database.from(MAIL_NOTIFICATIONS).select().where(Sql.equalTo(NOTIFICATION_USERNAME, username)).orderBy(NOTIFICATION_CREATED_AT.ascending(), NOTIFICATION_ID.ascending()).fetch();
 	}
 	
 	/**
-	 * Replaces the settings of the user.<br>
-	 *
-	 * @param repositories The repositories the events are limited to, null for every repository the user can read
-	 * @throws HttpError 400 if an event or a repository is not available to the user, or if events are chosen for no repository
+	 * Returns a notification of the user, null if there is none with the id or it belongs to someone else.<br>
 	 */
-	public void update(@NonNull Principal principal, @NonNull List<String> events, @Nullable List<String> repositories, boolean ownChanges) throws SqlException {
+	@Nullable
+	public MailNotificationEntity get(@NonNull String username, @NonNull String id) throws SqlException {
+		return this.database.from(MAIL_NOTIFICATIONS).select().where(ownedBy(username, id)).fetchOneOrNull();
+	}
+	
+	@NonNull
+	public List<NotificationEvent> eventsOf(@NonNull MailNotificationEntity notification) {
+		return NotificationRule.eventsOf(notification);
+	}
+	
+	@NonNull
+	private static SqlCondition ownedBy(@NonNull String username, @NonNull String id) {
+		return SqlCondition.allOf(Sql.equalTo(NOTIFICATION_ID, id), Sql.equalTo(NOTIFICATION_USERNAME, username));
+	}
+	
+	/**
+	 * Creates a notification of the user.<br>
+	 *
+	 * @throws HttpError 400 if a value is invalid or not available to the user, 409 if the user has too many notifications
+	 */
+	@NonNull
+	public MailNotificationEntity create(@NonNull Principal principal, @NonNull NotificationRequest request) throws SqlException {
+		MailNotificationEntity entity = this.validate(principal, request, UUID.randomUUID().toString(), Instant.now().truncatedTo(ChronoUnit.MICROS));
+		if (this.list(principal.username()).size() >= MAX_PER_USER) {
+			throw HttpError.conflict("A user can have at most " + MAX_PER_USER + " notifications");
+		}
+		this.database.from(MAIL_NOTIFICATIONS).insert(entity).execute();
+		return entity;
+	}
+	
+	/**
+	 * Replaces a notification of the user.<br>
+	 *
+	 * @throws HttpError 400 if a value is invalid or not available to the user
+	 */
+	@NonNull
+	public MailNotificationEntity replace(@NonNull Principal principal, @NonNull MailNotificationEntity previous, @NonNull NotificationRequest request) throws SqlException {
+		MailNotificationEntity entity = this.validate(principal, request, previous.id(), previous.createdAt());
+		this.database.from(MAIL_NOTIFICATIONS).update()
+			.set(NOTIFICATION_NAME, entity.name())
+			.set(NOTIFICATION_ACTIVE, entity.active())
+			.set(NOTIFICATION_EVENTS, entity.events())
+			.set(NOTIFICATION_REPOSITORIES, entity.repositories())
+			.set(NOTIFICATION_OWN_CHANGES, entity.ownChanges())
+			.where(ownedBy(principal.username(), previous.id())).execute();
+		return entity;
+	}
+	
+	public void setActive(@NonNull String username, @NonNull String id, boolean active) throws SqlException {
+		this.database.from(MAIL_NOTIFICATIONS).update().set(NOTIFICATION_ACTIVE, active).where(ownedBy(username, id)).execute();
+	}
+	
+	public int delete(@NonNull String username, @NonNull String id) throws SqlException {
+		return this.database.from(MAIL_NOTIFICATIONS).delete().where(ownedBy(username, id)).execute();
+	}
+	
+	@NonNull
+	private MailNotificationEntity validate(@NonNull Principal principal, @NonNull NotificationRequest request, @NonNull String id, @NonNull Instant createdAt) throws SqlException {
+		String name = request.name() == null ? "" : request.name().strip();
+		if (name.isEmpty() || name.length() > MAX_NAME_LENGTH) {
+			throw HttpError.badRequest("name must have between 1 and " + MAX_NAME_LENGTH + " characters");
+		}
+		if (request.events() == null || request.events().isEmpty()) {
+			throw HttpError.badRequest("Choose at least one event");
+		}
 		List<String> available = this.availableEvents(principal);
-		for (String event : events) {
-			if (event == null || !available.contains(event)) {
-				throw HttpError.badRequest("Event '" + event + "' is not available, allowed: " + available);
+		Map<String, NotificationEvent> events = new LinkedHashMap<>();
+		for (NotificationEvent event : request.events()) {
+			if (event == null || event.event() == null || !available.contains(event.event())) {
+				throw HttpError.badRequest("Event '" + (event == null ? null : event.event()) + "' is not available, allowed: " + available);
+			}
+			try {
+				if (events.put(event.event(), NotificationRule.validate(event)) != null) {
+					throw HttpError.badRequest("Event '" + event.event() + "' is listed twice");
+				}
+			} catch (IllegalArgumentException e) {
+				throw HttpError.badRequest(Objects.requireNonNullElse(e.getMessage(), "Invalid event"));
 			}
 		}
+		List<String> repositories = request.repositories();
 		if (repositories != null) {
 			List<String> readable = this.readableRepositories(principal);
 			for (String repository : repositories) {
@@ -114,16 +191,46 @@ public class NotificationService {
 					throw HttpError.badRequest("No such repository: " + repository);
 				}
 			}
-			if (repositories.isEmpty() && !events.isEmpty()) {
+			if (repositories.isEmpty()) {
 				throw HttpError.badRequest("Choose at least one repository, or null for all of them");
 			}
 		}
-		MailNotificationEntity entity = new MailNotificationEntity(principal.username(), String.join(",", new LinkedHashSet<>(events)),
-			repositories == null ? null : String.join(",", new LinkedHashSet<>(repositories)), ownChanges);
-		this.database.inTransaction(transaction -> {
-			transaction.from(MAIL_NOTIFICATIONS).delete().where(Sql.equalTo(NOTIFICATION_USERNAME, principal.username())).execute();
-			return transaction.from(MAIL_NOTIFICATIONS).insert(entity).execute();
-		});
+		return new MailNotificationEntity(id, principal.username(), name, request.active() == null || request.active(), Json.write(events.values()),
+			repositories == null ? null : String.join(",", new LinkedHashSet<>(repositories)), Boolean.TRUE.equals(request.ownChanges()), createdAt);
+	}
+	
+	/**
+	 * Mails the events of a notification with sample values to its user right away.<br>
+	 *
+	 * @throws HttpError 400 without an email address or an available event, 429 shortly after another test, 502 if the mail can not be sent, 503 if mail is not configured
+	 */
+	public void test(@NonNull Principal principal, @NonNull MailNotificationEntity notification) throws SqlException {
+		if (!this.mail.available()) {
+			throw HttpError.of(503, "Mail is not configured on this server");
+		}
+		String email = this.users.security(principal.username()).email();
+		if (email == null) {
+			throw HttpError.badRequest("Add and verify an email address first");
+		}
+		List<String> available = this.availableEvents(principal);
+		List<String> repositories = notification.repositoryList();
+		List<NotificationMails.Entry> entries = NotificationRule.eventsOf(notification).stream().map(NotificationEvent::event).filter(available::contains)
+			.map(event -> WebhookPayloads.sample(event, repositories == null || repositories.isEmpty() ? null : repositories.getFirst()))
+			.map(event -> new NotificationMails.Entry(event, NotificationRule.text(event.values(), "actor"), NotificationRule.text(event.values(), "source"))).toList();
+		if (entries.isEmpty()) {
+			throw HttpError.badRequest("None of the events is available to you any more");
+		}
+		Instant now = Instant.now();
+		this.tests.values().removeIf(sent -> sent.plus(TEST_COOLDOWN).isBefore(now));
+		if (this.tests.putIfAbsent(principal.username(), now) != null) {
+			throw HttpError.of(429, "A test was just sent, wait a moment before sending another one");
+		}
+		try {
+			this.mail.send(email, this.mails.test(principal.username(), notification.name(), entries));
+		} catch (MailSender.MailException e) {
+			LOGGER.warn("Failed to send the test of a mail notification", e);
+			throw HttpError.of(502, "The mail could not be sent, try again later");
+		}
 	}
 	//endregion
 	
@@ -136,7 +243,7 @@ public class NotificationService {
 		if (!this.mail.available()) {
 			return;
 		}
-		String actor = text(event.values(), "actor");
+		String actor = NotificationRule.text(event.values(), "actor");
 		if (actor == null && WebhookService.ARTIFACT_DELETED.equals(event.type())) {
 			// The deletion of a file does not know its user, like in the audit log it is the one of the current request
 			actor = MDC.get(AuditService.USER_KEY);
@@ -173,7 +280,15 @@ public class NotificationService {
 	 * Sends the collected events, one mail per user. The events are kept if the users and repositories can not be loaded.<br>
 	 */
 	private void flush() throws SqlException {
-		List<MailNotificationEntity> subscriptions = this.database.from(MAIL_NOTIFICATIONS).select().fetch().stream().filter(entity -> !entity.events().isBlank()).toList();
+		Map<String, List<NotificationRule>> rules = new LinkedHashMap<>();
+		for (MailNotificationEntity entity : this.database.from(MAIL_NOTIFICATIONS).select().where(Sql.equalTo(NOTIFICATION_ACTIVE, true)).fetch()) {
+			try {
+				rules.computeIfAbsent(entity.username(), _ -> new ArrayList<>()).add(NotificationRule.of(entity));
+			} catch (RuntimeException e) {
+				// One unreadable row, e.g. of an edited backup, must not stop the mails of everyone
+				LOGGER.warn("Skipped the unreadable mail notification {}", entity.id(), e);
+			}
+		}
 		Map<String, RepositoryEntity> known = new HashMap<>();
 		for (RepositoryEntity repository : this.repositories.list()) {
 			known.put(repository.name(), repository);
@@ -188,26 +303,30 @@ public class NotificationService {
 				this.dropped = 0;
 			}
 		}
-		for (MailNotificationEntity subscription : subscriptions) {
-			UserSecurityEntity security = addresses.get(subscription.username());
+		for (Map.Entry<String, List<NotificationRule>> subscription : rules.entrySet()) {
+			String username = subscription.getKey();
+			UserSecurityEntity security = addresses.get(username);
 			if (security == null || security.email() == null) {
 				continue;
 			}
 			try {
-				List<NotificationMails.Entry> entries = this.entriesOf(subscription, events, known);
+				List<NotificationMails.Entry> entries = this.entriesOf(username, subscription.getValue(), events, known);
 				if (!entries.isEmpty()) {
-					this.send(security.email(), this.mails.events(subscription.username(), entries));
+					this.send(security.email(), this.mails.events(username, entries));
 				}
 			} catch (Exception e) {
-				LOGGER.warn("Failed to mail the notifications of user '{}'", subscription.username(), e);
+				LOGGER.warn("Failed to mail the notifications of user '{}'", username, e);
 			}
 		}
 	}
 	
+	/**
+	 * The events at least one of the notifications of the user reacts to, an event that several of them react to is listed once.<br>
+	 */
 	@NonNull
-	private List<NotificationMails.Entry> entriesOf(@NonNull MailNotificationEntity subscription, @NonNull List<Pending> events, @NonNull Map<String, RepositoryEntity> known) throws SqlException {
-		List<Pending> chosen = events.stream().filter(entry -> chosen(subscription, entry.event(), entry.actor())).toList();
-		UserEntity user = chosen.isEmpty() ? null : this.users.get(subscription.username());
+	private List<NotificationMails.Entry> entriesOf(@NonNull String username, @NonNull List<NotificationRule> rules, @NonNull List<Pending> events, @NonNull Map<String, RepositoryEntity> known) throws SqlException {
+		List<Pending> chosen = events.stream().filter(entry -> rules.stream().anyMatch(rule -> rule.matches(entry.event(), entry.actor(), known.get(entry.event().repository())))).toList();
+		UserEntity user = chosen.isEmpty() ? null : this.users.get(username);
 		if (user == null) {
 			return List.of();
 		}
@@ -217,69 +336,16 @@ public class NotificationService {
 		List<NotificationMails.Entry> entries = new ArrayList<>();
 		for (Pending entry : chosen) {
 			WebhookEvent event = entry.event();
-			if (!user.admin() && (ADMIN_EVENTS.contains(event.type()) || !visible(access.get(event.repository()), event))) {
+			if (!user.admin() && (ADMIN_EVENTS.contains(event.type()) || !NotificationRule.visible(access.get(event.repository()), event))) {
 				continue;
 			}
-			String source = text(event.values(), "source");
+			String source = NotificationRule.text(event.values(), "source");
 			RepositoryAccess sourceAccess = source == null ? null : access.get(source);
 			// The name of the repository a version came from is only told to users that can read it
 			boolean tellSource = user.admin() || sourceAccess != null && sourceAccess.allowsAny(AccessLevel.READ);
 			entries.add(new NotificationMails.Entry(event, entry.actor(), tellSource ? source : null));
 		}
 		return entries;
-	}
-	
-	/**
-	 * Whether the user chose the event, without its permissions.<br>
-	 */
-	static boolean chosen(@NonNull MailNotificationEntity subscription, @NonNull WebhookEvent event, @Nullable String actor) {
-		if (!subscription.eventList().contains(event.type()) || !subscription.ownChanges() && subscription.username().equals(actor)) {
-			return false;
-		}
-		List<String> repositories = subscription.repositoryList();
-		// A new repository can not be among the chosen ones yet
-		return repositories == null || WebhookService.REPOSITORY_CREATED.equals(event.type()) || repositories.contains(event.repository());
-	}
-	
-	/**
-	 * Whether the access includes reading what the event is about, a grant can be limited to some packages or paths.<br>
-	 *
-	 * @param access The access to the repository of the event, null if the repository does not exist any more
-	 */
-	static boolean visible(@Nullable RepositoryAccess access, @NonNull WebhookEvent event) {
-		if (access == null) {
-			return false;
-		}
-		String target = event.target();
-		if (access.allows(AccessLevel.READ) || target == null) {
-			return access.allows(AccessLevel.READ);
-		}
-		String packageName = event.packageName();
-		if (packageName == null) {
-			packageName = text(event.values(), "package");
-		}
-		if (packageName == null && event.details() != null) {
-			packageName = text(event.details(), "package");
-		}
-		boolean pathBased = AccessPattern.pathBased(access.type());
-		if (packageName != null) {
-			if (target.startsWith(packageName + "@")) {
-				return access.allowsVersion(AccessLevel.READ, packageName, target.substring(packageName.length() + 1));
-			}
-			if (!pathBased || target.equals(packageName)) {
-				return access.allowsPackage(AccessLevel.READ, packageName);
-			}
-		}
-		if (!pathBased) {
-			return false;
-		}
-		return target.endsWith("/") ? access.allowsBelow(AccessLevel.READ, target) : access.allows(AccessLevel.READ, target);
-	}
-	
-	@Nullable
-	static String text(@NonNull ObjectNode node, @NonNull String name) {
-		JsonNode value = node.get(name);
-		return value == null || value.isNull() ? null : value.asString();
 	}
 	
 	private void send(@NonNull String to, @NonNull Mail mail) throws MailSender.MailException {

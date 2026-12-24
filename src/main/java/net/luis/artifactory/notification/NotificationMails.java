@@ -2,6 +2,7 @@ package net.luis.artifactory.notification;
 
 import net.luis.artifactory.mail.Mail;
 import net.luis.artifactory.repository.WebhookEvent;
+import net.luis.artifactory.vulnerability.Severity;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
@@ -59,17 +60,20 @@ public class NotificationMails {
 		WebhookEvent event = entry.event();
 		List<String> parts = new ArrayList<>();
 		if (PACKAGE_PROMOTED.equals(event.type())) {
-			String verb = "move".equals(NotificationService.text(event.values(), "mode")) ? "moved" : "copied";
+			String verb = "move".equals(NotificationRule.text(event.values(), "mode")) ? "moved" : "copied";
 			parts.add(entry.source() == null ? verb : verb + " from " + entry.source());
 		} else if (INTEGRITY_PROBLEM.equals(event.type()) && event.details() != null) {
-			parts.add(switch (Objects.requireNonNullElse(NotificationService.text(event.details(), "kind"), "")) {
+			parts.add(switch (Objects.requireNonNullElse(NotificationRule.text(event.details(), "kind"), "")) {
 				case "missing" -> "the content is missing in the storage";
 				case "size" -> "the content has the wrong size";
 				default -> "the content does not match its digest";
 			});
 		} else if (VULNERABILITY_FOUND.equals(event.type()) && event.details() != null) {
 			List<String> findings = new ArrayList<>();
-			for (JsonNode finding : event.details().path("vulnerabilities")) {
+			List<JsonNode> worstFirst = new ArrayList<>();
+			event.details().path("vulnerabilities").forEach(worstFirst::add);
+			worstFirst.sort(Comparator.comparingInt((JsonNode finding) -> Severity.byId(finding.path("severity").asString("")).rank()).reversed());
+			for (JsonNode finding : worstFirst) {
 				JsonNode alias = finding.path("aliases").path(0);
 				String id = alias.isMissingNode() ? finding.path("id").asString("") : alias.asString("");
 				findings.add(id + " (" + finding.path("severity").asString("") + ")");
@@ -90,6 +94,21 @@ public class NotificationMails {
 	 */
 	@NonNull
 	public Mail events(@NonNull String username, @NonNull List<Entry> entries) {
+		return this.render(username, entries, null);
+	}
+	
+	/**
+	 * A mail with sample events, to test a notification.<br>
+	 *
+	 * @param name The name of the notification
+	 */
+	@NonNull
+	public Mail test(@NonNull String username, @NonNull String name, @NonNull List<Entry> entries) {
+		return this.render(username, entries, name);
+	}
+	
+	@NonNull
+	private Mail render(@NonNull String username, @NonNull List<Entry> entries, @Nullable String testOf) {
 		Map<List<String>, List<Entry>> groups = new LinkedHashMap<>();
 		for (Entry entry : entries) {
 			groups.computeIfAbsent(List.of(entry.event().type(), Objects.requireNonNullElse(entry.event().repository(), "")), _ -> new ArrayList<>()).add(entry);
@@ -98,11 +117,14 @@ public class NotificationMails {
 		boolean single = groups.size() == 1;
 		String repository = clean(first.event().repository());
 		String subject = single ? title(first.event().type(), repository, entries.size()) : entries.size() + " new events on LArtifactory";
+		if (testOf != null) {
+			subject = "Test of your notification " + clean(testOf);
+		}
 		Mail.Builder builder = Mail.builder(subject, this.baseUrl)
 			.preheader(single ? clean(first.event().target()) : String.join(", ", groups.entrySet().stream().limit(3)
 				.map(group -> title(group.getKey().getFirst(), clean(group.getKey().getLast()), group.getValue().size())).toList()))
 			.greeting(username)
-			.paragraph(entries.size() == 1 ? "An event you chose to be notified about happened:" : "Events you chose to be notified about happened:");
+			.paragraph(testOf != null ? "This is a test, the events below are examples and did not happen:" : entries.size() == 1 ? "An event you chose to be notified about happened:" : "Events you chose to be notified about happened:");
 		int left = MAX_ENTRIES;
 		for (Map.Entry<List<String>, List<Entry>> group : groups.entrySet()) {
 			if (left == 0) {
@@ -117,10 +139,10 @@ public class NotificationMails {
 			builder.paragraph("And " + (entries.size() - MAX_ENTRIES) + " more.");
 		}
 		if (this.baseUrl != null) {
-			boolean linked = single && !REPOSITORY_DELETED.equals(first.event().type());
+			boolean linked = testOf == null && single && !REPOSITORY_DELETED.equals(first.event().type());
 			builder.button(linked ? "Open " + repository : "Open LArtifactory", this.baseUrl + "/ui/" + (linked ? "#/repositories/" + repository : ""));
 		}
-		return builder.paragraph("You can change which events you get a mail about on your account page.").build();
+		return builder.paragraph("You can change which events you get a mail about on the notifications page.").build();
 	}
 	
 	/**

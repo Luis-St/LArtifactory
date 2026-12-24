@@ -1,4 +1,4 @@
-import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupEstimate, type BackupList, type IntegrityBulkRepair, type IntegrityCoverage, type PassphraseChoice, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MfaMethod, type NotificationSettings, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery, type WebhookEventInfo, type WebhookPayload} from './types';
+import {type AccessLevel, type AccountSecurity, type AuditEntry, type Backup, type BackupKind, type BackupEstimate, type BackupList, type IntegrityBulkRepair, type IntegrityCoverage, type PassphraseChoice, type Documents, type FileEntry, type Group, type Health, type HostKey, type IntegrityKind, type IntegrityProblem, type Job, type MfaChallenge, type MailNotification, type MfaMethod, type NotificationOptions, type NotificationRequest, type Package, type PackageDetail, type PackageSummary, type Page, type PasswordResetInfo, type Permission, type Principal, type PromoteResult, type Repository, type SearchResult, type Setting, type SettingValue, type Signatures, type SigningKey, sortRepositories, type StorageLocation, type StorageLocationRequest, type StorageMigration, type StorageTest, type Summary, type TemporaryFiles, type TemporaryFilesCleared, type Token, type Tree, type TrustedKey, type UploadResult, type User, type UserAccess, type VersionVulnerabilities, type VulnerabilityFinding, type Webhook, type WebhookDelivery, type WebhookEventInfo, type WebhookPayload} from './types';
 
 /** Only a hint that a session cookie was set, the session itself is an HttpOnly cookie that no script can read. */
 const SIGNED_IN_KEY = 'lartifactory.signedIn';
@@ -294,8 +294,13 @@ export const api = {
 	audit: (filter: { repository?: string; actor?: string; action?: string; from?: string; to?: string }, page: { offset: number; limit: number }) =>
 		requestPage<AuditEntry>('/api/audit', {...filter, ...page}),
 	
-	notificationSettings: () => request<NotificationSettings>('GET', '/api/account/notifications'),
-	updateNotificationSettings: (body: Pick<NotificationSettings, 'events' | 'repositories' | 'ownChanges'>) => request<NotificationSettings>('PUT', '/api/account/notifications', body),
+	notifications: () => request<MailNotification[]>('GET', '/api/notifications'),
+	notificationOptions: () => request<NotificationOptions>('GET', '/api/notifications/options'),
+	createNotification: (body: NotificationRequest) => request<MailNotification>('POST', '/api/notifications', body),
+	replaceNotification: (id: string, body: NotificationRequest) => request<MailNotification>('PUT', `/api/notifications/${enc(id)}`, body),
+	setNotificationActive: (id: string, active: boolean) => request<MailNotification>('PATCH', `/api/notifications/${enc(id)}`, {active}),
+	deleteNotification: (id: string) => request<void>('DELETE', `/api/notifications/${enc(id)}`),
+	testNotification: (id: string) => request<void>('POST', `/api/notifications/${enc(id)}/test`),
 	
 	webhooks: (repository?: string) => request<Webhook[]>('GET', `/api/webhooks${query({repository})}`),
 	createWebhook: (body: { repository?: string; url: string; secret?: string; events: string[]; active: boolean; payloads?: WebhookPayload[] }) => request<Webhook>('POST', '/api/webhooks', body),

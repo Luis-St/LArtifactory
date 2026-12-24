@@ -3,7 +3,7 @@ import type {ReactNode} from 'react';
 export type IconName = 'overview' | 'artifacts' | 'repositories' | 'users' | 'groups' | 'permissions' | 'tokens' | 'account' | 'audit' | 'webhooks' | 'docs' | 'collapse' | 'expand' | 'menu'
 	| 'sun' | 'moon' | 'monitor' | 'search' | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'more' | 'folder' | 'file' | 'logout' | 'external' | 'trash' | 'copy' | 'check' | 'plus' | 'close' | 'download' | 'arrow-left'
 	| 'arrow-up' | 'arrow-down' | 'sort' | 'package' | 'tag' | 'clock' | 'user' | 'list' | 'grid' | 'eye' | 'eye-off' | 'settings' | 'play' | 'upload' | 'promote' | 'shield' | 'integrity'
-	| 'storage' | 'pause' | 'backup' | 'info';
+	| 'storage' | 'pause' | 'backup' | 'info' | 'bell';
 
 const PATHS: Record<IconName, ReactNode> = {
 	overview: <>
@@ -55,6 +55,10 @@ const PATHS: Record<IconName, ReactNode> = {
 		<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
 		<path d="M14 3v5h5"/>
 		<path d="M9 12h6M9 16h6M9 8h2"/>
+	</>,
+	bell: <>
+		<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9"/>
+		<path d="M10 20a2.2 2.2 0 0 0 4 0"/>
 	</>,
 	webhooks: <>
 		<path d="M9 7a3 3 0 1 1 4 2.8l2.2 3.8"/>

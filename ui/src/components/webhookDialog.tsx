@@ -227,7 +227,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 /**
  * The layout of a step without a builder: the same header as every step and the content over the full width.
  */
-function BuilderPage({title, description, children}: { title: string; description: string; children: ReactNode }) {
+export function BuilderPage({title, description, children}: { title: string; description: string; children: ReactNode }) {
 	return (
 		<div className="payload-page">
 			<div className="payload-toolbar">

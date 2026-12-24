@@ -26,10 +26,14 @@ public final class Tables {
 	public static final SqlColumn<UserSecurityEntity, String> SECURITY_RECOVERY_CODES = USER_SECURITY.column("recovery_codes", SqlTypes.TEXT, UserSecurityEntity::recoveryCodes);
 	
 	public static final SqlTable<MailNotificationEntity> MAIL_NOTIFICATIONS = SqlTable.create(MailNotificationEntity.class, "mail_notifications");
-	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_USERNAME = MAIL_NOTIFICATIONS.column("username", SqlTypes.STRING.configure(SqlParameter.length(128)), MailNotificationEntity::username, col -> col.primaryKey().notNull());
+	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_ID = MAIL_NOTIFICATIONS.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), MailNotificationEntity::id, col -> col.primaryKey().notNull());
+	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_USERNAME = MAIL_NOTIFICATIONS.column("username", SqlTypes.STRING.configure(SqlParameter.length(128)), MailNotificationEntity::username, SqlColumnBuilder::notNull);
+	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_NAME = MAIL_NOTIFICATIONS.column("name", SqlTypes.STRING.configure(SqlParameter.length(128)), MailNotificationEntity::name, SqlColumnBuilder::notNull);
+	public static final SqlColumn<MailNotificationEntity, Boolean> NOTIFICATION_ACTIVE = MAIL_NOTIFICATIONS.column("active", SqlTypes.BOOLEAN, MailNotificationEntity::active, SqlColumnBuilder::notNull);
 	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_EVENTS = MAIL_NOTIFICATIONS.column("events", SqlTypes.TEXT, MailNotificationEntity::events, SqlColumnBuilder::notNull);
 	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_REPOSITORIES = MAIL_NOTIFICATIONS.column("repositories", SqlTypes.TEXT, MailNotificationEntity::repositories);
 	public static final SqlColumn<MailNotificationEntity, Boolean> NOTIFICATION_OWN_CHANGES = MAIL_NOTIFICATIONS.column("own_changes", SqlTypes.BOOLEAN, MailNotificationEntity::ownChanges, SqlColumnBuilder::notNull);
+	public static final SqlColumn<MailNotificationEntity, Instant> NOTIFICATION_CREATED_AT = MAIL_NOTIFICATIONS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), MailNotificationEntity::createdAt, SqlColumnBuilder::notNull);
 	
 	public static final SqlTable<TokenEntity> TOKENS = SqlTable.create(TokenEntity.class, "tokens");
 	public static final SqlColumn<TokenEntity, String> TOKEN_ID = TOKENS.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), TokenEntity::id, col -> col.primaryKey().notNull());

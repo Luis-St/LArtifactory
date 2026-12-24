@@ -3,41 +3,35 @@ package net.luis.artifactory.database.entity;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
 /**
- * The events a user gets a mail about, users without a row get none.<br>
+ * A mail notification of a user, a user can have several.<br>
  *
- * @param username The user this row belongs to
- * @param events Comma separated list of event types, empty for none
+ * @param id Unique id of the notification
+ * @param username The user that gets the mails
+ * @param name The name the user gave it
+ * @param active Whether mails are sent
+ * @param events The events with their conditions as a json list of {@link net.luis.artifactory.dto.NotificationEvent}
  * @param repositories Comma separated list of the repositories the events are limited to, null for every repository the user can read
  * @param ownChanges Whether the user also gets a mail about changes it made itself
+ * @param createdAt When the notification was created
  */
 public record MailNotificationEntity(
+	@NonNull String id,
 	@NonNull String username,
+	@NonNull String name,
+	boolean active,
 	@NonNull String events,
 	@Nullable String repositories,
-	boolean ownChanges
+	boolean ownChanges,
+	@NonNull Instant createdAt
 ) {
-	
-	@NonNull
-	public static MailNotificationEntity empty(@NonNull String username) {
-		return new MailNotificationEntity(username, "", null, false);
-	}
-	
-	@NonNull
-	private static List<String> split(@NonNull String value) {
-		return Arrays.stream(value.split(",")).filter(entry -> !entry.isBlank()).toList();
-	}
-	
-	@NonNull
-	public List<String> eventList() {
-		return split(this.events);
-	}
 	
 	@Nullable
 	public List<String> repositoryList() {
-		return this.repositories == null ? null : split(this.repositories);
+		return this.repositories == null ? null : Arrays.stream(this.repositories.split(",")).filter(entry -> !entry.isBlank()).toList();
 	}
 }

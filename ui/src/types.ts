@@ -186,14 +186,34 @@ export interface MfaChallenge {
 	expiresAt: string;
 }
 
-/** The events the user gets a mail about. */
-export interface NotificationSettings {
-	/** The events the permissions of the user allow. */
-	availableEvents: string[];
-	events: string[];
+/** An event of a mail notification with its conditions, a missing condition restricts nothing. */
+export interface NotificationEvent {
+	event: string;
+	/** The packages or paths, like the pattern of a grant. */
+	pattern?: string | null;
+	minSeverity?: string | null;
+	kinds?: string[] | null;
+	types?: string[] | null;
+	mode?: string | null;
+}
+
+export interface NotificationRequest {
+	name: string;
+	active: boolean;
+	events: NotificationEvent[];
 	/** Null for every repository the user can read. */
 	repositories: string[] | null;
 	ownChanges: boolean;
+}
+
+export interface MailNotification extends NotificationRequest {
+	id: string;
+	createdAt: string;
+}
+
+export interface NotificationOptions {
+	/** The events the permissions of the user allow. */
+	events: string[];
 	/** The verified address the mails are sent to, null if none is set. */
 	email: string | null;
 	mailAvailable: boolean;

@@ -279,62 +279,6 @@
         }
       }
     },
-    "/api/account/notifications" : {
-      "get" : {
-        "tags" : [ "Account" ],
-        "summary" : "Get the mail notifications of the caller and the events its permissions allow",
-        "operationId" : "getNotificationSettings",
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NotificationSettingsResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put" : {
-        "tags" : [ "Account" ],
-        "summary" : "Replace the mail notifications of the caller",
-        "description" : "Events the caller has no permission for are rejected. The permissions are checked again for every mail",
-        "operationId" : "updateNotificationSettings",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/NotificationSettingsRequest"
-              }
-            }
-          }
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NotificationSettingsResponse"
-                }
-              }
-            }
-          },
-          "400" : {
-            "description" : "Bad Request",
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/account/security" : {
       "get" : {
         "tags" : [ "Account" ],
@@ -1564,6 +1508,206 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/notifications" : {
+      "get" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "List the mail notifications of the caller",
+        "operationId" : "listNotifications",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/NotificationResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Create a mail notification of the caller",
+        "operationId" : "createNotification",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/NotificationRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/options" : {
+      "get" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Get the events the permissions of the caller allow and where its mails are sent to",
+        "operationId" : "getNotificationOptions",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationOptionsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/{id}" : {
+      "get" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Get a mail notification of the caller",
+        "operationId" : "getNotification",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Replace a mail notification of the caller",
+        "operationId" : "replaceNotification",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/NotificationRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Turn a mail notification of the caller on or off",
+        "operationId" : "setNotificationActive",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/NotificationActiveRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Delete a mail notification of the caller",
+        "operationId" : "deleteNotification",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          }
+        }
+      }
+    },
+    "/api/notifications/{id}/test" : {
+      "post" : {
+        "tags" : [ "Notifications" ],
+        "summary" : "Send the events of a mail notification with sample values to the caller",
+        "operationId" : "testNotification",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
           }
         }
       }
@@ -4972,6 +5116,35 @@
         },
         "required" : [ "busy", "blobs", "rows" ]
       },
+      "NotificationEvent" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string"
+          },
+          "pattern" : {
+            "type" : "string"
+          },
+          "minSeverity" : {
+            "type" : "string"
+          },
+          "kinds" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "types" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "mode" : {
+            "type" : "string"
+          }
+        }
+      },
       "WebhookPayload" : {
         "type" : "object",
         "properties" : {
@@ -5282,13 +5455,27 @@
           }
         }
       },
-      "NotificationSettingsRequest" : {
+      "NotificationActiveRequest" : {
         "type" : "object",
         "properties" : {
+          "active" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "NotificationRequest" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "active" : {
+            "type" : "boolean"
+          },
           "events" : {
             "type" : "array",
             "items" : {
-              "type" : "string"
+              "$ref" : "#/components/schemas/NotificationEvent"
             }
           },
           "repositories" : {
@@ -6001,19 +6188,40 @@
         },
         "required" : [ "mfaRequired" ]
       },
-      "NotificationSettingsResponse" : {
+      "NotificationOptionsResponse" : {
         "type" : "object",
         "properties" : {
-          "availableEvents" : {
+          "events" : {
             "type" : "array",
             "items" : {
               "type" : "string"
             }
           },
+          "email" : {
+            "type" : "string"
+          },
+          "mailAvailable" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "mailAvailable" ]
+      },
+      "NotificationResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "active" : {
+            "type" : "boolean"
+          },
           "events" : {
             "type" : "array",
             "items" : {
-              "type" : "string"
+              "$ref" : "#/components/schemas/NotificationEvent"
             }
           },
           "repositories" : {
@@ -6025,14 +6233,12 @@
           "ownChanges" : {
             "type" : "boolean"
           },
-          "email" : {
-            "type" : "string"
-          },
-          "mailAvailable" : {
-            "type" : "boolean"
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
           }
         },
-        "required" : [ "ownChanges", "mailAvailable" ]
+        "required" : [ "active", "ownChanges" ]
       },
       "PackageDetailResponse" : {
         "type" : "object",

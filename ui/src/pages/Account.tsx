@@ -1,4 +1,3 @@
-import {useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
 import {Avatar, Badge, Button, Card, Empty, PageHeader, Segmented, Spinner} from '../components/ui';
@@ -7,7 +6,6 @@ import {useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
 import {ACCENTS, type Density, type ThemePreference, useAccent, useDensity, useTheme} from '../theme';
-import {NotificationsCard} from './AccountNotifications';
 import {SecurityCard} from './AccountSecurity';
 import {levelTone} from './Users';
 import {canAdminister} from '../types';
@@ -17,8 +15,6 @@ export function Account() {
 	const {preference, setPreference} = useTheme();
 	const [accent, setAccent] = useAccent();
 	const [density, setDensity] = useDensity();
-	// The address of the mail notifications is changed on the security card
-	const [securityVersion, setSecurityVersion] = useState(0);
 	const signedInWithToken = principal?.tokenLevel != null;
 	// A token can not list tokens, the list is only loaded for password sessions
 	const tokens = useAsync(() => (principal && !signedInWithToken ? api.tokens(principal.username) : Promise.resolve(null)), [principal?.username, signedInWithToken]);
@@ -109,8 +105,7 @@ export function Account() {
 							/>
 						</div>
 					</Card>
-					<SecurityCard username={principal.username} signedInWithToken={signedInWithToken} onChanged={() => setSecurityVersion(version => version + 1)}/>
-					<NotificationsCard signedInWithToken={signedInWithToken} version={securityVersion}/>
+					<SecurityCard username={principal.username} signedInWithToken={signedInWithToken}/>
 				</div>
 				
 				<Card title="Access tokens">

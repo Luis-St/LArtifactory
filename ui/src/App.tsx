@@ -23,6 +23,7 @@ import {Tokens} from './pages/Tokens';
 import {Upload} from './pages/Upload';
 import {Users} from './pages/Users';
 import {Vulnerabilities} from './pages/Vulnerabilities';
+import {Notifications} from './pages/Notifications';
 import {Webhooks} from './pages/Webhooks';
 import {href, useRoute} from './router';
 import {SessionProvider} from './session';
@@ -109,6 +110,9 @@ function Routes({principal}: { principal: Principal | null }) {
 			break;
 		case 'tokens':
 			page = principal ? <Tokens params={params}/> : null;
+			break;
+		case 'notifications':
+			page = principal ? <Notifications/> : null;
 			break;
 		case 'webhooks':
 			page = admin ? <Webhooks/> : null;

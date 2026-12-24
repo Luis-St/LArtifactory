@@ -498,8 +498,14 @@ public class Application {
 			config.routes.post("/api/tokens", userAdminHandler::createToken);
 			config.routes.delete("/api/tokens/{id}", userAdminHandler::deleteToken);
 			config.routes.get("/api/audit", auditAdminHandler::list);
-			config.routes.get("/api/account/notifications", notificationHandler::get);
-			config.routes.put("/api/account/notifications", notificationHandler::update);
+			config.routes.get("/api/notifications", notificationHandler::list);
+			config.routes.post("/api/notifications", notificationHandler::create);
+			config.routes.get("/api/notifications/options", notificationHandler::options);
+			config.routes.get("/api/notifications/{id}", notificationHandler::get);
+			config.routes.put("/api/notifications/{id}", notificationHandler::replace);
+			config.routes.patch("/api/notifications/{id}", notificationHandler::setActive);
+			config.routes.delete("/api/notifications/{id}", notificationHandler::delete);
+			config.routes.post("/api/notifications/{id}/test", notificationHandler::test);
 			config.routes.get("/api/webhooks", webhookAdminHandler::list);
 			config.routes.post("/api/webhooks", webhookAdminHandler::create);
 			config.routes.get("/api/webhooks/events", webhookAdminHandler::events);

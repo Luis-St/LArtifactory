@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class NotificationIntegrationTest {
 	
 	private static final String PASSWORD = "some-password-123";
-	private static final String SETTINGS = "/api/account/notifications";
+	private static final String SETTINGS = "/api/notifications";
 	
 	@Container
 	private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine");
@@ -107,51 +107,93 @@ class NotificationIntegrationTest {
 		return this.mails.getOrDefault(user + "@example.com", "");
 	}
 	
+	private JsonNode json(int status, String method, String path, String user, String body) throws Exception {
+		return Json.parse(this.expect(status, method, path, user, body).body());
+	}
+	
+	private static String body(String name, String rest) {
+		return "{\"name\":\"" + name + "\"," + rest + "}";
+	}
+	
 	@Test
-	void mailsFollowTheChoiceAndThePermissions() throws Exception {
-		JsonNode reader = Json.parse(this.expect(200, "GET", SETTINGS, "reader", null).body());
-		assertEquals(5, reader.get("availableEvents").size());
-		assertEquals(0, reader.get("events").size(), "nothing is chosen by default");
-		assertEquals("reader@example.com", reader.get("email").asString());
-		assertEquals(0, Json.parse(this.expect(200, "GET", SETTINGS, "outsider", null).body()).get("availableEvents").size());
-		assertEquals(8, Json.parse(this.expect(200, "GET", SETTINGS, "admin", null).body()).get("availableEvents").size());
-		this.expect(400, "PUT", SETTINGS, "reader", "{\"events\":[\"repository.created\"]}");
-		this.expect(400, "PUT", SETTINGS, "reader", "{\"events\":[\"artifact.published\"],\"repositories\":[\"secret\"]}");
-		this.expect(400, "PUT", SETTINGS, "reader", "{\"events\":[\"artifact.published\"],\"repositories\":[]}");
+	void managesOnlyOwnNotifications() throws Exception {
+		assertEquals(5, this.json(200, "GET", SETTINGS + "/options", "reader", null).get("events").size());
+		assertEquals("reader@example.com", this.json(200, "GET", SETTINGS + "/options", "reader", null).get("email").asString());
+		assertEquals(0, this.json(200, "GET", SETTINGS + "/options", "outsider", null).get("events").size());
+		assertEquals(8, this.json(200, "GET", SETTINGS + "/options", "admin", null).get("events").size());
 		
-		String content = "{\"events\":[\"artifact.published\",\"artifact.deleted\"]}";
-		this.expect(200, "PUT", SETTINGS, "reader", content);
-		this.expect(200, "PUT", SETTINGS, "partial", content);
-		JsonNode admin = Json.parse(this.expect(200, "PUT", SETTINGS, "admin", "{\"events\":[\"artifact.deleted\",\"repository.created\",\"artifact.published\"],\"repositories\":[\"secret\"],\"ownChanges\":true}").body());
-		assertEquals("secret", admin.get("repositories").get(0).asString());
-		assertTrue(admin.get("ownChanges").asBoolean());
+		for (String rest : List.of("\"events\":[]", "\"events\":[{\"event\":\"repository.created\"}]", "\"events\":[{\"event\":\"artifact.published\"},{\"event\":\"artifact.published\"}]",
+			"\"events\":[{\"event\":\"artifact.published\",\"minSeverity\":\"high\"}]", "\"events\":[{\"event\":\"artifact.published\"}],\"repositories\":[\"secret\"]",
+			"\"events\":[{\"event\":\"artifact.published\"}],\"repositories\":[]")) {
+			this.expect(400, "POST", SETTINGS, "reader", body("x", rest));
+		}
+		this.expect(400, "POST", SETTINGS, "reader", body(" ", "\"events\":[{\"event\":\"artifact.published\"}]"));
+		
+		JsonNode created = this.json(201, "POST", SETTINGS, "reader", body("Worst", "\"events\":[{\"event\":\"vulnerability.found\",\"minSeverity\":\"critical\"}],\"repositories\":[\"files\"]"));
+		String path = SETTINGS + "/" + created.get("id").asString();
+		assertEquals("critical", created.get("events").get(0).get("minSeverity").asString());
+		assertTrue(created.get("active").asBoolean());
+		for (String method : List.of("GET", "DELETE")) {
+			this.expect(404, method, path, "admin", null);
+		}
+		this.expect(404, "PATCH", path, "partial", "{\"active\":false}");
+		assertFalse(this.json(200, "PATCH", path, "reader", "{\"active\":false}").get("active").asBoolean());
+		JsonNode replaced = this.json(200, "PUT", path, "reader", body("Renamed", "\"active\":false,\"events\":[{\"event\":\"package.promoted\",\"mode\":\"copy\"}]"));
+		assertEquals("Renamed", replaced.get("name").asString());
+		assertTrue(replaced.get("repositories").isNull());
+		assertEquals(created.get("createdAt").asString(), replaced.get("createdAt").asString());
+		
+		this.expect(204, "POST", path + "/test", "reader", null);
+		assertTrue(this.mailsOf("reader").contains("This is a test"), this.mailsOf("reader"));
+		this.expect(429, "POST", path + "/test", "reader", null);
+		this.expect(204, "DELETE", path, "reader", null);
+		this.expect(404, "GET", path, "reader", null);
+	}
+	
+	@Test
+	void mailsFollowTheNotificationsAndThePermissions() throws Exception {
+		String content = "\"events\":[{\"event\":\"artifact.published\"},{\"event\":\"artifact.deleted\"}]";
+		this.expect(201, "POST", SETTINGS, "reader", body("Content", content));
+		this.expect(201, "POST", SETTINGS, "reader", body("Overlapping", "\"events\":[{\"event\":\"artifact.published\",\"pattern\":\"open/*\"}]"));
+		String partial = this.json(201, "POST", SETTINGS, "partial", body("Content", content)).get("id").asString();
+		this.expect(201, "POST", SETTINGS, "admin", body("Secret", content + ",\"repositories\":[\"secret\"],\"ownChanges\":true"));
+		this.expect(201, "POST", SETTINGS, "admin", body("Repositories", "\"events\":[{\"event\":\"repository.created\",\"types\":[\"generic\"]}],\"ownChanges\":true"));
+		this.expect(201, "POST", SETTINGS, "admin", body("Disabled", content + ",\"active\":false,\"ownChanges\":true"));
 		
 		this.expect(201, "PUT", "/generic/files/open/first.txt", "admin", "1");
 		this.expect(201, "PUT", "/generic/files/closed/second.txt", "admin", "2");
 		this.expect(201, "PUT", "/generic/secret/third.txt", "admin", "3");
 		this.expect(201, "PUT", "/generic/files/open/own.txt", "reader", "4");
 		this.expect(204, "DELETE", "/generic/files/open/own.txt", "reader", null);
+		this.expect(201, "POST", "/api/repositories", "admin", "{\"name\":\"fresh-npm\",\"type\":\"npm\"}");
 		this.expect(201, "POST", "/api/repositories", "admin", "{\"name\":\"fresh\",\"type\":\"generic\"}");
-		// Every user gets its mail in the same run, the admin sees the last event
+		// The admin gets the last event, the mails of the others belong to the same or an earlier run
 		this.await(() -> this.mailsOf("admin").contains("Repository fresh created"));
 		this.await(() -> this.mailsOf("reader").contains("closed/second.txt") && this.mailsOf("partial").contains("open/own.txt"));
-		assertTrue(this.mailsOf("reader").contains("open/first.txt\n  by admin"), this.mailsOf("reader"));
-		assertFalse(this.mailsOf("reader").contains("third.txt"), "no access to the repository");
-		assertFalse(this.mailsOf("reader").contains("own.txt"), "own changes are left out");
+		String reader = this.mailsOf("reader");
+		assertTrue(reader.contains("open/first.txt\n  by admin"), reader);
+		assertEquals(reader.indexOf("open/first.txt"), reader.lastIndexOf("open/first.txt"), "an event two notifications react to is listed once");
+		assertFalse(reader.contains("third.txt"), "no access to the repository");
+		assertFalse(reader.contains("own.txt"), "own changes are left out");
 		assertTrue(this.mailsOf("partial").contains("Artifact deleted from files"), this.mailsOf("partial"));
-		assertFalse(this.mailsOf("partial").contains("second.txt"), "the pattern does not cover the path");
+		assertFalse(this.mailsOf("partial").contains("second.txt"), "the grant does not cover the path");
 		assertTrue(this.mailsOf("admin").contains("third.txt"), "own changes are included");
-		assertFalse(this.mailsOf("admin").contains("first.txt"), "the repository is not selected");
+		assertFalse(this.mailsOf("admin").contains("first.txt"), "the notification without a limit is disabled");
+		assertFalse(this.mailsOf("admin").contains("fresh-npm"), "another type");
 		
-		// A revoked grant ends the mails and the choice, without a change of the settings
+		// A revoked grant ends the mails, the notification stays
 		this.expect(204, "DELETE", "/api/permissions?repository=files&username=reader", "admin", null);
-		this.expect(201, "PUT", "/generic/files/open/after.txt", "admin", "5");
-		this.await(() -> this.mailsOf("partial").contains("open/after.txt"));
-		Thread.sleep(500);
-		assertFalse(this.mailsOf("reader").contains("after.txt"), "the grant was revoked");
-		assertEquals(0, Json.parse(this.expect(200, "GET", SETTINGS, "reader", null).body()).get("events").size());
+		try {
+			this.expect(201, "PUT", "/generic/files/open/after.txt", "admin", "5");
+			this.await(() -> this.mailsOf("partial").contains("open/after.txt"));
+			Thread.sleep(500);
+			assertFalse(this.mailsOf("reader").contains("after.txt"), "the grant was revoked");
+			assertEquals(0, this.json(200, "GET", SETTINGS, "reader", null).get(0).get("events").size());
+		} finally {
+			this.expect(200, "PUT", "/api/permissions", "admin", "{\"repository\":\"files\",\"username\":\"reader\",\"level\":\"DELETE\"}");
+		}
 		
 		this.expect(204, "DELETE", "/api/users/partial", "admin", null);
-		assertTrue(this.server.services().notifications().settings("partial").events().isEmpty(), "deleted with the user");
+		assertNull(this.server.services().notifications().get("partial", partial), "deleted with the user");
 	}
 }

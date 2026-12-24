@@ -5,68 +5,177 @@ import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.database.entity.MailNotificationEntity;
-import net.luis.artifactory.dto.request.NotificationSettingsRequest;
-import net.luis.artifactory.dto.response.ErrorResponse;
-import net.luis.artifactory.dto.response.NotificationSettingsResponse;
+import net.luis.artifactory.dto.request.NotificationActiveRequest;
+import net.luis.artifactory.dto.request.NotificationRequest;
+import net.luis.artifactory.dto.response.NotificationOptionsResponse;
+import net.luis.artifactory.dto.response.NotificationResponse;
+import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.notification.NotificationService;
 import org.jspecify.annotations.NonNull;
 
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
 
 /**
- * Self service of the mail notifications, every user chooses the events it gets a mail about.<br>
+ * Self service of the mail notifications, every user manages its own.<br>
  */
 public class NotificationHandler {
 	
-	private static final String ACTION = "Changing the mail notifications";
 	private final Services services;
 	
 	public NotificationHandler(@NonNull Services services) {
 		this.services = Objects.requireNonNull(services, "Services must not be null");
 	}
 	
+	@NonNull
+	private Principal principal(@NonNull Context ctx) throws Exception {
+		return this.services.auth().requirePassword(ctx, "Managing mail notifications");
+	}
+	
+	@NonNull
+	private MailNotificationEntity require(@NonNull Context ctx, @NonNull Principal principal) throws Exception {
+		MailNotificationEntity entity = this.services.notifications().get(principal.username(), ctx.pathParam("id"));
+		if (entity == null) {
+			throw HttpError.notFound("No such notification");
+		}
+		return entity;
+	}
+	
+	/**
+	 * What the user may no longer see stays stored but is not listed, saving the notification again removes it.<br>
+	 */
+	@NonNull
+	private NotificationResponse response(@NonNull Principal principal, @NonNull MailNotificationEntity entity) throws Exception {
+		NotificationService notifications = this.services.notifications();
+		List<String> available = notifications.availableEvents(principal);
+		List<String> repositories = entity.repositoryList();
+		List<String> readable = repositories == null ? List.of() : notifications.readableRepositories(principal);
+		return new NotificationResponse(entity.id(), entity.name(), entity.active(), notifications.eventsOf(entity).stream().filter(event -> available.contains(event.event())).toList(),
+			repositories == null ? null : repositories.stream().filter(readable::contains).toList(), entity.ownChanges(), entity.createdAt());
+	}
+	
 	@OpenApi(
-		summary = "Get the mail notifications of the caller and the events its permissions allow",
-		operationId = "getNotificationSettings",
-		path = "/api/account/notifications",
+		summary = "List the mail notifications of the caller",
+		operationId = "listNotifications",
+		path = "/api/notifications",
 		methods = HttpMethod.GET,
-		tags = "Account",
-		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationSettingsResponse.class))
+		tags = "Notifications",
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationResponse[].class))
+	)
+	public void list(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		List<NotificationResponse> responses = new ArrayList<>();
+		for (MailNotificationEntity entity : this.services.notifications().list(principal.username())) {
+			responses.add(this.response(principal, entity));
+		}
+		ctx.json(responses);
+	}
+	
+	@OpenApi(
+		summary = "Get the events the permissions of the caller allow and where its mails are sent to",
+		operationId = "getNotificationOptions",
+		path = "/api/notifications/options",
+		methods = HttpMethod.GET,
+		tags = "Notifications",
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationOptionsResponse.class))
+	)
+	public void options(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		ctx.json(new NotificationOptionsResponse(this.services.notifications().availableEvents(principal), this.services.users().security(principal.username()).email(), this.services.security().mailAvailable()));
+	}
+	
+	@OpenApi(
+		summary = "Create a mail notification of the caller",
+		operationId = "createNotification",
+		path = "/api/notifications",
+		methods = HttpMethod.POST,
+		tags = "Notifications",
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = NotificationRequest.class)),
+		responses = @OpenApiResponse(status = "201", content = @OpenApiContent(from = NotificationResponse.class))
+	)
+	public void create(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		MailNotificationEntity entity = this.services.notifications().create(principal, ctx.bodyAsClass(NotificationRequest.class));
+		ctx.status(201).json(this.response(principal, entity));
+	}
+	
+	@OpenApi(
+		summary = "Get a mail notification of the caller",
+		operationId = "getNotification",
+		path = "/api/notifications/{id}",
+		methods = HttpMethod.GET,
+		tags = "Notifications",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationResponse.class))
 	)
 	public void get(@NonNull Context ctx) throws Exception {
-		this.respond(ctx, this.services.auth().requirePassword(ctx, ACTION));
+		Principal principal = this.principal(ctx);
+		ctx.json(this.response(principal, this.require(ctx, principal)));
 	}
 	
 	@OpenApi(
-		summary = "Replace the mail notifications of the caller",
-		description = "Events the caller has no permission for are rejected. The permissions are checked again for every mail",
-		operationId = "updateNotificationSettings",
-		path = "/api/account/notifications",
+		summary = "Replace a mail notification of the caller",
+		operationId = "replaceNotification",
+		path = "/api/notifications/{id}",
 		methods = HttpMethod.PUT,
-		tags = "Account",
-		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = NotificationSettingsRequest.class)),
-		responses = {
-			@OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationSettingsResponse.class)),
-			@OpenApiResponse(status = "400", content = @OpenApiContent(from = ErrorResponse.class))
-		}
+		tags = "Notifications",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = NotificationRequest.class)),
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationResponse.class))
 	)
-	public void update(@NonNull Context ctx) throws Exception {
-		Principal principal = this.services.auth().requirePassword(ctx, ACTION);
-		NotificationSettingsRequest request = ctx.bodyAsClass(NotificationSettingsRequest.class);
-		this.services.notifications().update(principal, request.events() == null ? List.of() : request.events(), request.repositories(), Boolean.TRUE.equals(request.ownChanges()));
-		this.respond(ctx, principal);
+	public void replace(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		MailNotificationEntity previous = this.require(ctx, principal);
+		ctx.json(this.response(principal, this.services.notifications().replace(principal, previous, ctx.bodyAsClass(NotificationRequest.class))));
 	}
 	
-	private void respond(@NonNull Context ctx, @NonNull Principal principal) throws Exception {
-		NotificationService notifications = this.services.notifications();
-		MailNotificationEntity settings = notifications.settings(principal.username());
-		List<String> available = notifications.availableEvents(principal);
-		List<String> readable = notifications.readableRepositories(principal);
-		List<String> repositories = settings.repositoryList();
-		// What the user may no longer see stays stored but is not listed, saving the settings again removes it
-		ctx.json(new NotificationSettingsResponse(available, settings.eventList().stream().filter(available::contains).toList(),
-			repositories == null ? null : repositories.stream().filter(readable::contains).toList(), settings.ownChanges(),
-			this.services.users().security(principal.username()).email(), this.services.security().mailAvailable()));
+	@OpenApi(
+		summary = "Turn a mail notification of the caller on or off",
+		operationId = "setNotificationActive",
+		path = "/api/notifications/{id}",
+		methods = HttpMethod.PATCH,
+		tags = "Notifications",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = NotificationActiveRequest.class)),
+		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = NotificationResponse.class))
+	)
+	public void setActive(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		MailNotificationEntity entity = this.require(ctx, principal);
+		Boolean active = ctx.bodyAsClass(NotificationActiveRequest.class).active();
+		if (active == null) {
+			throw HttpError.badRequest("active is required");
+		}
+		this.services.notifications().setActive(principal.username(), entity.id(), active);
+		ctx.json(this.response(principal, this.require(ctx, principal)));
+	}
+	
+	@OpenApi(
+		summary = "Delete a mail notification of the caller",
+		operationId = "deleteNotification",
+		path = "/api/notifications/{id}",
+		methods = HttpMethod.DELETE,
+		tags = "Notifications",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		responses = @OpenApiResponse(status = "204")
+	)
+	public void delete(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		this.services.notifications().delete(principal.username(), this.require(ctx, principal).id());
+		ctx.status(204);
+	}
+	
+	@OpenApi(
+		summary = "Send the events of a mail notification with sample values to the caller",
+		operationId = "testNotification",
+		path = "/api/notifications/{id}/test",
+		methods = HttpMethod.POST,
+		tags = "Notifications",
+		pathParams = @OpenApiParam(name = "id", required = true),
+		responses = @OpenApiResponse(status = "204")
+	)
+	public void test(@NonNull Context ctx) throws Exception {
+		Principal principal = this.principal(ctx);
+		this.services.notifications().test(principal, this.require(ctx, principal));
+		ctx.status(204);
 	}
 }

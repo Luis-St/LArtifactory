@@ -1,6 +1,5 @@
 package net.luis.artifactory.notification;
 
-import net.luis.artifactory.database.entity.MailNotificationEntity;
 import net.luis.artifactory.mail.Mail;
 import net.luis.artifactory.repository.*;
 import org.junit.jupiter.api.Test;
@@ -11,7 +10,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Renders the mails about events and checks which events a user chose.<br>
+ * Renders the mails about events.<br>
  */
 class NotificationMailsTest {
 	
@@ -51,17 +50,5 @@ class NotificationMailsTest {
 		assertTrue(mail.text().contains("And 20 more."), mail.text());
 		entries.add(entry(WebhookEvent.of(WebhookService.PACKAGE_DELETED, "libs", "x@1"), null));
 		assertEquals("121 new events on LArtifactory", new NotificationMails(null).events("jane", entries).subject());
-	}
-	
-	@Test
-	void choosesByEventRepositoryAndActor() {
-		MailNotificationEntity some = new MailNotificationEntity("jane", "artifact.published,repository.created", "libs", false);
-		WebhookEvent published = WebhookEvent.of(WebhookService.ARTIFACT_PUBLISHED, "libs", "a");
-		assertTrue(NotificationService.chosen(some, published, "bob"));
-		assertFalse(NotificationService.chosen(some, published, "jane"), "own change");
-		assertFalse(NotificationService.chosen(some, WebhookEvent.of(WebhookService.ARTIFACT_PUBLISHED, "other", "a"), "bob"));
-		assertFalse(NotificationService.chosen(some, WebhookEvent.of(WebhookService.ARTIFACT_DELETED, "libs", "a"), "bob"));
-		assertTrue(NotificationService.chosen(some, WebhookEvent.of(WebhookService.REPOSITORY_CREATED, "new", "maven"), "bob"));
-		assertTrue(NotificationService.chosen(new MailNotificationEntity("jane", "artifact.published", null, true), published, "jane"));
 	}
 }

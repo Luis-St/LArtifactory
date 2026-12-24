@@ -84,6 +84,7 @@ export const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 		label: 'Personal',
 		items: [
 			{id: 'tokens', label: 'Access tokens', icon: 'tokens', user: true},
+			{id: 'notifications', label: 'Notifications', icon: 'bell', user: true},
 			{id: 'account', label: 'Account', icon: 'account', user: true},
 		],
 	},

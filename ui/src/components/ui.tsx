@@ -174,7 +174,7 @@ export function Stat({label, value, hint}: { label: string; value: ReactNode; hi
 	);
 }
 
-export function Modal({title, onClose, children, footer, wide, size = wide ? 'wide' : 'default'}: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; size?: 'default' | 'wide' | 'full' }) {
+export function Modal({title, onClose, children, footer, wide, size = wide ? 'wide' : 'default', className}: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; size?: 'default' | 'wide' | 'full'; className?: string }) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	useEffect(() => {
 		dialog.current?.showModal();
@@ -182,7 +182,7 @@ export function Modal({title, onClose, children, footer, wide, size = wide ? 'wi
 		dialog.current?.querySelector<HTMLElement>('.modal-body :is(input, select, textarea):not(:disabled)')?.focus();
 	}, []);
 	return (
-		<dialog ref={dialog} className={`modal${size === 'default' ? '' : ` modal-${size}`}`} onCancel={event => {
+		<dialog ref={dialog} className={`modal${size === 'default' ? '' : ` modal-${size}`}${className ? ` ${className}` : ''}`} onCancel={event => {
 			event.preventDefault();
 			// React passes the cancel of a dialog inside of this one on, only the inner one is meant
 			if (event.target === dialog.current) {

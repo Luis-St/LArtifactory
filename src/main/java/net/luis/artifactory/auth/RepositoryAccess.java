@@ -33,6 +33,23 @@ public final class RepositoryAccess {
 		this.restricted = restricted.stream().filter(grant -> effective == null || !effective.includes(grant.level())).toList();
 	}
 
+	private RepositoryAccess(@NonNull RepositoryEntity repository, @NonNull AccessPattern pattern) {
+		this.repository = repository;
+		this.type = Objects.requireNonNull(RepositoryType.byId(repository.type()), "Repository type must be known");
+		this.principal = null;
+		this.level = null;
+		this.restricted = List.of(new Restricted(pattern, AccessLevel.READ));
+	}
+
+	/**
+	 * Read access to nothing but what the pattern matches, even in a public repository, to select content the way a grant does.<br>
+	 */
+	@NonNull
+	public static RepositoryAccess restrictedTo(@NonNull RepositoryEntity repository, @NonNull String pattern) {
+		RepositoryType type = Objects.requireNonNull(RepositoryType.byId(repository.type()), "Repository type must be known");
+		return new RepositoryAccess(repository, AccessPattern.compile(type, pattern));
+	}
+
 	@NonNull
 	private static AccessLevel max(@Nullable AccessLevel first, @NonNull AccessLevel second) {
 		return first == null || second.includes(first) ? second : first;

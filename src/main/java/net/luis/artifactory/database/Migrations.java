@@ -519,7 +519,31 @@ public final class Migrations {
 			.column(NOTIFICATION_REPOSITORIES, SqlTypes.TEXT)
 			.column(NOTIFICATION_OWN_CHANGES, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
 			.primaryKey(NOTIFICATION_USERNAME)
-		), (builder, _) -> builder.dropTable(MAIL_NOTIFICATIONS))
+		), (builder, _) -> builder.dropTable(MAIL_NOTIFICATIONS)),
+		migration(Version.of(2, 17, 0), "Several mail notifications per user with conditions", (builder, _) -> {
+			// The single choice per user was never part of a release, there is nothing to convert
+			builder.dropTable(MAIL_NOTIFICATIONS);
+			builder.createTable(MAIL_NOTIFICATIONS, table -> table
+				.column(NOTIFICATION_ID, SqlTypes.STRING.configure(SqlParameter.length(36)), SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_USERNAME, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_NAME, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_ACTIVE, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_EVENTS, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_REPOSITORIES, SqlTypes.TEXT)
+				.column(NOTIFICATION_OWN_CHANGES, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_CREATED_AT, SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), SqlMigrationColumnBuilder::notNull)
+				.primaryKey(NOTIFICATION_ID)
+			);
+		}, (builder, _) -> {
+			builder.dropTable(MAIL_NOTIFICATIONS);
+			builder.createTable(MAIL_NOTIFICATIONS, table -> table
+				.column(NOTIFICATION_USERNAME, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_EVENTS, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+				.column(NOTIFICATION_REPOSITORIES, SqlTypes.TEXT)
+				.column(NOTIFICATION_OWN_CHANGES, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+				.primaryKey(NOTIFICATION_USERNAME)
+			);
+		})
 	);
 	
 	private Migrations() {}
