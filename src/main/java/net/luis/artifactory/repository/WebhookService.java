@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 
 import static net.luis.artifactory.database.Tables.*;
 
@@ -60,6 +61,7 @@ public class WebhookService {
 	private final HttpClient httpClient;
 	private final ExecutorService executor;
 	
+	private final List<Consumer<WebhookEvent>> listeners = new CopyOnWriteArrayList<>();
 	private volatile List<WebhookEntity> activeCache = List.of();
 	private volatile long cacheExpiry;
 	
@@ -216,10 +218,24 @@ public class WebhookService {
 	}
 	
 	/**
-	 * Dispatches an event to every matching active webhook. Never throws: any failure is logged and swallowed so the
+	 * Calls the listener with every event on the thread that dispatches it, whether a webhook receives it or not. The listener must not block.<br>
+	 */
+	public void onEvent(@NonNull Consumer<WebhookEvent> listener) {
+		this.listeners.add(Objects.requireNonNull(listener, "Listener must not be null"));
+	}
+	
+	/**
+	 * Dispatches an event to every matching active webhook and to the listeners. Never throws: any failure is logged and swallowed so the
 	 * triggering request is unaffected.<br>
 	 */
 	public void dispatch(@NonNull WebhookEvent event) {
+		for (Consumer<WebhookEvent> listener : this.listeners) {
+			try {
+				listener.accept(event);
+			} catch (Exception e) {
+				LOGGER.warn("A listener failed for event {} of repository {}", event.type(), event.repository(), e);
+			}
+		}
 		try {
 			Instant timestamp = Instant.now();
 			for (WebhookEntity webhook : this.activeWebhooks()) {

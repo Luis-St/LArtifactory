@@ -148,7 +148,7 @@ public class UserService {
 	}
 	
 	/**
-	 * Deletes a user with its tokens, sessions, grants, group memberships, email address and two-factor settings.<br>
+	 * Deletes a user with its tokens, sessions, grants, group memberships, email address and two-factor settings and mail notifications.<br>
 	 *
 	 * @return The ids of the deleted tokens
 	 */
@@ -163,6 +163,7 @@ public class UserService {
 			transaction.from(SESSIONS).delete().where(Sql.equalTo(SESSION_USERNAME, username)).execute();
 			transaction.from(GRANTS).delete().where(SqlCondition.allOf(Sql.equalTo(GRANT_SUBJECT_TYPE, GrantEntity.USER), Sql.equalTo(GRANT_SUBJECT, username))).execute();
 			transaction.from(GROUP_MEMBERS).delete().where(Sql.equalTo(MEMBER_USERNAME, username)).execute();
+			transaction.from(MAIL_NOTIFICATIONS).delete().where(Sql.equalTo(NOTIFICATION_USERNAME, username)).execute();
 			transaction.from(USER_SECURITY).delete().where(Sql.equalTo(SECURITY_USERNAME, username)).execute();
 			for (TokenEntity token : tokens) {
 				transaction.from(SESSIONS).delete().where(Sql.equalTo(SESSION_TOKEN_ID, token.id())).execute();

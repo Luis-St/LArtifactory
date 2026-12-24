@@ -5031,6 +5031,12 @@ span.upload-error {
 	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 
+.notification-repositories {
+	max-height: 240px;
+	margin-top: 8px;
+	overflow-y: auto;
+}
+
 .job-interval .input-number {
 	width: 80px;
 }

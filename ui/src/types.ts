@@ -186,6 +186,19 @@ export interface MfaChallenge {
 	expiresAt: string;
 }
 
+/** The events the user gets a mail about. */
+export interface NotificationSettings {
+	/** The events the permissions of the user allow. */
+	availableEvents: string[];
+	events: string[];
+	/** Null for every repository the user can read. */
+	repositories: string[] | null;
+	ownChanges: boolean;
+	/** The verified address the mails are sent to, null if none is set. */
+	email: string | null;
+	mailAvailable: boolean;
+}
+
 export interface AccountSecurity {
 	email: string | null;
 	totpEnabled: boolean;

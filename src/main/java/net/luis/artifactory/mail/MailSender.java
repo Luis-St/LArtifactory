@@ -3,7 +3,7 @@ package net.luis.artifactory.mail;
 import org.jspecify.annotations.NonNull;
 
 /**
- * Sends mails, used for two-factor codes, email verification and password recovery.<br>
+ * Sends mails, used for two-factor codes, email verification, password recovery and notifications.<br>
  */
 public interface MailSender {
 	

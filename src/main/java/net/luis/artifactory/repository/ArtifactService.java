@@ -180,9 +180,9 @@ public class ArtifactService {
 	/**
 	 * Notifies the webhooks and records the change in the audit log once the transaction was committed.<br>
 	 */
-	private void changed(@NonNull UnitOfWork work, @NonNull String event, @NonNull String action, @NonNull String repository, @NonNull String target, @Nullable String actor) {
+	private void changed(@NonNull UnitOfWork work, @NonNull String event, @NonNull String action, @NonNull String repository, @NonNull String target, @Nullable String packageName, @Nullable String actor) {
 		work.afterCommit(() -> {
-			this.webhooks.dispatch(WebhookEvent.of(event, repository, target).with("actor", actor));
+			this.webhooks.dispatch(WebhookEvent.of(event, repository, target).about(packageName).with("actor", actor));
 			this.audit.record(actor, action, repository, target, null, null);
 		});
 	}
@@ -479,7 +479,7 @@ public class ArtifactService {
 			work.removed(List.of(previous));
 		}
 		if (notify) {
-			this.changed(work, WebhookService.ARTIFACT_PUBLISHED, AuditService.ARTIFACT_PUBLISH, repository, path, createdBy);
+			this.changed(work, WebhookService.ARTIFACT_PUBLISHED, AuditService.ARTIFACT_PUBLISH, repository, path, packageName, createdBy);
 		}
 		return file;
 	}
@@ -495,7 +495,7 @@ public class ArtifactService {
 		}
 		work.sql().from(FILES).delete().where(fileCondition(repository, path)).execute();
 		work.removed(List.of(file));
-		this.changed(work, WebhookService.ARTIFACT_DELETED, AuditService.ARTIFACT_DELETE, repository, path, null);
+		this.changed(work, WebhookService.ARTIFACT_DELETED, AuditService.ARTIFACT_DELETE, repository, path, file.packageName(), null);
 		return true;
 	}
 	
@@ -527,7 +527,10 @@ public class ArtifactService {
 		}
 		work.removed(files);
 		if (!files.isEmpty()) {
-			this.changed(work, WebhookService.ARTIFACT_DELETED, AuditService.ARTIFACT_DELETE, repository, prefix, null);
+			// A folder with the files of several packages belongs to none of them
+			String packageName = files.getFirst().packageName();
+			boolean shared = files.stream().allMatch(file -> Objects.equals(file.packageName(), packageName));
+			this.changed(work, WebhookService.ARTIFACT_DELETED, AuditService.ARTIFACT_DELETE, repository, prefix, shared ? packageName : null, null);
 		}
 		return files;
 	}
@@ -537,7 +540,7 @@ public class ArtifactService {
 		work.sql().from(FILES).delete().where(versionCondition(repository, packageName, version)).execute();
 		work.removed(files);
 		if (!files.isEmpty()) {
-			this.changed(work, WebhookService.ARTIFACT_DELETED, AuditService.ARTIFACT_DELETE, repository, packageName + "@" + version, null);
+			this.changed(work, WebhookService.ARTIFACT_DELETED, AuditService.ARTIFACT_DELETE, repository, packageName + "@" + version, packageName, null);
 		}
 		return files.size();
 	}

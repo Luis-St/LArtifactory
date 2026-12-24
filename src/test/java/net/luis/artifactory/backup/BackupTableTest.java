@@ -21,7 +21,7 @@ class BackupTableTest {
 	void fullBackupsCarryTheInstanceAndRepositoriesOnlyTheirOwnRows() {
 		BackupOptions none = new BackupOptions(false, false, false, false);
 		List<String> full = tables(true, none);
-		assertTrue(full.containsAll(List.of("users", "tokens", "user_groups", "instance_settings", "webhooks", "access_grants", "files")));
+		assertTrue(full.containsAll(List.of("users", "mail_notifications", "tokens", "user_groups", "instance_settings", "webhooks", "access_grants", "files")));
 		assertFalse(full.contains("audit_log"));
 		assertFalse(full.contains("download_stats"));
 		assertFalse(full.contains("remote_metadata"));

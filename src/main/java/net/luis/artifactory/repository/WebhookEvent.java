@@ -14,6 +14,7 @@ import java.util.Objects;
  * @param repository The repository the event relates to, null if not repository scoped
  * @param target What the event is about, e.g. the path of a file or {@code package@version}
  * @param details The details that are part of the standard payload, null if the event has none
+ * @param packageName The package of a file, only used to decide who may see the event and never part of a payload, null if there is none
  * @param values Further values that only a custom payload can include, e.g. the actor, so the standard payload stays what receivers know
  */
 public record WebhookEvent(
@@ -21,6 +22,7 @@ public record WebhookEvent(
 	@Nullable String repository,
 	@Nullable String target,
 	@Nullable ObjectNode details,
+	@Nullable String packageName,
 	@NonNull ObjectNode values
 ) {
 	
@@ -36,7 +38,15 @@ public record WebhookEvent(
 	
 	@NonNull
 	public static WebhookEvent of(@NonNull String type, @Nullable String repository, @Nullable String target, @Nullable ObjectNode details) {
-		return new WebhookEvent(type, repository, target, details, Json.object());
+		return new WebhookEvent(type, repository, target, details, null, Json.object());
+	}
+	
+	/**
+	 * Returns the event with the package of the file it is about.<br>
+	 */
+	@NonNull
+	public WebhookEvent about(@Nullable String packageName) {
+		return new WebhookEvent(this.type, this.repository, this.target, this.details, packageName, this.values);
 	}
 	
 	/**

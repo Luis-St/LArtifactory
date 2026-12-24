@@ -512,7 +512,14 @@ public final class Migrations {
 			builder.dropTable(BLOB_CATALOGS);
 		}),
 		migration(Version.of(2, 14, 0), "Custom payloads of webhooks", (builder, _) -> builder.addColumn(WEBHOOK_PAYLOADS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PAYLOADS)),
-		migration(Version.of(2, 15, 0), "Paths of webhooks per event", (builder, _) -> builder.addColumn(WEBHOOK_PATHS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PATHS))
+		migration(Version.of(2, 15, 0), "Paths of webhooks per event", (builder, _) -> builder.addColumn(WEBHOOK_PATHS, SqlTypes.TEXT), (builder, _) -> builder.dropColumn(WEBHOOK_PATHS)),
+		migration(Version.of(2, 16, 0), "Mail notifications of users", (builder, _) -> builder.createTable(MAIL_NOTIFICATIONS, table -> table
+			.column(NOTIFICATION_USERNAME, SqlTypes.STRING.configure(SqlParameter.length(128)), SqlMigrationColumnBuilder::notNull)
+			.column(NOTIFICATION_EVENTS, SqlTypes.TEXT, SqlMigrationColumnBuilder::notNull)
+			.column(NOTIFICATION_REPOSITORIES, SqlTypes.TEXT)
+			.column(NOTIFICATION_OWN_CHANGES, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
+			.primaryKey(NOTIFICATION_USERNAME)
+		), (builder, _) -> builder.dropTable(MAIL_NOTIFICATIONS))
 	);
 	
 	private Migrations() {}

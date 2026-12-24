@@ -19,7 +19,7 @@ type Dialog =
 /**
  * The security settings of the own account: password, email address, two-factor authentication and recovery codes.
  */
-export function SecurityCard({username, signedInWithToken}: { username: string; signedInWithToken: boolean }) {
+export function SecurityCard({username, signedInWithToken, onChanged}: { username: string; signedInWithToken: boolean; onChanged: () => void }) {
 	const {notify} = useSession();
 	const security = useAsync(() => (signedInWithToken ? Promise.resolve(null) : api.accountSecurity()), [signedInWithToken]);
 	const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -29,6 +29,7 @@ export function SecurityCard({username, signedInWithToken}: { username: string; 
 	// Enabling the first factor returns the recovery codes, they are shown once
 	const finish = (codes: string[] | null | void, message: string) => {
 		security.reload();
+		onChanged();
 		notify(message);
 		setDialog(codes ? {kind: 'codes', codes} : null);
 	};

@@ -32,6 +32,7 @@ public record BackupTable(@NonNull String name, @Nullable String repositoryColum
 	public static final List<BackupTable> ALL = List.of(
 		instance("users"),
 		instance("user_security"),
+		instance("mail_notifications"),
 		instance("tokens"),
 		instance("token_meta"),
 		instance("user_groups"),

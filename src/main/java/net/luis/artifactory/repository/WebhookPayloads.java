@@ -130,7 +130,7 @@ public final class WebhookPayloads {
 				values.set(name, sample);
 			}
 		});
-		return new WebhookEvent(event, repository == null ? samples.get("repository").asString() : repository, samples.get("target").asString(), (ObjectNode) samples.get("details"), values);
+		return new WebhookEvent(event, repository == null ? samples.get("repository").asString() : repository, samples.get("target").asString(), (ObjectNode) samples.get("details"), null, values);
 	}
 	//endregion
 	

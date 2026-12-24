@@ -279,6 +279,62 @@
         }
       }
     },
+    "/api/account/notifications" : {
+      "get" : {
+        "tags" : [ "Account" ],
+        "summary" : "Get the mail notifications of the caller and the events its permissions allow",
+        "operationId" : "getNotificationSettings",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationSettingsResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put" : {
+        "tags" : [ "Account" ],
+        "summary" : "Replace the mail notifications of the caller",
+        "description" : "Events the caller has no permission for are rejected. The permissions are checked again for every mail",
+        "operationId" : "updateNotificationSettings",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/NotificationSettingsRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationSettingsResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Bad Request",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/security" : {
       "get" : {
         "tags" : [ "Account" ],
@@ -5226,6 +5282,26 @@
           }
         }
       },
+      "NotificationSettingsRequest" : {
+        "type" : "object",
+        "properties" : {
+          "events" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "ownChanges" : {
+            "type" : "boolean"
+          }
+        }
+      },
       "PasswordConfirmRequest" : {
         "type" : "object",
         "properties" : {
@@ -5924,6 +6000,39 @@
           }
         },
         "required" : [ "mfaRequired" ]
+      },
+      "NotificationSettingsResponse" : {
+        "type" : "object",
+        "properties" : {
+          "availableEvents" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "events" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "ownChanges" : {
+            "type" : "boolean"
+          },
+          "email" : {
+            "type" : "string"
+          },
+          "mailAvailable" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "ownChanges", "mailAvailable" ]
       },
       "PackageDetailResponse" : {
         "type" : "object",

@@ -5,6 +5,7 @@ import net.luis.artifactory.backup.BackupService;
 import net.luis.artifactory.config.ServerConfig;
 import net.luis.artifactory.http.BodyReader;
 import net.luis.artifactory.integrity.IntegrityService;
+import net.luis.artifactory.notification.NotificationService;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.scheduler.JobScheduler;
 import net.luis.artifactory.settings.RepositorySettingsService;
@@ -33,6 +34,7 @@ public record Services(
 	@NonNull BodyReader bodies,
 	@NonNull AuditService audit,
 	@NonNull WebhookService webhooks,
+	@NonNull NotificationService notifications,
 	@NonNull ProxyService proxy,
 	@NonNull SettingsService settings,
 	@NonNull RepositorySettingsService repositorySettings,
@@ -64,6 +66,7 @@ public record Services(
 		Objects.requireNonNull(bodies, "Body reader must not be null");
 		Objects.requireNonNull(audit, "Audit service must not be null");
 		Objects.requireNonNull(webhooks, "Webhook service must not be null");
+		Objects.requireNonNull(notifications, "Notification service must not be null");
 		Objects.requireNonNull(proxy, "Proxy service must not be null");
 		Objects.requireNonNull(settings, "Settings service must not be null");
 		Objects.requireNonNull(repositorySettings, "Repository settings service must not be null");

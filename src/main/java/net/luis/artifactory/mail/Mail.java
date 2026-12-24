@@ -74,6 +74,22 @@ public record Mail(
 
 	private record Notice(@NonNull String text) implements Block {}
 
+	private record Items(@NonNull String title, @NonNull List<Item> items) implements Block {}
+
+	/**
+	 * An entry of a list.<br>
+	 *
+	 * @param text What the entry is about, e.g. the path of a file
+	 * @param detail Further information shown below, empty for none
+	 */
+	public record Item(@NonNull String text, @NonNull String detail) {
+
+		public Item {
+			Objects.requireNonNull(text, "Text must not be null");
+			Objects.requireNonNull(detail, "Detail must not be null");
+		}
+	}
+
 	public static final class Builder {
 
 		private final String subject;
@@ -140,6 +156,15 @@ public record Mail(
 			return this;
 		}
 
+		/**
+		 * A list with a title, e.g. the files that were published.<br>
+		 */
+		@NonNull
+		public Builder items(@NonNull String title, @NonNull List<Item> items) {
+			this.blocks.add(new Items(Objects.requireNonNull(title, "Title must not be null"), List.copyOf(items)));
+			return this;
+		}
+
 		@NonNull
 		public Mail build() {
 			return new Mail(this.subject, this.text(), this.html());
@@ -161,6 +186,15 @@ public record Mail(
 					case Code code -> builder.append("    ").append(code.code());
 					case Button button -> builder.append(button.label()).append(":\n").append(button.url());
 					case Notice notice -> builder.append(notice.text());
+					case Items items -> {
+						builder.append(items.title()).append(":");
+						for (Item item : items.items()) {
+							builder.append("\n- ").append(item.text());
+							if (!item.detail().isEmpty()) {
+								builder.append("\n  ").append(item.detail());
+							}
+						}
+					}
 				}
 				builder.append("\n\n");
 			}
@@ -186,6 +220,7 @@ public record Mail(
 					case Notice notice -> content.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:8px 0 16px;\"><tr>")
 						.append("<td style=\"background:#fcf2df;border-left:4px solid #e3a33b;border-radius:6px;padding:12px 16px;font-size:13px;line-height:20px;color:#7a4705;\">")
 						.append(escape(notice.text())).append("</td></tr></table>");
+					case Items items -> content.append(itemsHtml(items.title(), items.items()));
 				}
 			}
 			String logo = this.baseUrl == null
@@ -237,6 +272,22 @@ public record Mail(
 			return "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:4px 0 20px;\"><tr>"
 				+ "<td align=\"center\" bgcolor=\"#eef0ff\" style=\"background:#eef0ff;border:1px solid #d9dcfb;border-radius:10px;padding:18px 16px;font-family:" + MONO + ";" + size + "color:" + ACCENT + ";\">"
 				+ escape(code) + "</td></tr></table>";
+		}
+
+		@NonNull
+		private static String itemsHtml(@NonNull String title, @NonNull List<Item> items) {
+			StringBuilder builder = new StringBuilder("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:4px 0 20px;border:1px solid " + BORDER + ";border-radius:10px;\">")
+				.append("<tr><td bgcolor=\"").append(BACKGROUND).append("\" style=\"background:").append(BACKGROUND).append(";border-radius:10px 10px 0 0;padding:10px 16px;font-size:13px;line-height:20px;font-weight:600;color:").append(TEXT).append(";\">")
+				.append(escape(title)).append("</td></tr>");
+			for (Item item : items) {
+				builder.append("<tr><td style=\"border-top:1px solid ").append(BORDER).append(";padding:10px 16px;font-size:13px;line-height:20px;color:").append(TEXT).append(";word-break:break-word;overflow-wrap:anywhere;\">")
+					.append("<span style=\"font-family:").append(MONO).append(";\">").append(escape(item.text())).append("</span>");
+				if (!item.detail().isEmpty()) {
+					builder.append("<br><span style=\"color:").append(MUTED).append(";\">").append(escape(item.detail())).append("</span>");
+				}
+				builder.append("</td></tr>");
+			}
+			return builder.append("</table>").toString();
 		}
 
 		@NonNull

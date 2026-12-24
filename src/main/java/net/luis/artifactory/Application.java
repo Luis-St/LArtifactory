@@ -24,6 +24,7 @@ import net.luis.artifactory.http.*;
 import net.luis.artifactory.integrity.IntegrityService;
 import net.luis.artifactory.mail.MailSender;
 import net.luis.artifactory.mail.SmtpMailSender;
+import net.luis.artifactory.notification.NotificationService;
 import net.luis.artifactory.repository.*;
 import net.luis.artifactory.retention.OciUntaggedCleanupJob;
 import net.luis.artifactory.retention.RetentionJobs;
@@ -154,6 +155,8 @@ public class Application {
 		IntegrityService integrity = new IntegrityService(database, artifactService, packageService, repositoryService, proxyService, auditService, webhookService, settings, repositorySettings);
 		VulnerabilityService vulnerabilities = new VulnerabilityService(database, settings, repositorySettings, packageService, artifactService, repositoryService, webhookService, scheduler);
 		SigningKeys signingKeys = new SigningKeys(serverConfig);
+		NotificationService notifications = new NotificationService(database, mail, userService, authService, repositoryService, settings, serverConfig.baseUrl());
+		webhookService.onEvent(notifications::accept);
 		BackupService backups = new BackupService(serverConfig, database, artifactService, repositoryService, pepper, signingKeys, settings, authService, auditService, storage, webhookService);
 		Services services = new Services(
 			serverConfig,
@@ -169,6 +172,7 @@ public class Application {
 			new BodyReader(Math.min(serverConfig.maxBufferedUploadSize(), serverConfig.maxUploadSize() * 2), Runtime.getRuntime().maxMemory()),
 			auditService,
 			webhookService,
+			notifications,
 			proxyService,
 			settings,
 			repositorySettings,
@@ -199,6 +203,7 @@ public class Application {
 		Javalin app = createApp(services, databaseProvider, dispatcher).start(serverConfig.port());
 		LOGGER.info("LArtifactory started on port {}", app.port());
 		services.scheduler().start();
+		notifications.start();
 		// The test results of the locations are kept in memory, a remote location gets its marker checked by its test, an unreachable server only delays its own result
 		Thread.ofVirtual().name("storage-test").start(storage::testAll);
 		storageMigrations.resumeInterrupted();
@@ -264,6 +269,7 @@ public class Application {
 		var userAdminHandler = new UserAdminHandler(services);
 		var groupAdminHandler = new GroupAdminHandler(services);
 		var accountHandler = new AccountHandler(services);
+		var notificationHandler = new NotificationHandler(services);
 		var auditAdminHandler = new AuditAdminHandler(services);
 		var webhookAdminHandler = new WebhookAdminHandler(services);
 		var settingsAdminHandler = new SettingsAdminHandler(services);
@@ -492,6 +498,8 @@ public class Application {
 			config.routes.post("/api/tokens", userAdminHandler::createToken);
 			config.routes.delete("/api/tokens/{id}", userAdminHandler::deleteToken);
 			config.routes.get("/api/audit", auditAdminHandler::list);
+			config.routes.get("/api/account/notifications", notificationHandler::get);
+			config.routes.put("/api/account/notifications", notificationHandler::update);
 			config.routes.get("/api/webhooks", webhookAdminHandler::list);
 			config.routes.post("/api/webhooks", webhookAdminHandler::create);
 			config.routes.get("/api/webhooks/events", webhookAdminHandler::events);
@@ -566,6 +574,8 @@ public class Application {
 			// Downloads counted since the last flush would otherwise be lost
 			this.services.downloads().flush();
 			this.services.webhooks().close();
+			// The collected events only live in memory
+			this.services.notifications().close();
 			this.services.storage().close();
 			try {
 				this.databaseProvider.close();

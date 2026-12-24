@@ -35,7 +35,7 @@ All configuration is read from environment variables:
 | `ARTIFACTORY_DEBIAN_ARCHITECTURES`         | `amd64,arm64,armhf,i386,ppc64el,riscv64,s390x` | Architectures every Debian distribution has an index for                                   |
 | `ARTIFACTORY_MAVEN_SIGNING_KEY`            | generated into `<storage>`                     | Armored OpenPGP secret key or the path of a file, signs Maven artifacts, see [Signatures](#signatures) |
 | `ARTIFACTORY_MAVEN_SIGNING_PASSPHRASE`     |                                                | Passphrase of `ARTIFACTORY_MAVEN_SIGNING_KEY` if it is protected                           |
-| `ARTIFACTORY_SMTP_HOST`                    | mail disabled                                  | SMTP server for codes, email verification and password recovery                            |
+| `ARTIFACTORY_SMTP_HOST`                    | mail disabled                                  | SMTP server for codes, email verification, password recovery and notifications             |
 | `ARTIFACTORY_SMTP_PORT`                    | default port of the security mode              | `587` for `STARTTLS`, `465` for `IMPLICIT_TLS`, `25` for `PLAINTEXT`                       |
 | `ARTIFACTORY_SMTP_SECURITY`                | `STARTTLS`                                     | `STARTTLS` (required, not opportunistic), `IMPLICIT_TLS` or `PLAINTEXT`                    |
 | `ARTIFACTORY_SMTP_USERNAME`                |                                                | SMTP user, no authentication without it                                                    |
@@ -119,6 +119,7 @@ All values of a request are validated before any is written, a request with one 
 | `backup.include-audit`      | `true`                                     | Scheduled full backups carry the audit log                                         |
 | `backup.include-statistics` | `true`                                     | Scheduled backups carry the download statistics                                    |
 | `backup.include-cache`      | `false`                                    | Scheduled backups carry the cached content of remote repositories                  |
+| `notifications.mail.delay`  | `5`                                        | Minutes events are collected for one mail, see [Mail notifications](#mail-notifications) |
 
 Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
 
@@ -1397,6 +1398,7 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `POST`                 | `/api/account/mfa/email/code`                 | Send a code by email that confirms a change of the account security                       |
 | `POST`                 | `/api/account/mfa/{method}/disable`           | Turn off `totp` or `email`                                                                |
 | `POST`                 | `/api/account/mfa/recovery-codes`             | Replace the recovery codes                                                                |
+| `GET` `PUT`            | `/api/account/notifications`                  | The mail notifications of the caller and the events its permissions allow                 |
 | `GET` `POST`           | `/api/password-reset`                         | Whether recovery is available / request a reset mail (`/check`, `/complete`)              |
 | `GET` `POST`           | `/api/repositories`                           | List / create repositories                                                                |
 | `GET` `PATCH` `DELETE` | `/api/repositories/{name}`                    | Get / update / delete a repository                                                        |
@@ -1514,6 +1516,33 @@ The audit log records administrative actions (repositories, users, groups and th
 failed logins and the start of a lockout, and artifacts published or deleted through the package protocols.
 Locked out attempts are not recorded one by one, because a flood of attempts would otherwise flood the table.
 Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the maintenance job.
+
+### Mail notifications
+
+Every user chooses on the account page which events it gets a mail about, `GET` and `PUT /api/account/notifications` do the same.
+The mails go to the verified email address in the layout of the account mails, so they need a configured mail server,
+and a user without an address gets none.
+Nothing is chosen by default, because a mail nobody asked for is noise.
+
+The events are those of the [webhooks](#webhooks), and which of them a user can choose depends on its permissions:
+
+| Events | Available to |
+| --- | --- |
+| `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `vulnerability.found` | Users that can read at least a part of a repository |
+| `repository.created`, `repository.deleted`, `integrity.problem` | Administrators |
+
+- The permissions are checked again when a mail is created, so a user that lost access gets no further mail without changing its settings.
+  A grant with a pattern only covers the events of the packages or paths it matches,
+  and the source of a promoted version is only named to users that can read that repository.
+- The events can be limited to selected repositories.
+  `repository.created` ignores that choice, because a new repository can not be selected before it exists.
+- Changes of the user itself are left out unless it includes them, because it already knows about them.
+- Events are collected for `notifications.mail.delay` minutes after the first one and sent as one mail per user,
+  because publishing a single version often stores several files.
+  A mail lists at most 100 events and counts the others.
+- Collected events only live in memory and are sent when the server stops, so only a crash loses them.
+  At most 10000 events are collected at once and further ones are logged as missing, because the memory would otherwise grow without a limit.
+  A mail that can not be sent is tried three times and then logged.
 
 ### Webhooks
 
@@ -1716,7 +1745,7 @@ The archive and the rows written next to it are only readable by the owner of th
 Files the integrity check reports as missing or damaged are listed as warnings of the export, because an import skips damaged content and the damage would otherwise only show on the restored server.
 A file deleted after the snapshot would release its blob, so the export holds the deletion of blobs until it is written, and the next maintenance run removes what was kept meanwhile.
 
-A full backup holds the repositories with their settings, members, upstream configuration and content, the users with their two-factor secrets and recovery codes,
+A full backup holds the repositories with their settings, members, upstream configuration and content, the users with their two-factor secrets, recovery codes and mail notifications,
 the groups, the grants, the token hashes, the webhooks with their signing secrets, the runtime settings and the trusted keys.
 It also holds the password pepper and the generated Debian and Maven signing keys, because the restored password hashes, recovery codes and two-factor secrets only verify with the pepper,
 and clients that trust the signing keys would reject indexes and signatures of a new key.
