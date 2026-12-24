@@ -45,6 +45,7 @@ public class NotificationService {
 	private static final Duration TICK = Duration.ofSeconds(5);
 	private static final Duration TEST_COOLDOWN = Duration.ofSeconds(15);
 	private static final int MAX_NAME_LENGTH = 128;
+	private static final int MAX_DESCRIPTION_LENGTH = 500;
 	private static final int MAX_PER_USER = 50;
 	private static final int MAX_PENDING = 10_000;
 	private static final int MAX_ATTEMPTS = 3;
@@ -91,9 +92,9 @@ public class NotificationService {
 	}
 	
 	@NonNull
-	public List<String> readableRepositories(@NonNull Principal principal) throws SqlException {
+	public List<RepositoryEntity> readableRepositories(@NonNull Principal principal) throws SqlException {
 		AccessResolver resolver = this.auth.resolver(principal);
-		return this.repositories.list().stream().filter(repository -> resolver.access(repository).allowsAny(AccessLevel.READ)).map(RepositoryEntity::name).toList();
+		return this.repositories.list().stream().filter(repository -> resolver.access(repository).allowsAny(AccessLevel.READ)).toList();
 	}
 	
 	@NonNull
@@ -144,6 +145,8 @@ public class NotificationService {
 		MailNotificationEntity entity = this.validate(principal, request, previous.id(), previous.createdAt());
 		this.database.from(MAIL_NOTIFICATIONS).update()
 			.set(NOTIFICATION_NAME, entity.name())
+			.set(NOTIFICATION_DESCRIPTION, entity.description())
+			.set(NOTIFICATION_REPOSITORY_TYPES, entity.repositoryTypes())
 			.set(NOTIFICATION_ACTIVE, entity.active())
 			.set(NOTIFICATION_EVENTS, entity.events())
 			.set(NOTIFICATION_REPOSITORIES, entity.repositories())
@@ -166,6 +169,10 @@ public class NotificationService {
 		if (name.isEmpty() || name.length() > MAX_NAME_LENGTH) {
 			throw HttpError.badRequest("name must have between 1 and " + MAX_NAME_LENGTH + " characters");
 		}
+		String description = request.description() == null || request.description().isBlank() ? null : request.description().strip();
+		if (description != null && description.length() > MAX_DESCRIPTION_LENGTH) {
+			throw HttpError.badRequest("description must have at most " + MAX_DESCRIPTION_LENGTH + " characters");
+		}
 		if (request.events() == null || request.events().isEmpty()) {
 			throw HttpError.badRequest("Choose at least one event");
 		}
@@ -183,20 +190,27 @@ public class NotificationService {
 				throw HttpError.badRequest(Objects.requireNonNullElse(e.getMessage(), "Invalid event"));
 			}
 		}
-		List<String> repositories = request.repositories();
-		if (repositories != null) {
-			List<String> readable = this.readableRepositories(principal);
+		Set<String> repositories = new LinkedHashSet<>(Objects.requireNonNullElse(request.repositories(), List.of()));
+		Set<String> types = new LinkedHashSet<>(Objects.requireNonNullElse(request.repositoryTypes(), List.of()));
+		boolean all = request.repositories() == null && request.repositoryTypes() == null;
+		if (!all && repositories.isEmpty() && types.isEmpty()) {
+			throw HttpError.badRequest("Choose at least one repository or type, or null for all of them");
+		}
+		for (String type : types) {
+			if (RepositoryType.byId(type) == null) {
+				throw HttpError.badRequest("Unknown repository type: " + type);
+			}
+		}
+		if (!repositories.isEmpty()) {
+			List<String> readable = this.readableRepositories(principal).stream().map(RepositoryEntity::name).toList();
 			for (String repository : repositories) {
 				if (repository == null || !readable.contains(repository)) {
 					throw HttpError.badRequest("No such repository: " + repository);
 				}
 			}
-			if (repositories.isEmpty()) {
-				throw HttpError.badRequest("Choose at least one repository, or null for all of them");
-			}
 		}
 		return new MailNotificationEntity(id, principal.username(), name, request.active() == null || request.active(), Json.write(events.values()),
-			repositories == null ? null : String.join(",", new LinkedHashSet<>(repositories)), Boolean.TRUE.equals(request.ownChanges()), createdAt);
+			all ? null : String.join(",", repositories), Boolean.TRUE.equals(request.ownChanges()), createdAt, description, types.isEmpty() ? null : String.join(",", types));
 	}
 	
 	/**
@@ -214,8 +228,12 @@ public class NotificationService {
 		}
 		List<String> available = this.availableEvents(principal);
 		List<String> repositories = notification.repositoryList();
+		List<String> types = notification.repositoryTypeList();
+		// The samples name a repository the notification is about
+		String repository = !repositories.isEmpty() ? repositories.getFirst()
+			: this.readableRepositories(principal).stream().filter(entity -> types.contains(entity.type())).map(RepositoryEntity::name).findFirst().orElse(null);
 		List<NotificationMails.Entry> entries = NotificationRule.eventsOf(notification).stream().map(NotificationEvent::event).filter(available::contains)
-			.map(event -> WebhookPayloads.sample(event, repositories == null || repositories.isEmpty() ? null : repositories.getFirst()))
+			.map(event -> WebhookPayloads.sample(event, repository))
 			.map(event -> new NotificationMails.Entry(event, NotificationRule.text(event.values(), "actor"), NotificationRule.text(event.values(), "source"))).toList();
 		if (entries.isEmpty()) {
 			throw HttpError.badRequest("None of the events is available to you any more");

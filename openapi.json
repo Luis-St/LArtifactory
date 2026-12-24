@@ -5469,6 +5469,9 @@
           "name" : {
             "type" : "string"
           },
+          "description" : {
+            "type" : "string"
+          },
           "active" : {
             "type" : "boolean"
           },
@@ -5479,6 +5482,12 @@
             }
           },
           "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "repositoryTypes" : {
             "type" : "array",
             "items" : {
               "type" : "string"
@@ -6215,6 +6224,9 @@
           "name" : {
             "type" : "string"
           },
+          "description" : {
+            "type" : "string"
+          },
           "active" : {
             "type" : "boolean"
           },
@@ -6225,6 +6237,12 @@
             }
           },
           "repositories" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "repositoryTypes" : {
             "type" : "array",
             "items" : {
               "type" : "string"

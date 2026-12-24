@@ -1,21 +1,32 @@
 import {type FormEvent, type ReactNode, useRef, useState} from 'react';
 import {api} from '../api';
 import {useAsync} from '../hooks';
-import {type MailNotification, type NotificationEvent, type NotificationOptions, PATTERN_HINTS, type Repository, REPOSITORY_TYPES, SEVERITIES, sortRepositories} from '../types';
+import {type MailNotification, type NotificationEvent, type NotificationOptions, PATTERN_HINTS, type Repository, REPOSITORY_TYPES, type RepositoryType, SEVERITIES, sortRepositories} from '../types';
 import {eventDescription, eventLabel} from '../webhookTemplate';
 import {Icon} from './icons';
 import {Select} from './Select';
-import {Button, ConfirmDialog, ErrorBox, errorText, Field, Modal, Spinner, Toggle, TYPE_INFO} from './ui';
+import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Field, Modal, SearchField, Spinner, Toggle, TYPE_INFO, TypeBadge, TypeIcon} from './ui';
 import {BuilderPage} from './webhookDialog';
 import {Choice} from './webhookPayload';
 
 const GENERAL = 'general';
+const REPOSITORIES = 'repositories';
 const EVENTS = 'events';
 const REVIEW = 'review';
 
 const KINDS: Record<string, string> = {missing: 'Missing content', size: 'Wrong size', digest: 'Wrong digest'};
 
 const REPOSITORY_EVENTS = ['repository.created', 'repository.deleted'];
+
+export function allOfType(type: RepositoryType): string {
+	return `All ${TYPE_INFO[type].label}`;
+}
+
+/** The selected types and repositories in words, many single repositories are only counted. Empty if all repositories are included. */
+export function scopeTexts({repositories, repositoryTypes}: Pick<MailNotification, 'repositories' | 'repositoryTypes'>): string[] {
+	const names = repositories ?? [];
+	return [...(repositoryTypes ?? []).map(allOfType), ...(names.length > 3 ? [`${names.length} repositories`] : names)];
+}
 
 /** The conditions of an event in words, empty without any. */
 export function conditionTexts(event: NotificationEvent): string[] {
@@ -37,14 +48,17 @@ function eventProblem(event: NotificationEvent): string | undefined {
 }
 
 /**
- * Builds a mail notification step by step, or edits one when it is given: its name and repositories, its events, the conditions of every event and a review.
+ * Builds a mail notification step by step, or edits one when it is given: its name, its repositories, its events, the conditions of every event and a review.
  */
 export function NotificationDialog({notification, options, onClose, onSaved}: { notification?: MailNotification; options: NotificationOptions; onClose: () => void; onSaved: () => void }) {
 	const repositories = useAsync(() => api.repositories(), []);
 	const [step, setStep] = useState<string>(GENERAL);
 	const [visited, setVisited] = useState<string[]>([GENERAL]);
 	const [name, setName] = useState(notification?.name ?? '');
-	const [selected, setSelected] = useState<string[] | null>(notification?.repositories ?? null);
+	const [description, setDescription] = useState(notification?.description ?? '');
+	const [all, setAll] = useState(!notification || notification.repositories === null);
+	const [names, setNames] = useState<string[]>(notification?.repositories ?? []);
+	const [types, setTypes] = useState<RepositoryType[]>(notification?.repositoryTypes ?? []);
 	const [ownChanges, setOwnChanges] = useState(notification?.ownChanges ?? false);
 	const [events, setEvents] = useState<string[]>(notification?.events.map(event => event.event) ?? []);
 	// The conditions of an event that is unticked are kept until the dialog closes
@@ -54,19 +68,25 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 	const [error, setError] = useState<string>();
 	
 	const chosen = options.events.filter(event => events.includes(event));
-	const steps: string[] = [GENERAL, EVENTS, ...chosen, REVIEW];
+	const steps: string[] = [GENERAL, REPOSITORIES, EVENTS, ...chosen, REVIEW];
 	const position = steps.indexOf(step);
+	// A repository whose type is included as a whole does not have to be named
+	const single = names.filter(repository => !types.some(type => repositories.data?.find(entry => entry.name === repository)?.type === type));
+	const scope = {repositories: all ? null : single, repositoryTypes: all ? null : types};
 	const conditionsOf = (event: string): NotificationEvent => conditions[event] ?? {event};
 	const problemOf = (entry: string): string | undefined => {
 		if (entry === GENERAL) {
-			return !name.trim() ? 'Enter a name' : selected?.length === 0 ? 'Select at least one repository' : undefined;
+			return !name.trim() ? 'Enter a name' : undefined;
+		}
+		if (entry === REPOSITORIES) {
+			return !all && scopeTexts(scope).length === 0 ? 'Select at least one repository or type' : undefined;
 		}
 		if (entry === EVENTS) {
 			return chosen.length === 0 ? 'Select at least one event' : undefined;
 		}
 		return entry === REVIEW ? undefined : eventProblem(conditionsOf(entry));
 	};
-	const state = JSON.stringify([name, selected, ownChanges, chosen.map(event => [event, conditionTexts(conditionsOf(event))])]);
+	const state = JSON.stringify([name, description, all, names, types, ownChanges, chosen.map(event => [event, conditionTexts(conditionsOf(event))])]);
 	const initial = useRef(state);
 	const close = () => state === initial.current ? onClose() : setDiscarding(true);
 	
@@ -87,11 +107,6 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 		setError(undefined);
 		setEvents(current => current.includes(event) ? current.filter(entry => entry !== event) : [...current, event]);
 	};
-	const toggleRepository = (repository: string) => {
-		setError(undefined);
-		setSelected(current => current?.includes(repository) ? current.filter(entry => entry !== repository) : [...current ?? [], repository]);
-	};
-	
 	const save = async () => {
 		const invalid = steps.find(problemOf);
 		if (invalid) {
@@ -102,7 +117,7 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 		setBusy(true);
 		setError(undefined);
 		const body = {
-			name: name.trim(), active: notification?.active ?? true, repositories: selected, ownChanges,
+			name: name.trim(), description: description.trim() || null, active: notification?.active ?? true, ...scope, ownChanges,
 			events: chosen.map(event => ({...conditionsOf(event), pattern: conditionsOf(event).pattern?.trim() || null})),
 		};
 		try {
@@ -127,35 +142,42 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 		);
 	};
 	
-	const scope = selected === null ? 'All I can read' : selected.length === 1 ? selected[0] : `${selected.length} repositories`;
+	const scopeText = all ? 'All I can read' : scopeTexts(scope).join(', ') || 'None selected';
 	let page: ReactNode;
 	if (step === GENERAL) {
 		page = (
-			<BuilderPage title="General" description="The name of the notification and which repositories it is about">
+			<BuilderPage title="General" description="What the notification is called and whose changes it is about">
 				<Field label="Name" hint="Only shown in your list of notifications">
 					<input value={name} onChange={e => {
 						setError(undefined);
 						setName(e.target.value);
 					}} autoFocus placeholder="Critical vulnerabilities" maxLength={128}/>
 				</Field>
-				<Choice label="Repositories" value={selected === null ? 'all' : 'selected'} onChange={value => {
+				<Field label="Description" hint="Optional, what the notification is for">
+					<textarea value={description} onChange={e => setDescription(e.target.value)} rows={3} maxLength={500} placeholder="Tells the team when a release needs an update"/>
+				</Field>
+				<Toggle checked={ownChanges} onChange={setOwnChanges} label="Include my own changes" description="Also send a mail about what you published, deleted or changed yourself"/>
+			</BuilderPage>
+		);
+	} else if (step === REPOSITORIES) {
+		page = (
+			<BuilderPage title="Repositories" description="Which repositories the events come from">
+				<Choice label="Repositories" value={all ? 'all' : 'selected'} onChange={value => {
 					setError(undefined);
-					setSelected(value === 'all' ? null : notification?.repositories ?? []);
+					setAll(value === 'all');
 				}} options={[
 					{id: 'all', label: 'All repositories', description: 'Every repository you can read, also those you get access to later'},
-					{id: 'selected', label: 'Selected repositories', description: 'Only the repositories you pick below'},
+					{id: 'selected', label: 'Selected repositories', description: 'All repositories of a type, single repositories or both'},
 				]}/>
-				{selected !== null && (repositories.error ? <ErrorBox error={repositories.error} onRetry={repositories.reload}/> : !repositories.data ? <Spinner rows={2}/> : (
-					<div className="checkbox-list notification-repositories">
-						{sortRepositories(repositories.data).map(repository => (
-							<label key={repository.name}>
-								<input type="checkbox" checked={selected.includes(repository.name)} onChange={() => toggleRepository(repository.name)}/>
-								<span>{repository.name}</span>
-							</label>
-						))}
-					</div>
+				{!all && (repositories.error ? <ErrorBox error={repositories.error} onRetry={repositories.reload}/> : !repositories.data ? <Spinner/> : (
+					<RepositoryPicker repositories={repositories.data} names={names} types={types} onNames={next => {
+						setError(undefined);
+						setNames(next);
+					}} onTypes={next => {
+						setError(undefined);
+						setTypes(next);
+					}}/>
 				))}
-				<Toggle checked={ownChanges} onChange={setOwnChanges} label="Include my own changes" description="Also send a mail about what you published, deleted or changed yourself"/>
 			</BuilderPage>
 		);
 	} else if (step === EVENTS) {
@@ -178,10 +200,19 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 					<div className="builder-review-header"><h4>General</h4><Button small variant="ghost" type="button" onClick={() => go(GENERAL)}>Edit</Button></div>
 					<dl className="details">
 						<dt>Name</dt><dd className="break">{name.trim()}</dd>
-						<dt>Repositories</dt><dd className="break">{selected === null ? 'All I can read' : selected.join(', ')}</dd>
+						{description.trim() && <><dt>Description</dt><dd className="break">{description.trim()}</dd></>}
 						<dt>Own changes</dt><dd>{ownChanges ? 'Included' : 'Left out'}</dd>
 						<dt>Sent to</dt><dd className="break">{options.email ?? 'No email address yet'}</dd>
 					</dl>
+				</section>
+				<section className="builder-review">
+					<div className="builder-review-header"><h4>Repositories</h4><Button small variant="ghost" type="button" onClick={() => go(REPOSITORIES)}>Edit</Button></div>
+					<div className="notification-review-scope">
+						{all ? 'All repositories you can read' : <>
+							{types.map(type => <span key={type} className="cell-inline"><TypeBadge type={type}/>All repositories, also new ones</span>)}
+							{single.length > 0 && <span className="break">{single.join(', ')}</span>}
+						</>}
+					</div>
 				</section>
 				<section className="builder-review">
 					<div className="builder-review-header"><h4>{chosen.length === 1 ? '1 event' : `${chosen.length} events`}</h4><Button small variant="ghost" type="button" onClick={() => go(EVENTS)}>Edit</Button></div>
@@ -197,7 +228,7 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 			</BuilderPage>
 		);
 	} else {
-		page = <EventPage event={conditionsOf(step)} repositories={(repositories.data ?? []).filter(repository => selected === null || selected.includes(repository.name))} onChange={event => {
+		page = <EventPage event={conditionsOf(step)} repositories={(repositories.data ?? []).filter(repository => all || types.includes(repository.type) || names.includes(repository.name))} limited={!all} types={all ? [] : types} onChange={event => {
 			setError(undefined);
 			setConditions(current => ({...current, [step]: event}));
 		}}/>;
@@ -210,7 +241,8 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 				next();
 			}}>
 				<nav className="builder-steps" aria-label="Steps">
-					{stepButton(GENERAL, 'General', scope)}
+					{stepButton(GENERAL, 'General', name.trim() || 'Name and description')}
+					{stepButton(REPOSITORIES, 'Repositories', scopeText)}
 					{stepButton(EVENTS, 'Events', `${chosen.length} selected`)}
 					{chosen.map(event => stepButton(event, eventLabel(event), conditionTexts(conditionsOf(event)).join(' · ') || 'Always'))}
 					{stepButton(REVIEW, 'Review', notification ? 'Check and save' : 'Check and create')}
@@ -235,9 +267,11 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
  * The step of one event with the conditions its type has.
  *
  * @param repositories The repositories the notification is about, their types decide which examples of patterns are shown
+ * @param limited Whether the notification is limited to some repositories
+ * @param types The types that are included as a whole
  */
-function EventPage({event, repositories, onChange}: { event: NotificationEvent; repositories: Repository[]; onChange: (event: NotificationEvent) => void }) {
-	const types = REPOSITORY_TYPES.filter(type => repositories.some(repository => repository.type === type));
+function EventPage({event, repositories, limited, types: included, onChange}: { event: NotificationEvent; repositories: Repository[]; limited: boolean; types: RepositoryType[]; onChange: (event: NotificationEvent) => void }) {
+	const types = REPOSITORY_TYPES.filter(type => included.includes(type) || repositories.some(repository => repository.type === type));
 	return (
 		<BuilderPage title={eventLabel(event.event)} description={eventDescription(event.event)}>
 			{event.event === 'vulnerability.found' && (
@@ -275,8 +309,65 @@ function EventPage({event, repositories, onChange}: { event: NotificationEvent; 
 					])}
 				</dl>
 			)}
-			{event.event === 'repository.created' && <p className="muted small">A new repository can not be selected yet, so this event ignores the selected repositories.</p>}
+			{event.event === 'repository.created' && limited && (
+				<p className="muted small">{included.length > 0 ? `Only new repositories of the selected types are mailed: ${included.map(type => TYPE_INFO[type].label).join(', ')}.`
+					: 'A new repository can not be selected yet, so this event ignores the selected repositories.'}</p>
+			)}
 		</BuilderPage>
+	);
+}
+
+/**
+ * The repositories grouped by type. A type can be included as a whole, its repositories are then ticked and those created later are included as well.
+ */
+function RepositoryPicker({repositories, names, types, onNames, onTypes}: { repositories: Repository[]; names: string[]; types: RepositoryType[]; onNames: (names: string[]) => void; onTypes: (types: RepositoryType[]) => void }) {
+	const [search, setSearch] = useState('');
+	const term = search.trim().toLowerCase();
+	// Types without a repository come last, they can be included for the repositories to come
+	const groups = REPOSITORY_TYPES.map(type => {
+		const all = sortRepositories(repositories.filter(repository => repository.type === type));
+		const named = term === '' || TYPE_INFO[type].label.toLowerCase().includes(term);
+		return {type, total: all.length, named, shown: named ? all : all.filter(repository => `${repository.name} ${repository.description ?? ''}`.toLowerCase().includes(term))};
+	}).filter(group => group.named || group.shown.length > 0).sort((a, b) => Number(a.total === 0) - Number(b.total === 0));
+	const toggleName = (name: string) => onNames(names.includes(name) ? names.filter(entry => entry !== name) : [...names, name]);
+	const toggleType = (type: RepositoryType) => onTypes(types.includes(type) ? types.filter(entry => entry !== type) : [...types, type]);
+	return (
+		<div className="repository-picker">
+			<SearchField value={search} onChange={setSearch} placeholder="Filter repositories and types"/>
+			{groups.length === 0 && <Empty title="No matches">No repository or type matches the filter.</Empty>}
+			{groups.map(({type, total, shown}) => {
+				const included = types.includes(type);
+				const picked = repositories.filter(repository => repository.type === type && names.includes(repository.name)).length;
+				const count = total === 1 ? '1 repository' : `${total} repositories`;
+				return (
+					<section key={type} className={`repository-group${included ? ' repository-group-active' : ''}`}>
+						<label className="repository-group-header">
+							<TypeIcon type={type} size={30}/>
+							<span className="repository-group-title">
+								<strong>{TYPE_INFO[type].label}</strong>
+								<small className="muted">{included ? (total === 0 ? 'Every new repository' : `${count} and every new one`) : total === 0 ? 'No repository yet' : picked > 0 ? `${picked} of ${total} selected` : count}</small>
+							</span>
+							<span className="small">All, also new ones</span>
+							<input type="checkbox" checked={included} onChange={() => toggleType(type)} aria-label={`All ${TYPE_INFO[type].label} repositories, also new ones`}/>
+						</label>
+						{shown.length > 0 && (
+							<div className="repository-group-list">
+								{shown.map(repository => (
+									<label key={repository.name} className="repository-option">
+										<input type="checkbox" checked={included || names.includes(repository.name)} disabled={included} onChange={() => toggleName(repository.name)}/>
+										<span className="repository-option-text">
+											<span>{repository.name}</span>
+											{repository.description && <small className="muted" title={repository.description}>{repository.description}</small>}
+										</span>
+										{repository.kind !== 'LOCAL' && <Badge>{repository.kind.toLowerCase()}</Badge>}
+									</label>
+								))}
+							</div>
+						)}
+					</section>
+				);
+			})}
+		</div>
 	);
 }
 

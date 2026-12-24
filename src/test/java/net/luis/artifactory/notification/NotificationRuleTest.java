@@ -18,11 +18,15 @@ class NotificationRuleTest {
 	private static final RepositoryEntity MAVEN = new RepositoryEntity("libs", "maven", null, true, false, Instant.now(), null);
 	
 	private static NotificationRule rule(List<String> repositories, boolean ownChanges, NotificationEvent... events) {
+		return rule(repositories, List.of(), ownChanges, events);
+	}
+	
+	private static NotificationRule rule(List<String> repositories, List<String> types, boolean ownChanges, NotificationEvent... events) {
 		Map<String, NotificationEvent> byType = new LinkedHashMap<>();
 		for (NotificationEvent event : events) {
 			byType.put(event.event(), NotificationRule.validate(event));
 		}
-		return new NotificationRule("jane", byType, repositories, ownChanges);
+		return new NotificationRule("jane", byType, repositories, types, ownChanges);
 	}
 	
 	private static NotificationEvent pattern(String event, String pattern) {
@@ -43,6 +47,19 @@ class NotificationRuleTest {
 		assertFalse(some.matches(WebhookEvent.of(WebhookService.ARTIFACT_DELETED, "libs", "a"), "bob", MAVEN));
 		assertTrue(some.matches(WebhookEvent.of(WebhookService.REPOSITORY_CREATED, "new", "maven"), "bob", null), "a new repository can not be selected yet");
 		assertTrue(rule(null, true, NotificationEvent.of("artifact.published")).matches(published, "jane", MAVEN));
+	}
+	
+	@Test
+	void typesIncludeEveryRepositoryOfThem() {
+		NotificationRule maven = rule(List.of("tools"), List.of("maven"), false, NotificationEvent.of("artifact.published"), NotificationEvent.of("repository.created"), NotificationEvent.of("repository.deleted"));
+		assertTrue(maven.matches(WebhookEvent.of("artifact.published", "libs", "a"), "bob", MAVEN));
+		assertTrue(maven.matches(WebhookEvent.of("artifact.published", "tools", "a"), "bob", null), "chosen by name");
+		RepositoryEntity npm = new RepositoryEntity("web", "npm", null, true, false, Instant.now(), null);
+		assertFalse(maven.matches(WebhookEvent.of("artifact.published", "web", "a"), "bob", npm));
+		for (String event : List.of("repository.created", "repository.deleted")) {
+			assertTrue(maven.matches(WebhookEvent.of(event, "x", "maven").with("type", "maven"), "bob", null), event);
+			assertFalse(maven.matches(WebhookEvent.of(event, "x", "npm").with("type", "npm"), "bob", null), event);
+		}
 	}
 	
 	@Test

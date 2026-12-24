@@ -34,6 +34,8 @@ public final class Tables {
 	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_REPOSITORIES = MAIL_NOTIFICATIONS.column("repositories", SqlTypes.TEXT, MailNotificationEntity::repositories);
 	public static final SqlColumn<MailNotificationEntity, Boolean> NOTIFICATION_OWN_CHANGES = MAIL_NOTIFICATIONS.column("own_changes", SqlTypes.BOOLEAN, MailNotificationEntity::ownChanges, SqlColumnBuilder::notNull);
 	public static final SqlColumn<MailNotificationEntity, Instant> NOTIFICATION_CREATED_AT = MAIL_NOTIFICATIONS.column("created_at", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), MailNotificationEntity::createdAt, SqlColumnBuilder::notNull);
+	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_DESCRIPTION = MAIL_NOTIFICATIONS.column("description", SqlTypes.TEXT, MailNotificationEntity::description);
+	public static final SqlColumn<MailNotificationEntity, String> NOTIFICATION_REPOSITORY_TYPES = MAIL_NOTIFICATIONS.column("repository_types", SqlTypes.TEXT, MailNotificationEntity::repositoryTypes);
 	
 	public static final SqlTable<TokenEntity> TOKENS = SqlTable.create(TokenEntity.class, "tokens");
 	public static final SqlColumn<TokenEntity, String> TOKEN_ID = TOKENS.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), TokenEntity::id, col -> col.primaryKey().notNull());

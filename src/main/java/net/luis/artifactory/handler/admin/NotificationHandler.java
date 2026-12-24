@@ -5,6 +5,7 @@ import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.database.entity.MailNotificationEntity;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.request.NotificationActiveRequest;
 import net.luis.artifactory.dto.request.NotificationRequest;
 import net.luis.artifactory.dto.response.NotificationOptionsResponse;
@@ -47,10 +48,10 @@ public class NotificationHandler {
 	private NotificationResponse response(@NonNull Principal principal, @NonNull MailNotificationEntity entity) throws Exception {
 		NotificationService notifications = this.services.notifications();
 		List<String> available = notifications.availableEvents(principal);
-		List<String> repositories = entity.repositoryList();
-		List<String> readable = repositories == null ? List.of() : notifications.readableRepositories(principal);
-		return new NotificationResponse(entity.id(), entity.name(), entity.active(), notifications.eventsOf(entity).stream().filter(event -> available.contains(event.event())).toList(),
-			repositories == null ? null : repositories.stream().filter(readable::contains).toList(), entity.ownChanges(), entity.createdAt());
+		boolean all = entity.allRepositories();
+		List<String> readable = entity.repositoryList().isEmpty() ? List.of() : notifications.readableRepositories(principal).stream().map(RepositoryEntity::name).toList();
+		return new NotificationResponse(entity.id(), entity.name(), entity.description(), entity.active(), notifications.eventsOf(entity).stream().filter(event -> available.contains(event.event())).toList(),
+			all ? null : entity.repositoryList().stream().filter(readable::contains).toList(), all ? null : entity.repositoryTypeList(), entity.ownChanges(), entity.createdAt());
 	}
 	
 	@OpenApi(

@@ -5037,9 +5037,97 @@ span.upload-error {
 	height: min(680px, calc(100vh - 48px));
 }
 
-.notification-repositories {
-	max-height: 220px;
-	overflow-y: auto;
+.notification-description {
+	display: block;
+	max-width: 320px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.notification-review-scope {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 14px;
+}
+
+/* The repositories of a notification, grouped by type */
+.repository-picker {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.repository-group {
+	flex: none;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	overflow: hidden;
+}
+
+.repository-group-active {
+	border-color: var(--accent);
+}
+
+.repository-group-header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 14px;
+	background: var(--surface-2);
+	cursor: pointer;
+}
+
+.repository-group-active > .repository-group-header {
+	background: var(--accent-soft);
+}
+
+.repository-group-title {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	line-height: 1.35;
+}
+
+.repository-group-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+	border-top: 1px solid var(--border);
+	padding: 4px;
+}
+
+.repository-option {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	padding: 7px 10px;
+	border-radius: var(--radius-small);
+	cursor: pointer;
+}
+
+.repository-option:hover {
+	background: var(--surface-2);
+}
+
+.repository-option:has(input:disabled) {
+	cursor: default;
+}
+
+.repository-option-text {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	line-height: 1.35;
+}
+
+.repository-option-text > * {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .job-interval .input-number {

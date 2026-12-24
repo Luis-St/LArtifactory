@@ -15,9 +15,11 @@ import java.util.List;
  * @param name The name the user gave it
  * @param active Whether mails are sent
  * @param events The events with their conditions as a json list of {@link net.luis.artifactory.dto.NotificationEvent}
- * @param repositories Comma separated list of the repositories the events are limited to, null for every repository the user can read
+ * @param repositories Comma separated list of the repositories the events are limited to, together with the types, every repository the user can read if both are null
  * @param ownChanges Whether the user also gets a mail about changes it made itself
  * @param createdAt When the notification was created
+ * @param description What the notification is for, null if the user gave none
+ * @param repositoryTypes Comma separated list of the types whose repositories are all included, also those created later, null for none
  */
 public record MailNotificationEntity(
 	@NonNull String id,
@@ -27,11 +29,30 @@ public record MailNotificationEntity(
 	@NonNull String events,
 	@Nullable String repositories,
 	boolean ownChanges,
-	@NonNull Instant createdAt
+	@NonNull Instant createdAt,
+	@Nullable String description,
+	@Nullable String repositoryTypes
 ) {
 	
-	@Nullable
+	@NonNull
+	private static List<String> split(@Nullable String value) {
+		return value == null ? List.of() : Arrays.stream(value.split(",")).filter(entry -> !entry.isBlank()).toList();
+	}
+	
+	/**
+	 * Whether the events of every repository the user can read are included.<br>
+	 */
+	public boolean allRepositories() {
+		return this.repositories == null && this.repositoryTypes == null;
+	}
+	
+	@NonNull
 	public List<String> repositoryList() {
-		return this.repositories == null ? null : Arrays.stream(this.repositories.split(",")).filter(entry -> !entry.isBlank()).toList();
+		return split(this.repositories);
+	}
+	
+	@NonNull
+	public List<String> repositoryTypeList() {
+		return split(this.repositoryTypes);
 	}
 }

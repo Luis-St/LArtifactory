@@ -543,6 +543,13 @@ public final class Migrations {
 				.column(NOTIFICATION_OWN_CHANGES, SqlTypes.BOOLEAN, SqlMigrationColumnBuilder::notNull)
 				.primaryKey(NOTIFICATION_USERNAME)
 			);
+		}),
+		migration(Version.of(2, 18, 0), "Description and repository types of mail notifications", (builder, _) -> {
+			builder.addColumn(NOTIFICATION_DESCRIPTION, SqlTypes.TEXT);
+			builder.addColumn(NOTIFICATION_REPOSITORY_TYPES, SqlTypes.TEXT);
+		}, (builder, _) -> {
+			builder.dropColumn(NOTIFICATION_REPOSITORY_TYPES);
+			builder.dropColumn(NOTIFICATION_DESCRIPTION);
 		})
 	);
 	

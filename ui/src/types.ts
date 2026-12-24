@@ -199,10 +199,13 @@ export interface NotificationEvent {
 
 export interface NotificationRequest {
 	name: string;
+	description: string | null;
 	active: boolean;
 	events: NotificationEvent[];
-	/** Null for every repository the user can read. */
+	/** Single repositories, null together with the types for every repository the user can read. */
 	repositories: string[] | null;
+	/** Types whose repositories are all included, also those created later. */
+	repositoryTypes: RepositoryType[] | null;
 	ownChanges: boolean;
 }
 

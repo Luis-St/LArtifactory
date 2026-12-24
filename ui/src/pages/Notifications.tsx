@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {api} from '../api';
 import {Icon} from '../components/icons';
-import {conditionTexts, NotificationDialog} from '../components/notificationDialog';
+import {allOfType, conditionTexts, NotificationDialog, scopeTexts} from '../components/notificationDialog';
 import {SortHeader, useSort} from '../components/sort';
 import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Menu, PageHeader, Spinner} from '../components/ui';
 import {formatDate, formatRelative} from '../format';
@@ -50,7 +50,7 @@ export function Notifications() {
 	
 	const {sorted, sort, toggle: toggleSort} = useSort<MailNotification, 'name' | 'scope' | 'events' | 'status' | 'created'>(notifications.data ?? [], {
 		name: notification => notification.name.toLowerCase(),
-		scope: notification => notification.repositories?.join(', ') ?? '',
+		scope: notification => scopeTexts(notification).join(', '),
 		events: notification => notification.events.length,
 		status: notification => (notification.active ? 0 : 1),
 		created: notification => notification.createdAt,
@@ -89,10 +89,10 @@ export function Notifications() {
 								<tbody>
 								{sorted.map(notification => (
 									<tr key={notification.id}>
-										<td><strong className="notification-name">{notification.name}</strong></td>
+										<td><strong className="notification-name">{notification.name}</strong>{notification.description && <small className="muted notification-description" title={notification.description}>{notification.description}</small>}</td>
 										<td>{notification.repositories === null ? <span className="muted">All repositories</span>
-											: notification.repositories.length === 0 ? <span className="muted">None you can read</span>
-												: notification.repositories.length > 3 ? <span title={notification.repositories.join(', ')}>{notification.repositories.length} repositories</span> : notification.repositories.join(', ')}</td>
+											: scopeTexts(notification).length === 0 ? <span className="muted">None you can read</span>
+												: <span title={[...(notification.repositoryTypes ?? []).map(allOfType), ...notification.repositories].join(', ')}>{scopeTexts(notification).join(', ')}</span>}</td>
 										<td>
 											{notification.events.length === 0 ? <span className="muted">None available to you</span> : (
 												<span className="cell-inline">{notification.events.map(event => {

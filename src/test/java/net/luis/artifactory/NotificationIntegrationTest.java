@@ -127,11 +127,15 @@ class NotificationIntegrationTest {
 			"\"events\":[{\"event\":\"artifact.published\"}],\"repositories\":[]")) {
 			this.expect(400, "POST", SETTINGS, "reader", body("x", rest));
 		}
+		this.expect(400, "POST", SETTINGS, "reader", body("x", "\"events\":[{\"event\":\"artifact.published\"}],\"repositoryTypes\":[\"floppy\"]"));
+		this.expect(400, "POST", SETTINGS, "reader", body("x", "\"events\":[{\"event\":\"artifact.published\"}],\"repositoryTypes\":[]"));
 		this.expect(400, "POST", SETTINGS, "reader", body(" ", "\"events\":[{\"event\":\"artifact.published\"}]"));
 		
-		JsonNode created = this.json(201, "POST", SETTINGS, "reader", body("Worst", "\"events\":[{\"event\":\"vulnerability.found\",\"minSeverity\":\"critical\"}],\"repositories\":[\"files\"]"));
+		JsonNode created = this.json(201, "POST", SETTINGS, "reader", body("Worst", "\"description\":\" For the team \",\"events\":[{\"event\":\"vulnerability.found\",\"minSeverity\":\"critical\"}],\"repositories\":[\"files\"]"));
 		String path = SETTINGS + "/" + created.get("id").asString();
 		assertEquals("critical", created.get("events").get(0).get("minSeverity").asString());
+		assertEquals("For the team", created.get("description").asString());
+		assertEquals(0, created.get("repositoryTypes").size());
 		assertTrue(created.get("active").asBoolean());
 		for (String method : List.of("GET", "DELETE")) {
 			this.expect(404, method, path, "admin", null);
@@ -143,8 +147,14 @@ class NotificationIntegrationTest {
 		assertTrue(replaced.get("repositories").isNull());
 		assertEquals(created.get("createdAt").asString(), replaced.get("createdAt").asString());
 		
+		replaced = this.json(200, "PUT", path, "reader", body("Renamed", "\"events\":[{\"event\":\"package.promoted\"}],\"repositoryTypes\":[\"generic\"]"));
+		assertEquals("generic", replaced.get("repositoryTypes").get(0).asString());
+		assertEquals(0, replaced.get("repositories").size());
+		assertTrue(replaced.get("description").isNull());
+		
 		this.expect(204, "POST", path + "/test", "reader", null);
 		assertTrue(this.mailsOf("reader").contains("This is a test"), this.mailsOf("reader"));
+		assertTrue(this.mailsOf("reader").contains("promoted to files"), "a repository of the type");
 		this.expect(429, "POST", path + "/test", "reader", null);
 		this.expect(204, "DELETE", path, "reader", null);
 		this.expect(404, "GET", path, "reader", null);
@@ -192,6 +202,12 @@ class NotificationIntegrationTest {
 		} finally {
 			this.expect(200, "PUT", "/api/permissions", "admin", "{\"repository\":\"files\",\"username\":\"reader\",\"level\":\"DELETE\"}");
 		}
+		
+		// A type includes a repository that is created after the notification
+		this.expect(201, "POST", SETTINGS, "admin", body("Generic", "\"events\":[{\"event\":\"artifact.published\"}],\"repositoryTypes\":[\"generic\"],\"ownChanges\":true"));
+		this.expect(201, "POST", "/api/repositories", "admin", "{\"name\":\"later\",\"type\":\"generic\"}");
+		this.expect(201, "PUT", "/generic/later/new.txt", "admin", "6");
+		this.await(() -> this.mailsOf("admin").contains("published in later"));
 		
 		this.expect(204, "DELETE", "/api/users/partial", "admin", null);
 		assertNull(this.server.services().notifications().get("partial", partial), "deleted with the user");

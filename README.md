@@ -1523,7 +1523,7 @@ Entries older than `ARTIFACTORY_AUDIT_RETENTION_DAYS` are deleted by the mainten
 ### Mail notifications
 
 Every user can create mail notifications on the page `Notifications` of the web ui or with `/api/notifications`, up to 50 of them.
-A notification has a name, one or more events with optional conditions and the repositories it is about, and it can be turned off without deleting it.
+A notification has a name, an optional description, one or more events with optional conditions and the repositories it is about, and it can be turned off without deleting it.
 The mails go to the verified email address in the layout of the account mails, so they need a configured mail server,
 and a user without an address gets none.
 
@@ -1547,8 +1547,9 @@ Each event of a notification can be narrowed down, a condition that is not set r
 - The permissions are checked again when a mail is created, so a user that lost access gets no further mail without changing its notifications.
   A grant with a pattern only covers the events of the packages or paths it matches,
   and the source of a promoted version is only named to users that can read that repository.
-- The events can be limited to selected repositories.
-  `repository.created` ignores that choice, because a new repository can not be selected before it exists.
+- The events can be limited to single repositories (`repositories`), to all repositories of a type (`repositoryTypes`) or to both.
+  A type also includes the repositories that are created later, so the notification does not have to be changed for a new one.
+  `repository.created` only follows the types and ignores the single repositories, because a new repository can not be selected before it exists.
 - Changes of the user itself are left out unless it includes them, because it already knows about them.
 - An event that several notifications of a user react to is mailed once, because the second entry would tell nothing new.
 - `POST /api/notifications/{id}/test` mails the events of a notification with sample values, at most every 15 seconds.

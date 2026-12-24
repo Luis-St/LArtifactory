@@ -19,10 +19,11 @@ import java.util.*;
  *
  * @param username The user that gets the mails
  * @param events The events by type
- * @param repositories The repositories the events are limited to, null for all
+ * @param repositories The repositories the events are limited to, together with the types, null for all
+ * @param types The types whose repositories are all included
  * @param ownChanges Whether changes of the user itself are included
  */
-record NotificationRule(@NonNull String username, @NonNull Map<String, NotificationEvent> events, @Nullable List<String> repositories, boolean ownChanges) {
+record NotificationRule(@NonNull String username, @NonNull Map<String, NotificationEvent> events, @Nullable List<String> repositories, @NonNull List<String> types, boolean ownChanges) {
 	
 	private static final Set<String> KINDS = Set.of("missing", "size", "digest");
 	private static final Set<String> MODES = Set.of("copy", "move");
@@ -32,7 +33,7 @@ record NotificationRule(@NonNull String username, @NonNull Map<String, Notificat
 	static NotificationRule of(@NonNull MailNotificationEntity entity) {
 		Map<String, NotificationEvent> events = new LinkedHashMap<>();
 		eventsOf(entity).forEach(event -> events.put(event.event(), event));
-		return new NotificationRule(entity.username(), events, entity.repositoryList(), entity.ownChanges());
+		return new NotificationRule(entity.username(), events, entity.allRepositories() ? null : entity.repositoryList(), entity.repositoryTypeList(), entity.ownChanges());
 	}
 	
 	@NonNull
@@ -98,8 +99,7 @@ record NotificationRule(@NonNull String username, @NonNull Map<String, Notificat
 		if (conditions == null || !this.ownChanges && this.username.equals(actor)) {
 			return false;
 		}
-		// A new repository can not be among the chosen ones yet
-		if (this.repositories != null && !WebhookService.REPOSITORY_CREATED.equals(event.type()) && !this.repositories.contains(event.repository())) {
+		if (!this.covers(event, repository)) {
 			return false;
 		}
 		if (conditions.pattern() != null) {
@@ -118,6 +118,19 @@ record NotificationRule(@NonNull String username, @NonNull Map<String, Notificat
 			return false;
 		}
 		return conditions.types() == null || conditions.types().contains(text(event.values(), "type"));
+	}
+	
+	private boolean covers(@NonNull WebhookEvent event, @Nullable RepositoryEntity repository) {
+		if (this.repositories == null || this.repositories.contains(event.repository())) {
+			return true;
+		}
+		// The event of a created or deleted repository carries its type, a deleted one can not be looked up any more
+		String type = REPOSITORY_EVENTS.contains(event.type()) ? text(event.values(), "type") : repository == null ? null : repository.type();
+		if (type != null && this.types.contains(type)) {
+			return true;
+		}
+		// A new repository can not be among the chosen ones yet, only chosen types say which new ones are wanted
+		return this.types.isEmpty() && WebhookService.REPOSITORY_CREATED.equals(event.type());
 	}
 	
 	/**
