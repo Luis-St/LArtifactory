@@ -47,6 +47,7 @@ public class NotificationMails {
 			case ARTIFACT_DELETED -> (one ? "Artifact" : count + " artifacts") + " deleted from " + repository;
 			case PACKAGE_DELETED -> (one ? "Package" : count + " packages") + " deleted from " + repository;
 			case PACKAGE_PROMOTED -> (one ? "Package" : count + " packages") + " promoted to " + repository;
+			case PACKAGE_TAGGED -> (one ? "Image" : count + " images") + " tagged in " + repository;
 			case REPOSITORY_CREATED -> "Repository " + repository + " created";
 			case REPOSITORY_DELETED -> "Repository " + repository + " deleted";
 			case INTEGRITY_PROBLEM -> (one ? "Damaged file" : count + " damaged files") + " in " + repository;

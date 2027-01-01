@@ -117,10 +117,10 @@ class NotificationIntegrationTest {
 	
 	@Test
 	void managesOnlyOwnNotifications() throws Exception {
-		assertEquals(5, this.json(200, "GET", SETTINGS + "/options", "reader", null).get("events").size());
+		assertEquals(6, this.json(200, "GET", SETTINGS + "/options", "reader", null).get("events").size());
 		assertEquals("reader@example.com", this.json(200, "GET", SETTINGS + "/options", "reader", null).get("email").asString());
 		assertEquals(0, this.json(200, "GET", SETTINGS + "/options", "outsider", null).get("events").size());
-		assertEquals(8, this.json(200, "GET", SETTINGS + "/options", "admin", null).get("events").size());
+		assertEquals(9, this.json(200, "GET", SETTINGS + "/options", "admin", null).get("events").size());
 		
 		for (String rest : List.of("\"events\":[]", "\"events\":[{\"event\":\"repository.created\"}]", "\"events\":[{\"event\":\"artifact.published\"},{\"event\":\"artifact.published\"}]",
 			"\"events\":[{\"event\":\"artifact.published\",\"minSeverity\":\"high\"}]", "\"events\":[{\"event\":\"artifact.published\"}],\"repositories\":[\"secret\"]",

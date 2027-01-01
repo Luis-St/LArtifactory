@@ -170,7 +170,7 @@ class IntegrityIntegrationTest {
 			}
 		});
 		String url = this.upstreamUrl + "/custom-hook";
-		assertEquals(8, Json.parse(this.expect(200, "GET", "/api/webhooks/events", this.admin, null).body()).size());
+		assertEquals(9, Json.parse(this.expect(200, "GET", "/api/webhooks/events", this.admin, null).body()).size());
 		this.expect(400, "POST", "/api/webhooks", this.admin, "{\"url\":\"" + url + "\",\"payloads\":[{\"event\":\"repository.created\",\"template\":{\"a\":\"{{version}}\"}}]}");
 		JsonNode webhook = Json.parse(this.expect(201, "POST", "/api/webhooks", this.admin, "{\"url\":\"" + url + "\",\"events\":[\"repository.created\"],"
 			+ "\"payloads\":[{\"event\":\"repository.created\",\"path\":\"created?a=b\",\"template\":{\"content\":\"{{actor}} created {{repository}}\",\"data\":{\"types\":[\"{{type}}\"]}}}]}").body());

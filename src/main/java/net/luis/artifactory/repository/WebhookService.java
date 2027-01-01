@@ -48,12 +48,13 @@ public class WebhookService {
 	public static final String ARTIFACT_DELETED = "artifact.deleted";
 	public static final String PACKAGE_DELETED = "package.deleted";
 	public static final String PACKAGE_PROMOTED = "package.promoted";
+	public static final String PACKAGE_TAGGED = "package.tagged";
 	public static final String REPOSITORY_CREATED = "repository.created";
 	public static final String REPOSITORY_DELETED = "repository.deleted";
 	public static final String INTEGRITY_PROBLEM = "integrity.problem";
 	public static final String VULNERABILITY_FOUND = "vulnerability.found";
 	public static final String PING = "ping";
-	public static final List<String> EVENTS = List.of(ARTIFACT_PUBLISHED, ARTIFACT_DELETED, PACKAGE_DELETED, PACKAGE_PROMOTED, REPOSITORY_CREATED, REPOSITORY_DELETED, INTEGRITY_PROBLEM, VULNERABILITY_FOUND);
+	public static final List<String> EVENTS = List.of(ARTIFACT_PUBLISHED, ARTIFACT_DELETED, PACKAGE_DELETED, PACKAGE_PROMOTED, PACKAGE_TAGGED, REPOSITORY_CREATED, REPOSITORY_DELETED, INTEGRITY_PROBLEM, VULNERABILITY_FOUND);
 	//endregion
 	
 	private final SqlDatabase database;

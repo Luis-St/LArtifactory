@@ -66,6 +66,9 @@ public final class WebhookPayloads {
 		values.put(PACKAGE_DELETED, event(PACKAGE_DELETED, "The package and the version, or the path in a generic repository", "com.example:lib@1.4.0", packageName, version, actor));
 		values.put(PACKAGE_PROMOTED, event(PACKAGE_PROMOTED, "The package and the version, or the path in a generic repository", "com.example:lib@1.4.0", packageName, version,
 			text("source", "The repository the version was promoted from", "maven-staging"), text("mode", "Whether the version was copied or moved", "copy"), actor));
+		values.put(PACKAGE_TAGGED, event(PACKAGE_TAGGED, "docker-releases", "The image and the tag", "team/app:1.4.0",
+			text("package", "The name of the image", "team/app"), text("tag", "The tag that was created or moved", "1.4.0"),
+			text("digest", "The digest of the manifest the tag points to", "sha256:" + digest), actor));
 		values.put(REPOSITORY_CREATED, event(REPOSITORY_CREATED, "The type of the repository", "maven", type, actor));
 		values.put(REPOSITORY_DELETED, event(REPOSITORY_DELETED, "The type of the repository", "maven", type, actor));
 		values.put(INTEGRITY_PROBLEM, event(INTEGRITY_PROBLEM, "The path of the damaged file", file,
@@ -85,9 +88,14 @@ public final class WebhookPayloads {
 	
 	@NonNull
 	private static List<Value> event(@NonNull String event, @NonNull String targetDescription, @NonNull String target, @NonNull Value @NonNull ... further) {
+		return event(event, "maven-releases", targetDescription, target, further);
+	}
+	
+	@NonNull
+	private static List<Value> event(@NonNull String event, @NonNull String repository, @NonNull String targetDescription, @NonNull String target, @NonNull Value @NonNull ... further) {
 		List<Value> values = new ArrayList<>(List.of(
 			new Value("event", "The event type", true, Json.MAPPER.valueToTree(event)),
-			new Value("repository", "The name of the repository", true, Json.MAPPER.valueToTree("maven-releases")),
+			new Value("repository", "The name of the repository", true, Json.MAPPER.valueToTree(repository)),
 			new Value("target", targetDescription, true, Json.MAPPER.valueToTree(target)),
 			new Value("timestamp", "When the event happened, in UTC", true, Json.MAPPER.valueToTree("2026-01-31T12:00:00Z"))
 		));

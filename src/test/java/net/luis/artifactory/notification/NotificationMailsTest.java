@@ -31,7 +31,7 @@ class NotificationMailsTest {
 	@Test
 	void everySampleEventRenders() {
 		for (String event : WebhookService.EVENTS) {
-			Mail mail = new NotificationMails(null).events("jane", List.of(entry(WebhookPayloads.sample(event, null), null)));
+			Mail mail = new NotificationMails(null).events("jane", List.of(entry(WebhookPayloads.sample(event, "maven-releases"), null)));
 			assertTrue(mail.subject().contains("maven-releases"), mail.subject());
 			assertFalse(mail.html().contains("href="), "no links without a public url");
 		}

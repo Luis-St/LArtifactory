@@ -69,6 +69,10 @@ class NotificationRuleTest {
 			assertTrue(matchesSample(pattern(event, "com/example/**")), event);
 			assertFalse(matchesSample(pattern(event, "com.other")), event);
 		}
+		RepositoryEntity oci = new RepositoryEntity("images", "oci", null, true, false, Instant.now(), null);
+		WebhookEvent tagged = WebhookPayloads.sample("package.tagged", "images");
+		assertTrue(rule(null, false, pattern("package.tagged", "team/app")).matches(tagged, "alice", oci));
+		assertFalse(rule(null, false, pattern("package.tagged", "team/other")).matches(tagged, "alice", oci));
 		assertFalse(rule(null, false, pattern("artifact.published", "a")).matches(WebhookEvent.of("artifact.published", "gone", "a"), null, null), "the repository was deleted");
 	}
 	

@@ -277,7 +277,7 @@ export const PATTERN_HINTS: Record<RepositoryType, { subject: string; example: s
 	debian: {subject: 'the package name', example: 'libacme*'},
 };
 
-export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'package.promoted', 'repository.created', 'repository.deleted', 'integrity.problem', 'vulnerability.found'] as const;
+export const WEBHOOK_EVENTS = ['artifact.published', 'artifact.deleted', 'package.deleted', 'package.promoted', 'package.tagged', 'repository.created', 'repository.deleted', 'integrity.problem', 'vulnerability.found'] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 
 export interface Webhook {

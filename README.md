@@ -1531,7 +1531,7 @@ The events are those of the [webhooks](#webhooks), and which of them a user can 
 
 | Events | Available to |
 | --- | --- |
-| `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `vulnerability.found` | Users that can read at least a part of a repository |
+| `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `package.tagged`, `vulnerability.found` | Users that can read at least a part of a repository |
 | `repository.created`, `repository.deleted`, `integrity.problem` | Administrators |
 
 Each event of a notification can be narrowed down, a condition that is not set restricts nothing:
@@ -1565,7 +1565,7 @@ Each event of a notification can be narrowed down, a condition that is not set r
 Webhooks notify external services when something changes. Each webhook has a target url, an optional repository scope
 (empty means all repositories), an optional set of event types (empty means all) and an optional signing secret.
 
-Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `repository.created`, `repository.deleted`, `integrity.problem`, `vulnerability.found`.
+Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.promoted`, `package.tagged`, `repository.created`, `repository.deleted`, `integrity.problem`, `vulnerability.found`.
 
 Deliveries are sent asynchronously as a JSON `POST` and retried a few times, the body is
 `{"event":..., "repository":..., "target":..., "timestamp":...}`, `integrity.problem` and `vulnerability.found` add the field `details`.
@@ -1579,6 +1579,21 @@ The url, the events, the repository scope, the secret and the payloads can be ch
 `POST /api/webhooks/{id}/test` sends a `ping`, or with `?event=` that event with sample values and the payload the webhook has for it.
 A test request carries `X-LArtifactory-Test: true`, so a receiver does not mistake the samples for a real event.
 The last delivery attempts are recorded and can be inspected in the web UI or via the API.
+
+`package.tagged` is fired when a tag of an OCI repository is created or moved, by a push, the upload of an image tarball or a promotion, and its target is `image:tag`.
+It is the event to deploy a new image with, because `artifact.published` is fired for every layer and manifest and does not know the tag.
+A push that leaves the tag on the same manifest fires nothing, because there is nothing new to deploy,
+and neither do the tags cosign stores signatures, attestations and SBOMs at, because they are no release of the image.
+A multi-platform image fires it once for the tag and not per platform.
+The dist tags of npm do not fire it.
+This template sends the pull command with the tag and with the digest, the latter gets exactly the pushed image even if the tag moved again in the meantime:
+
+```json
+{
+	"tag": "docker pull repo.example.com/{{repository}}/{{package}}:{{tag}}",
+	"pinned": "docker pull repo.example.com/{{repository}}/{{package}}@{{digest}}"
+}
+```
 
 #### Custom payloads
 
@@ -1618,6 +1633,7 @@ The `path` of an event is appended to the url of the webhook, so one webhook can
 | `artifact.published`, `artifact.deleted`   | `actor`                                                                   |
 | `package.deleted`                          | `package`, `version`, `actor`                                             |
 | `package.promoted`                         | `package`, `version`, `source`, `mode`, `actor`                           |
+| `package.tagged`                           | `package`, `tag`, `digest`, `actor`                                       |
 | `repository.created`, `repository.deleted` | `type`, `actor`                                                           |
 | `integrity.problem`                        | `details`, `kind`, `sha256`, `expectedSize`, `actualSize`, `actualSha256` |
 | `vulnerability.found`                      | `details`, `package`, `version`, `vulnerabilities`, `count`, `severity`   |

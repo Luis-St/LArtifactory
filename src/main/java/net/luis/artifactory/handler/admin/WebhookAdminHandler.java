@@ -106,7 +106,7 @@ public class WebhookAdminHandler {
 	
 	@OpenApi(
 		summary = "Create a webhook",
-		description = "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, repository.created, repository.deleted, integrity.problem, vulnerability.found (empty = all). "
+		description = "Events: artifact.published, artifact.deleted, package.deleted, package.promoted, package.tagged, repository.created, repository.deleted, integrity.problem, vulnerability.found (empty = all). "
 			+ "The payloads replace the standard body per event, their texts can have placeholders like {{repository}}, and can append a path to the url",
 		operationId = "createWebhook",
 		path = "/api/webhooks",

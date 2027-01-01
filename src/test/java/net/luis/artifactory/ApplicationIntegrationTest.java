@@ -662,12 +662,31 @@ class ApplicationIntegrationTest {
 		String manifestType = "application/vnd.oci.image.manifest.v1+json";
 		String first = "{\"schemaVersion\":2,\"mediaType\":\"" + manifestType + "\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"" + configDigest + "\",\"size\":" + config.length + "},\"layers\":[]}";
 		String second = first.replace("\"layers\"", "\"annotations\":{\"build\":\"2\"},\"layers\"");
+		List<String> tagged = new java.util.concurrent.CopyOnWriteArrayList<>();
+		this.server.services().webhooks().onEvent(event -> {
+			if ("package.tagged".equals(event.type()) && "oci-tags".equals(event.repository())) {
+				tagged.add(event.target() + " " + event.values().get("package").asString() + " " + event.values().get("tag").asString() + " " + event.values().get("digest").asString() + " " + event.values().get("actor").asString());
+			}
+		});
 		for (String tag : List.of("latest", "1.0", "feature-dev")) {
 			assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/" + tag), admin, manifestType, first.getBytes(StandardCharsets.UTF_8)).statusCode());
 		}
 		assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/latest"), admin, manifestType, second.getBytes(StandardCharsets.UTF_8)).statusCode(), "latest is mutable");
 		assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/feature-dev"), admin, manifestType, second.getBytes(StandardCharsets.UTF_8)).statusCode(), "*-dev is mutable");
 		assertEquals(409, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/1.0"), admin, manifestType, second.getBytes(StandardCharsets.UTF_8)).statusCode(), "release tags stay immutable");
+		// The same manifest again, a push by digest and a signature tag are no new release, the refused tag was rolled back
+		String firstDigest = sha256(first.getBytes(StandardCharsets.UTF_8));
+		String secondDigest = sha256(second.getBytes(StandardCharsets.UTF_8));
+		for (String reference : List.of("1.0", firstDigest, firstDigest.replace(':', '-') + ".sig")) {
+			assertEquals(201, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/" + reference), admin, manifestType, first.getBytes(StandardCharsets.UTF_8)).statusCode(), reference);
+		}
+		assertEquals(List.of(
+			"app:latest app latest " + firstDigest + " admin",
+			"app:1.0 app 1.0 " + firstDigest + " admin",
+			"app:feature-dev app feature-dev " + firstDigest + " admin",
+			"app:latest app latest " + secondDigest + " admin",
+			"app:feature-dev app feature-dev " + secondDigest + " admin"
+		), List.copyOf(tagged));
 		assertEquals(second, this.send("GET", "/v2/oci-tags/app/manifests/latest", admin, null).body());
 		assertEquals(first, this.send("GET", "/v2/oci-tags/app/manifests/1.0", admin, null).body());
 		

@@ -513,6 +513,12 @@ class PromotionUploadIntegrationTest {
 	void imagesArePromotedWithTheirBlobsAndTags() throws Exception {
 		this.repository("oci-staging", "oci");
 		this.repository("oci-release", "oci");
+		List<String> tagged = new java.util.concurrent.CopyOnWriteArrayList<>();
+		this.server.services().webhooks().onEvent(event -> {
+			if ("package.tagged".equals(event.type())) {
+				tagged.add(event.repository() + "/" + event.target() + "@" + event.values().get("digest").asString());
+			}
+		});
 		byte[] config = utf8("{\"architecture\":\"amd64\",\"os\":\"linux\"}");
 		byte[] layer = tar(Map.of("app.txt", utf8("app")));
 		Map<String, byte[]> legacy = new LinkedHashMap<>();
@@ -523,6 +529,7 @@ class PromotionUploadIntegrationTest {
 		// The version may be given as a tag of the source
 		this.promote(200, "oci-staging", this.admin, "{\"target\":\"oci-release\",\"packageName\":\"team/app\",\"version\":\"3.0\"}");
 		HttpResponse<byte[]> pulled = this.sendBytes("GET", "/v2/oci-release/team/app/manifests/3.0", Map.of("Authorization", this.admin, "Accept", OCI_MANIFEST));
+		assertEquals(List.of("oci-staging/team/app:3.0@" + digest, "oci-release/team/app:3.0@" + digest), List.copyOf(tagged), "the import and the promotion set the tag");
 		assertEquals(digest, pulled.headers().firstValue("Docker-Content-Digest").orElse(null));
 		assertArrayEquals(layer, this.sendBytes("GET", "/v2/oci-release/team/app/blobs/sha256:" + hex("SHA-256", layer), Map.of("Authorization", this.admin)).body());
 		assertArrayEquals(config, this.sendBytes("GET", "/v2/oci-release/team/app/blobs/sha256:" + hex("SHA-256", config), Map.of("Authorization", this.admin)).body());

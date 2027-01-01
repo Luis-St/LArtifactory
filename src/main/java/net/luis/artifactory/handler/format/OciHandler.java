@@ -15,6 +15,8 @@ import net.luis.artifactory.repository.MutableTags;
 import net.luis.artifactory.repository.ProxyService;
 import net.luis.artifactory.repository.RepositoryClass;
 import net.luis.artifactory.repository.RepositoryType;
+import net.luis.artifactory.repository.WebhookEvent;
+import net.luis.artifactory.repository.WebhookService;
 import net.luis.artifactory.signing.CosignVerifier;
 import net.luis.artifactory.signing.FileSignature;
 import net.luis.artifactory.signing.SignatureService;
@@ -863,12 +865,16 @@ public class OciHandler extends FormatHandler {
 	/**
 	 * Points a tag to a manifest in the transaction that records the manifest, the tag is locked while it is checked and moved,
 	 * so two concurrent pushes of an immutable tag can not both see it as free.<br>
+	 * A tag that was created or moved is announced to the webhooks once the transaction was committed.<br>
 	 *
+	 * @param actor The user that sets the tag, null if unknown
+	 * @return Whether the tag was created or moved, false if it already points to the manifest
 	 * @throws HttpError 409 if the tag points to another manifest and may not be moved
 	 */
-	private boolean pointTag(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest) throws SqlException {
+	private boolean pointTag(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest, @Nullable String actor) throws SqlException {
 		String current = this.services.packages().claimTag(work, repository.name(), image, tag, digest);
 		if (current == null) {
+			this.announceTag(work, repository, image, tag, digest, actor);
 			return true;
 		}
 		if (current.equals(digest)) {
@@ -879,7 +885,19 @@ public class OciHandler extends FormatHandler {
 				+ (OciSignatures.isSignatureTag(tag) ? ", a signature tag only accepts a manifest that keeps the signatures of the current one" : ""));
 		}
 		this.services.packages().setTag(work, repository.name(), image, tag, digest);
+		this.announceTag(work, repository, image, tag, digest, actor);
 		return true;
+	}
+	
+	/**
+	 * Notifies the webhooks about a tag once the transaction was committed, the tags cosign stores signatures at are left out because they are no release of the image.<br>
+	 */
+	private void announceTag(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest, @Nullable String actor) {
+		if (OciSignatures.isSignatureTag(tag)) {
+			return;
+		}
+		work.afterCommit(() -> this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_TAGGED, repository.name(), image + ":" + tag)
+			.with("package", image).with("tag", tag).with("digest", digest).with("actor", actor)));
 	}
 	
 	/**
@@ -911,7 +929,7 @@ public class OciHandler extends FormatHandler {
 			this.services.packages().updateMetadata(work, repository.name(), image, digest, Json.write(metadata));
 		}
 		if (tag != null) {
-			this.pointTag(work, repository, image, tag, digest);
+			this.pointTag(work, repository, image, tag, digest, username(principal));
 		}
 		return metadata;
 	}
@@ -1777,7 +1795,7 @@ public class OciHandler extends FormatHandler {
 				}
 				ImportedManifest top = archive.manifests().getLast();
 				for (String tag : tags) {
-					this.pointTag(work, repository, image, tag, top.digest());
+					this.pointTag(work, repository, image, tag, top.digest(), username(principal));
 				}
 				return null;
 			});
@@ -2079,7 +2097,7 @@ public class OciHandler extends FormatHandler {
 		boolean changed = false;
 		for (String tag : plan.tags().keySet()) {
 			try {
-				changed |= this.pointTag(work, target, image, tag, Objects.requireNonNull(plan.version()));
+				changed |= this.pointTag(work, target, image, tag, Objects.requireNonNull(plan.version()), promotion.username());
 			} catch (HttpError e) {
 				throw HttpError.conflict(e.getMessage());
 			}
