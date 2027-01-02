@@ -182,7 +182,7 @@ public class ArtifactService {
 	 */
 	private void changed(@NonNull UnitOfWork work, @NonNull String event, @NonNull String action, @NonNull String repository, @NonNull String target, @Nullable String packageName, @Nullable String actor) {
 		work.afterCommit(() -> {
-			this.webhooks.dispatch(WebhookEvent.of(event, repository, target).about(packageName).with("actor", actor));
+			this.webhooks.dispatch(WebhookEvent.ofId(event, repository, target).about(packageName).with("actor", actor));
 			this.audit.record(actor, action, repository, target, null, null);
 		});
 	}
@@ -235,7 +235,7 @@ public class ArtifactService {
 			return;
 		}
 		if (lock) {
-			sql.from(REPOSITORIES).select().where(Sql.equalTo(REPOSITORY_NAME, repository)).forUpdate().fetchOneOrNull();
+			sql.from(REPOSITORIES).select().where(Sql.equalTo(REPOSITORY_ID, repository)).forUpdate().fetchOneOrNull();
 		}
 		long used = usedSize(sql, repository);
 		if (used - replaced + size > maxSize) {

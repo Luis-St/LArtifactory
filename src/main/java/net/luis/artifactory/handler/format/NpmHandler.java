@@ -248,7 +248,7 @@ public class NpmHandler extends FormatHandler {
 			}
 		} else if (rest.size() == 4 && "-".equals(rest.getFirst()) && "-rev".equals(rest.get(2)) && "DELETE".equals(method)) {
 			this.authorize(ctx, repository, AccessLevel.DELETE, name);
-			this.services.artifacts().delete(repository.name(), name + "/-/" + rest.get(1));
+			this.services.artifacts().delete(repository.id(), name + "/-/" + rest.get(1));
 			json(ctx, 200, ok());
 		} else if (rest.size() == 1 && read) {
 			if (kind == RepositoryClass.LOCAL) {
@@ -290,7 +290,7 @@ public class NpmHandler extends FormatHandler {
 			String id = this.services.users().deleteTokenBySecret(segments.get(1));
 			if (id != null) {
 				this.services.tokenUsage().invalidate(id);
-				this.services.audit().record(null, AuditService.TOKEN_DELETE, repository.name(), id, Requests.clientIp(ctx, this.services.config()), "npm logout");
+				this.services.audit().record(null, AuditService.TOKEN_DELETE, repository.reference(), id, Requests.clientIp(ctx, this.services.config()), "npm logout");
 			}
 			this.services.auth().invalidateCache();
 			json(ctx, 200, ok());
@@ -327,7 +327,7 @@ public class NpmHandler extends FormatHandler {
 		Instant expiresAt = days == 0 ? null : Instant.now().plus(days, ChronoUnit.DAYS);
 		// Publishing needs WRITE, unpublishing still works with a token of the DELETE level created on the tokens page
 		UserService.CreatedToken token = this.services.users().createToken(user.username(), "npm login", AccessLevel.WRITE, expiresAt);
-		this.services.audit().record(user.username(), AuditService.TOKEN_CREATE, repository.name(), token.token().id(), Requests.clientIp(ctx, this.services.config()), "user=" + user.username() + ", level=WRITE, npm login");
+		this.services.audit().record(user.username(), AuditService.TOKEN_CREATE, repository.reference(), token.token().id(), Requests.clientIp(ctx, this.services.config()), "user=" + user.username() + ", level=WRITE, npm login");
 		ObjectNode root = ok();
 		root.put("id", "org.couchdb.user:" + user.username());
 		root.put("token", token.secret());
@@ -362,11 +362,11 @@ public class NpmHandler extends FormatHandler {
 		List<SearchHit> page = new ArrayList<>();
 		int total = 0;
 		// Packages the caller may not read are neither found nor counted
-		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> access.allows(AccessLevel.READ, name)).toList();
+		List<String> names = this.services.packages().packageNames(repository.id()).stream().filter(name -> access.allows(AccessLevel.READ, name)).toList();
 		for (int start = 0; start < names.size(); start += SEARCH_BATCH_SIZE) {
 			List<String> batch = names.subList(start, Math.min(names.size(), start + SEARCH_BATCH_SIZE));
-			Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), batch);
-			Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.name(), batch);
+			Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.id(), batch);
+			Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.id(), batch);
 			for (String packageName : batch) {
 				List<PackageVersionEntity> versions = versionsByName.getOrDefault(packageName, List.of());
 				if (versions.isEmpty()) {
@@ -432,7 +432,7 @@ public class NpmHandler extends FormatHandler {
 				return;
 			}
 			this.requireVersions(repository, name);
-			json(ctx, 200, this.services.packages().tags(repository.name(), name));
+			json(ctx, 200, this.services.packages().tags(repository.id(), name));
 			return;
 		}
 		
@@ -446,25 +446,25 @@ public class NpmHandler extends FormatHandler {
 				}
 				JsonNode body = parseBody(this.services.bodies().json(ctx));
 				String version = body.isString() ? body.asString() : null;
-				if (version == null || this.services.packages().get(repository.name(), name, version) == null) {
+				if (version == null || this.services.packages().get(repository.id(), name, version) == null) {
 					throw npmError(404, "Version not found: " + version);
 				}
-				this.services.packages().setTag(repository.name(), name, tag, version);
+				this.services.packages().setTag(repository.id(), name, tag, version);
 			}
 			case "DELETE" -> {
 				if ("latest".equals(tag)) {
 					throw npmError(400, "Can not delete the latest tag");
 				}
-				this.services.packages().deleteTag(repository.name(), name, tag);
+				this.services.packages().deleteTag(repository.id(), name, tag);
 			}
 			default -> throw HttpError.methodNotAllowed();
 		}
-		json(ctx, 200, this.services.packages().tags(repository.name(), name));
+		json(ctx, 200, this.services.packages().tags(repository.id(), name));
 	}
 	
 	@NonNull
 	private List<PackageVersionEntity> requireVersions(@NonNull RepositoryEntity repository, @NonNull String name) throws Exception {
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), name);
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), name);
 		if (versions.isEmpty()) {
 			throw npmError(404, "Not found");
 		}
@@ -488,11 +488,11 @@ public class NpmHandler extends FormatHandler {
 	 */
 	@Nullable
 	private ObjectNode localPackument(@NonNull RepositoryEntity repository, @NonNull String name, @NonNull String base) throws Exception {
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), name);
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), name);
 		if (versions.isEmpty()) {
 			return null;
 		}
-		Map<String, String> tags = this.services.packages().tags(repository.name(), name);
+		Map<String, String> tags = this.services.packages().tags(repository.id(), name);
 		String tarballBase = base + "/" + name + "/-/";
 		
 		ObjectNode root = Json.object();
@@ -529,8 +529,8 @@ public class NpmHandler extends FormatHandler {
 	
 	private void versionManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name, @NonNull String versionOrTag) throws Exception {
 		this.authorize(ctx, repository, AccessLevel.READ, name);
-		String version = this.services.packages().tags(repository.name(), name).getOrDefault(versionOrTag, versionOrTag);
-		PackageVersionEntity entity = this.services.packages().get(repository.name(), name, version);
+		String version = this.services.packages().tags(repository.id(), name).getOrDefault(versionOrTag, versionOrTag);
+		PackageVersionEntity entity = this.services.packages().get(repository.id(), name, version);
 		if (entity == null) {
 			throw npmError(404, "Not found");
 		}
@@ -594,10 +594,10 @@ public class NpmHandler extends FormatHandler {
 		}
 		this.commitVersions(repository, name, manifests, blobs, body.get("dist-tags"), principal);
 		
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), name);
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), name);
 		ObjectNode response = ok();
 		response.put("id", name);
-		response.put("rev", revision(versions, this.services.packages().tags(repository.name(), name)));
+		response.put("rev", revision(versions, this.services.packages().tags(repository.id(), name)));
 		json(ctx, 201, response);
 	}
 	
@@ -619,7 +619,7 @@ public class NpmHandler extends FormatHandler {
 		manifest.put("name", name);
 		manifest.put("version", version);
 		// The public registry answers a publish over an existing version with 403, npm retries a 409 as a revision conflict
-		if (this.services.packages().get(repository.name(), name, version) != null) {
+		if (this.services.packages().get(repository.id(), name, version) != null) {
 			throw npmError(403, "cannot modify pre-existing version: " + version);
 		}
 		
@@ -652,27 +652,27 @@ public class NpmHandler extends FormatHandler {
 			this.services.artifacts().transaction(work -> {
 				for (Map.Entry<String, ObjectNode> entry : manifests.entrySet()) {
 					String version = entry.getKey();
-					if (this.services.packages().get(work, repository.name(), name, version) != null) {
+					if (this.services.packages().get(work, repository.id(), name, version) != null) {
 						throw npmError(403, "cannot modify pre-existing version: " + version);
 					}
-					this.services.artifacts().put(work, repository.name(), name + "/-/" + tarballName(name, version), blobs.get(version), "application/octet-stream", name, version, null, username(principal));
-					this.services.packages().create(work, repository.name(), name, version, Json.write(entry.getValue()), username(principal));
+					this.services.artifacts().put(work, repository.id(), name + "/-/" + tarballName(name, version), blobs.get(version), "application/octet-stream", name, version, null, username(principal));
+					this.services.packages().create(work, repository.id(), name, version, Json.write(entry.getValue()), username(principal));
 				}
 				
-				Map<String, String> tags = this.services.packages().tags(work, repository.name(), name);
+				Map<String, String> tags = this.services.packages().tags(work, repository.id(), name);
 				Set<String> known = new HashSet<>(manifests.keySet());
-				this.services.packages().versions(work, repository.name(), name).forEach(version -> known.add(version.version()));
+				this.services.packages().versions(work, repository.id(), name).forEach(version -> known.add(version.version()));
 				if (distTags != null && distTags.isObject()) {
 					for (Map.Entry<String, JsonNode> entry : distTags.properties()) {
 						// A tag can only point to a version that exists, otherwise clients resolving it would fail
 						if (entry.getValue().isString() && known.contains(entry.getValue().asString()) && TAG.matcher(entry.getKey()).matches()) {
-							this.services.packages().setTag(work, repository.name(), name, entry.getKey(), entry.getValue().asString());
+							this.services.packages().setTag(work, repository.id(), name, entry.getKey(), entry.getValue().asString());
 							tags.put(entry.getKey(), entry.getValue().asString());
 						}
 					}
 				}
 				if (!tags.containsKey("latest")) {
-					this.services.packages().setTag(work, repository.name(), name, "latest", manifests.keySet().stream().max(Versions.SEMVER).orElseThrow());
+					this.services.packages().setTag(work, repository.id(), name, "latest", manifests.keySet().stream().max(Versions.SEMVER).orElseThrow());
 				}
 				return null;
 			});
@@ -733,12 +733,12 @@ public class NpmHandler extends FormatHandler {
 			throw HttpError.badRequest("Invalid dist tag: " + tag);
 		}
 		String path = name + "/-/" + tarballName(name, version);
-		FileEntity existing = this.services.artifacts().get(repository.name(), path);
+		FileEntity existing = this.services.artifacts().get(repository.id(), path);
 		if (existing != null && existing.sha256().equals(file.blob().sha256())) {
 			return new Upload.Result(name, version, List.of(path), false);
 		}
 		// npm answers 403 like the public registry, the management api answers a conflict like for the other types
-		if (this.services.packages().get(repository.name(), name, version) != null) {
+		if (this.services.packages().get(repository.id(), name, version) != null) {
 			throw HttpError.conflict("Version " + version + " of " + name + " already exists, published versions are immutable");
 		}
 		entries.entrySet().stream().filter(entry -> PackageDocuments.readmeRank(PackageArchive.fileName(entry.getKey())) >= 0)
@@ -765,7 +765,7 @@ public class NpmHandler extends FormatHandler {
 	protected @NonNull PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
 		PromotedVersion plan = super.planPromotion(promotion, packageName, version);
 		Map<String, String> tags = new LinkedHashMap<>();
-		this.services.packages().tags(promotion.source().repository().name(), packageName).forEach((tag, target) -> {
+		this.services.packages().tags(promotion.source().repository().id(), packageName).forEach((tag, target) -> {
 			if (target.equals(version)) {
 				tags.put(tag, target);
 			}
@@ -779,7 +779,7 @@ public class NpmHandler extends FormatHandler {
 	 */
 	@Override
 	protected boolean promoteTags(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
-		String target = promotion.target().repository().name();
+		String target = promotion.target().repository().id();
 		String name = Objects.requireNonNull(plan.packageName());
 		String version = Objects.requireNonNull(plan.version());
 		Map<String, String> current = this.services.packages().tags(work, target, name);
@@ -805,7 +805,7 @@ public class NpmHandler extends FormatHandler {
 	@Override
 	protected void removePromoted(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
 		super.removePromoted(work, promotion, plan);
-		String source = promotion.source().repository().name();
+		String source = promotion.source().repository().id();
 		String name = Objects.requireNonNull(plan.packageName());
 		List<String> remaining = this.services.packages().versions(work, source, name).stream().map(PackageVersionEntity::version).toList();
 		if (!remaining.isEmpty() && !this.services.packages().tags(work, source, name).containsKey("latest")) {
@@ -860,24 +860,24 @@ public class NpmHandler extends FormatHandler {
 				changed = manifest.remove("deprecated") != null;
 			}
 			if (changed) {
-				this.services.packages().updateMetadata(work, repository.name(), name, version.version(), Json.write(manifest));
+				this.services.packages().updateMetadata(work, repository.id(), name, version.version(), Json.write(manifest));
 			}
 		}
 		
 		for (PackageVersionEntity version : removed) {
-			this.services.packages().delete(work, repository.name(), name, version.version());
-			this.services.artifacts().deleteVersion(work, repository.name(), name, version.version());
+			this.services.packages().delete(work, repository.id(), name, version.version());
+			this.services.artifacts().deleteVersion(work, repository.id(), name, version.version());
 		}
 		
 		Set<String> remaining = new HashSet<>();
-		for (PackageVersionEntity version : this.services.packages().versions(work, repository.name(), name)) {
+		for (PackageVersionEntity version : this.services.packages().versions(work, repository.id(), name)) {
 			remaining.add(version.version());
 		}
-		Map<String, String> tags = this.services.packages().tags(work, repository.name(), name);
+		Map<String, String> tags = this.services.packages().tags(work, repository.id(), name);
 		if (revision && distTags != null && distTags.isObject()) {
 			for (String tag : tags.keySet()) {
 				if (!distTags.has(tag)) {
-					this.services.packages().deleteTag(work, repository.name(), name, tag);
+					this.services.packages().deleteTag(work, repository.id(), name, tag);
 				}
 			}
 		}
@@ -885,17 +885,17 @@ public class NpmHandler extends FormatHandler {
 			for (Map.Entry<String, JsonNode> entry : distTags.properties()) {
 				String version = entry.getValue().asString();
 				if (remaining.contains(version) && TAG.matcher(entry.getKey()).matches()) {
-					this.services.packages().setTag(work, repository.name(), name, entry.getKey(), version);
+					this.services.packages().setTag(work, repository.id(), name, entry.getKey(), version);
 				}
 			}
 		}
-		for (Map.Entry<String, String> tag : this.services.packages().tags(work, repository.name(), name).entrySet()) {
+		for (Map.Entry<String, String> tag : this.services.packages().tags(work, repository.id(), name).entrySet()) {
 			if (!remaining.contains(tag.getValue())) {
-				this.services.packages().deleteTag(work, repository.name(), name, tag.getKey());
+				this.services.packages().deleteTag(work, repository.id(), name, tag.getKey());
 			}
 		}
-		if (!remaining.isEmpty() && !this.services.packages().tags(work, repository.name(), name).containsKey("latest")) {
-			this.services.packages().setTag(work, repository.name(), name, "latest", remaining.stream().max(Versions.SEMVER).orElseThrow());
+		if (!remaining.isEmpty() && !this.services.packages().tags(work, repository.id(), name).containsKey("latest")) {
+			this.services.packages().setTag(work, repository.id(), name, "latest", remaining.stream().max(Versions.SEMVER).orElseThrow());
 		}
 	}
 	
@@ -904,10 +904,10 @@ public class NpmHandler extends FormatHandler {
 		List<PackageVersionEntity> versions = this.requireVersions(repository, name);
 		this.services.artifacts().transaction(work -> {
 			for (PackageVersionEntity version : versions) {
-				this.services.packages().delete(work, repository.name(), name, version.version());
-				this.services.artifacts().deleteVersion(work, repository.name(), name, version.version());
+				this.services.packages().delete(work, repository.id(), name, version.version());
+				this.services.artifacts().deleteVersion(work, repository.id(), name, version.version());
 			}
-			this.services.packages().deleteTags(work, repository.name(), name);
+			this.services.packages().deleteTags(work, repository.id(), name);
 			return null;
 		});
 		json(ctx, 200, ok());
@@ -1141,7 +1141,7 @@ public class NpmHandler extends FormatHandler {
 	private boolean serveTarball(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String name, @NonNull String file) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
-				FileEntity stored = this.services.artifacts().get(repository.name(), name + "/-/" + file);
+				FileEntity stored = this.services.artifacts().get(repository.id(), name + "/-/" + file);
 				if (stored == null) {
 					return false;
 				}
@@ -1168,7 +1168,7 @@ public class NpmHandler extends FormatHandler {
 	 */
 	private boolean serveRemoteTarball(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String name, @NonNull String file) throws Exception {
 		String path = name + "/-/" + file;
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
 			return true;

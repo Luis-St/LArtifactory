@@ -90,7 +90,7 @@ final class RemoteContent {
 	@NonNull
 	Lookup lookup(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String key, @NonNull URI uri, @NonNull Map<String, String> headers, int maxSize,
 				  @Nullable Consumer<String> validator) throws SqlException {
-		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.name(), key);
+		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.id(), key);
 		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
 		if (stored != null && stored.fetchedAt().plus(ttl).isAfter(Instant.now())) {
 			return Lookup.of(stored);
@@ -118,16 +118,16 @@ final class RemoteContent {
 				if (stored == null) {
 					return Lookup.UNAVAILABLE;
 				}
-				this.services.repositories().touchRemoteMetadata(repository.name(), key);
+				this.services.repositories().touchRemoteMetadata(repository.id(), key);
 				return Lookup.of(stored);
 			}
 			data = response.body().readNBytes(maxSize + 1);
 		} catch (IOException e) {
-			LOGGER.warn("Failed to read {} from the upstream of {}: {}", uri, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to read {} from the upstream of {}: {}", uri, repository.reference(), e.getMessage());
 			return stored == null ? Lookup.UNAVAILABLE : Lookup.of(stored);
 		}
 		if (data.length > maxSize) {
-			LOGGER.warn("Upstream metadata {} of {} exceeds {} bytes", uri, repository.name(), maxSize);
+			LOGGER.warn("Upstream metadata {} of {} exceeds {} bytes", uri, repository.reference(), maxSize);
 			return stored == null ? Lookup.UNAVAILABLE : Lookup.of(stored);
 		}
 		String content = new String(data, StandardCharsets.UTF_8);
@@ -135,7 +135,7 @@ final class RemoteContent {
 			try {
 				validator.accept(content);
 			} catch (IllegalArgumentException e) {
-				LOGGER.warn("Upstream metadata {} of {} is not valid: {}", uri, repository.name(), e.getMessage());
+				LOGGER.warn("Upstream metadata {} of {} is not valid: {}", uri, repository.reference(), e.getMessage());
 				if (stored == null) {
 					throw HttpError.of(502, "Upstream metadata " + key + " of " + repository.name() + " is not valid: " + e.getMessage());
 				}
@@ -143,7 +143,7 @@ final class RemoteContent {
 			}
 		}
 		String url = response.uri().toString().length() <= MAX_URL_LENGTH ? response.uri().toString() : uri.toString();
-		RemoteMetadataEntity fetched = new RemoteMetadataEntity(repository.name(), key, content, response.contentType(), url,
+		RemoteMetadataEntity fetched = new RemoteMetadataEntity(repository.id(), key, content, response.contentType(), url,
 			response.etag(), response.lastModified(), Instant.now());
 		this.services.repositories().storeRemoteMetadata(fetched);
 		return Lookup.of(fetched);
@@ -161,7 +161,7 @@ final class RemoteContent {
 	 */
 	boolean serveArtifact(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri,
 						  @Nullable CachedVersion version, @NonNull Map<String, String> digests) throws Exception {
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
 			return true;
@@ -205,13 +205,13 @@ final class RemoteContent {
 		try (response) {
 			blob = this.services.artifacts().upload(tee);
 		} catch (IOException | HttpError e) {
-			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.reference(), e.getMessage());
 			throw AbortedResponse.fail(ctx, 502, "The upstream artifact " + path + " could not be fetched");
 		}
 		for (Map.Entry<String, String> digest : digests.entrySet()) {
 			if (!blob.digest(digest.getKey()).equalsIgnoreCase(digest.getValue())) {
 				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
-				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata, it was not cached", uri, repository.name(), digest.getKey());
+				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata, it was not cached", uri, repository.reference(), digest.getKey());
 				// The last chunk is held back and the response is aborted, the client receives a failed transfer instead of an artifact that does not match
 				throw AbortedResponse.fail(ctx, 502, "Upstream artifact " + path + " does not match the checksum of its metadata");
 			}
@@ -298,7 +298,7 @@ final class RemoteContent {
 	 */
 	int serveArtifactWithStatus(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri,
 								@Nullable CachedVersion version, @NonNull String contentType, boolean count) throws Exception {
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			this.serve(ctx, new RemoteFile(cached, count), contentType);
 			return 200;
@@ -319,7 +319,7 @@ final class RemoteContent {
 		try (response) {
 			blob = this.services.artifacts().upload(response.body());
 		} catch (IOException | HttpError e) {
-			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.reference(), e.getMessage());
 			return 502;
 		}
 		RemoteFile file = this.store(repository, path, blob, contentType, version);
@@ -347,7 +347,7 @@ final class RemoteContent {
 	 */
 	@Nullable
 	RemoteFile cached(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String path, @NonNull URI uri, boolean refresh, @NonNull String contentType) throws Exception {
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		Duration ttl = Duration.ofMinutes(this.services.config().remoteMetadataTtlMinutes());
 		if (cached != null && (!refresh || cached.createdAt().plus(ttl).isAfter(Instant.now()))) {
 			return new RemoteFile(cached, true);
@@ -375,13 +375,13 @@ final class RemoteContent {
 		try (response) {
 			blob = this.services.artifacts().upload(response.body());
 		} catch (IOException | HttpError e) {
-			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to cache {} from the upstream of {}: {}", path, repository.reference(), e.getMessage());
 			return stale == null ? null : new RemoteFile(stale, true);
 		}
 		for (Map.Entry<String, String> digest : digests.entrySet()) {
 			if (!blob.digest(digest.getKey()).equalsIgnoreCase(digest.getValue())) {
 				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
-				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata", uri, repository.name(), digest.getKey());
+				LOGGER.warn("Upstream artifact {} of {} does not match the {} digest of its metadata", uri, repository.reference(), digest.getKey());
 				throw HttpError.of(502, "Upstream artifact " + path + " does not match the checksum of its metadata");
 			}
 		}
@@ -401,9 +401,9 @@ final class RemoteContent {
 		String versionName = version == null ? null : version.version();
 		try {
 			FileEntity file = this.services.artifacts().transaction(work -> {
-				FileEntity stored = this.services.artifacts().putCached(work, repository.name(), path, blob, contentType, packageName, versionName, version == null ? null : version.fileMetadata());
+				FileEntity stored = this.services.artifacts().putCached(work, repository.id(), path, blob, contentType, packageName, versionName, version == null ? null : version.fileMetadata());
 				if (version != null) {
-					this.services.packages().ensure(work, repository.name(), version.packageName(), version.version(), version.metadata(), CREATOR);
+					this.services.packages().ensure(work, repository.id(), version.packageName(), version.version(), version.metadata(), CREATOR);
 				}
 				return stored;
 			});
@@ -412,14 +412,14 @@ final class RemoteContent {
 			if (e.status() != 507) {
 				throw e;
 			}
-			LOGGER.info("Not caching {} in {}, the storage quota of the repository is exhausted", path, repository.name());
+			LOGGER.info("Not caching {} in {}, the storage quota of the repository is exhausted", path, repository.reference());
 			return new RemoteFile(uncached(repository, path, blob, contentType, packageName, versionName), false);
 		} catch (SqlException e) {
 			if (!SqlErrors.isUniqueViolation(e)) {
 				throw e;
 			}
 			// A concurrent request for the same path cached it first, its copy is served
-			FileEntity concurrent = this.services.artifacts().get(repository.name(), path);
+			FileEntity concurrent = this.services.artifacts().get(repository.id(), path);
 			if (concurrent == null) {
 				throw e;
 			}
@@ -432,7 +432,7 @@ final class RemoteContent {
 	 */
 	@NonNull
 	static FileEntity uncached(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version) {
-		return new FileEntity(repository.name(), path, packageName, version, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, Instant.now(), null);
+		return new FileEntity(repository.id(), path, packageName, version, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), contentType, null, Instant.now(), null);
 	}
 	
 	/**
@@ -494,7 +494,7 @@ final class RemoteContent {
 			byte[] data = input.readNBytes(limit + 1);
 			return data.length > limit ? null : data;
 		} catch (IOException e) {
-			LOGGER.warn("Failed to read {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to read {} from the upstream of {}: {}", path, repository.reference(), e.getMessage());
 			return null;
 		}
 	}

@@ -110,10 +110,10 @@ final class DebianRemote {
 	}
 
 	@NonNull
-	private static URI uri(@NonNull RemoteConfigEntity remote, @NonNull String path) {
+	private URI uri(@NonNull RemoteConfigEntity remote, @NonNull String path) {
 		URI uri = ProxyService.resolve(remote, path);
 		if (uri == null) {
-			throw HttpError.of(502, "Invalid upstream url of repository " + remote.repository());
+			throw HttpError.of(502, "Invalid upstream url of repository " + this.services.repositories().reference(remote.repository()));
 		}
 		return uri;
 	}
@@ -163,7 +163,7 @@ final class DebianRemote {
 	 * Serves a file below {@code dists/{distribution}/} of a remote repository.<br>
 	 */
 	void serveIndex(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String distribution, @NonNull List<String> rest) throws Exception {
-		RemoteConfigEntity remote = Objects.requireNonNull(this.services.repositories().remoteConfig(repository.name()), "Remote configuration of " + repository.name());
+		RemoteConfigEntity remote = Objects.requireNonNull(this.services.repositories().remoteConfig(repository.id()), "Remote configuration of " + repository.reference());
 		UpstreamRelease release = this.release(repository, remote, distribution);
 		if (release == null) {
 			throw HttpError.notFound("No such distribution: " + distribution);
@@ -202,7 +202,7 @@ final class DebianRemote {
 			entry = release.index().byHash(directory, rest.get(byHash + 1), hex);
 			if (entry == null && "SHA256".equals(rest.get(byHash + 1))) {
 				// An index of the previous release, a client that fetched the previous InRelease still finds it while it is cached
-				FileEntity previous = this.services.artifacts().get(repository.name(), prefix + path);
+				FileEntity previous = this.services.artifacts().get(repository.id(), prefix + path);
 				if (previous != null) {
 					this.services.artifacts().serveUncounted(ctx, previous);
 					return;
@@ -223,7 +223,7 @@ final class DebianRemote {
 	 */
 	@NonNull
 	private Signed signed(@NonNull RepositoryEntity repository, @NonNull String distribution, @NonNull String text) {
-		String key = repository.name() + "\0" + distribution;
+		String key = repository.id() + "\0" + distribution;
 		// The key is part of the hash, so a key restored from a backup signs the text again
 		String hash = BlobStore.sha256Hex(this.signingKey.get().signingFingerprint() + "\0" + text);
 		Signed current = this.signed.get(key);
@@ -260,7 +260,7 @@ final class DebianRemote {
 		String sha256 = Objects.requireNonNull(entry.sha256());
 		String prefix = "dists/" + distribution + "/" + (entry.directory().isEmpty() ? "" : entry.directory() + "/");
 		String path = prefix + "by-hash/SHA256/" + sha256;
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			return new RemoteContent.RemoteFile(cached, true);
 		}
@@ -279,12 +279,12 @@ final class DebianRemote {
 			try (response) {
 				blob = this.services.artifacts().upload(response.body());
 			} catch (IOException | HttpError e) {
-				LOGGER.warn("Failed to fetch {} from the upstream of {}: {}", uri, repository.name(), e.getMessage());
+				LOGGER.warn("Failed to fetch {} from the upstream of {}: {}", uri, repository.reference(), e.getMessage());
 				continue;
 			}
 			if (blob.size() != entry.size() || !blob.sha256().equals(sha256)) {
 				this.services.artifacts().releaseBlobs(List.of(PathRepositoryHandler.fakeFile(repository, blob)));
-				LOGGER.warn("Upstream index {} of {} does not match the hash of its Release", uri, repository.name());
+				LOGGER.warn("Upstream index {} of {} does not match the hash of its Release", uri, repository.reference());
 				mismatch = true;
 				continue;
 			}
@@ -323,7 +323,7 @@ final class DebianRemote {
 	 * The indexes of the previous release are kept, so a client that fetched the previous {@code InRelease} still finds them by hash.<br>
 	 */
 	private void pruneIndexes(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String distribution, @NonNull UpstreamRelease release) throws SqlException {
-		String key = repository.name() + "\0" + distribution;
+		String key = repository.id() + "\0" + distribution;
 		String hash = BlobStore.sha256Hex(release.text());
 		Set<String> hashes = new HashSet<>();
 		release.index().entries().values().forEach(entry -> hashes.add(entry.sha256()));
@@ -338,10 +338,10 @@ final class DebianRemote {
 		if (previous == null || !remote.cacheEnabled()) {
 			return;
 		}
-		for (FileEntity file : this.services.artifacts().list(repository.name(), "dists/" + distribution + "/")) {
+		for (FileEntity file : this.services.artifacts().list(repository.id(), "dists/" + distribution + "/")) {
 			String hex = file.path().substring(file.path().lastIndexOf('/') + 1);
 			if (!hashes.contains(hex) && !previous.hashes().contains(hex)) {
-				this.services.artifacts().deleteCached(repository.name(), file.path());
+				this.services.artifacts().deleteCached(repository.id(), file.path());
 			}
 		}
 	}
@@ -358,12 +358,12 @@ final class DebianRemote {
 		if (!access.allows(AccessLevel.READ, packageName(path))) {
 			return false;
 		}
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			this.services.artifacts().serve(ctx, cached, DebianHandler.CONTENT_TYPE);
 			return true;
 		}
-		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.name());
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.id());
 		if (remote == null) {
 			return false;
 		}
@@ -380,7 +380,7 @@ final class DebianRemote {
 		try (response) {
 			blob = this.services.artifacts().upload(response.body());
 		} catch (IOException | HttpError e) {
-			LOGGER.warn("Failed to fetch {} from the upstream of {}: {}", path, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to fetch {} from the upstream of {}: {}", path, repository.reference(), e.getMessage());
 			return false;
 		}
 		if (blob.size() != expected.size() || !blob.sha256().equals(expected.sha256())) {
@@ -397,7 +397,7 @@ final class DebianRemote {
 				version = new RemoteContent.CachedVersion(name, number, DebianHandler.versionMetadata(control), DebianHandler.fileMetadata(null, expected.component(), architecture, control));
 			}
 		} catch (IOException e) {
-			LOGGER.info("Caching {} of {} without a version, its control file can not be read: {}", path, repository.name(), e.getMessage());
+			LOGGER.info("Caching {} of {} without a version, its control file can not be read: {}", path, repository.reference(), e.getMessage());
 		}
 		RemoteContent.RemoteFile file = this.remoteContent.store(repository, path, blob, DebianHandler.CONTENT_TYPE, version);
 		this.remoteContent.serve(ctx, file, DebianHandler.CONTENT_TYPE);
@@ -416,7 +416,7 @@ final class DebianRemote {
 		List<String> segments = List.of(path.split("/"));
 		String architecture = architecture(segments.getLast());
 		Set<String> distributions = new TreeSet<>();
-		for (String key : this.services.repositories().remoteMetadataKeys(repository.name(), "dists/")) {
+		for (String key : this.services.repositories().remoteMetadataKeys(repository.id(), "dists/")) {
 			if (key.endsWith("/InRelease") || key.endsWith("/Release")) {
 				distributions.add(key.substring("dists/".length(), key.lastIndexOf('/')));
 			}
@@ -441,11 +441,11 @@ final class DebianRemote {
 				variants.computeIfAbsent(parts[0] + "/" + parts[1], _ -> new ArrayList<>()).add(entry);
 			}
 			for (Map.Entry<String, List<DebianIndex.Entry>> index : variants.entrySet()) {
-				String key = PoolIndexCache.key(repository.name(), index.getValue());
+				String key = PoolIndexCache.key(repository.id(), index.getValue());
 				Map<String, PoolHash> hashes = this.poolIndexes.get(key);
 				for (int i = 0; hashes == null && i < index.getValue().size(); i++) {
 					DebianIndex.Entry entry = index.getValue().get(i);
-					FileEntity cached = this.services.artifacts().get(repository.name(), "dists/" + distribution + "/" + entry.directory() + "/by-hash/SHA256/" + entry.sha256());
+					FileEntity cached = this.services.artifacts().get(repository.id(), "dists/" + distribution + "/" + entry.directory() + "/by-hash/SHA256/" + entry.sha256());
 					if (cached != null) {
 						hashes = this.poolIndex(key, entry, cached);
 					}
@@ -463,13 +463,13 @@ final class DebianRemote {
 	 * Returns the {@code Release} stored for a distribution without asking the upstream, null if none is stored.<br>
 	 */
 	private DebianIndex.@Nullable Release storedRelease(@NonNull RepositoryEntity repository, @NonNull String distribution) throws SqlException {
-		RemoteMetadataEntity inRelease = this.services.repositories().remoteMetadata(repository.name(), "dists/" + distribution + "/InRelease");
+		RemoteMetadataEntity inRelease = this.services.repositories().remoteMetadata(repository.id(), "dists/" + distribution + "/InRelease");
 		try {
 			if (inRelease != null) {
 				return DebianIndex.parseRelease(OpenPgpVerifier.clearSignedText(inRelease.content()));
 			}
 		} catch (IllegalArgumentException ignored) {}
-		RemoteMetadataEntity release = this.services.repositories().remoteMetadata(repository.name(), "dists/" + distribution + "/Release");
+		RemoteMetadataEntity release = this.services.repositories().remoteMetadata(repository.id(), "dists/" + distribution + "/Release");
 		return release == null ? null : DebianIndex.parseRelease(release.content());
 	}
 

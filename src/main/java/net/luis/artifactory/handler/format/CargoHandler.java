@@ -249,7 +249,7 @@ public class CargoHandler extends FormatHandler {
 		switch (kind) {
 			case LOCAL -> {
 				List<ObjectNode> lines = new ArrayList<>();
-				for (PackageVersionEntity version : this.services.packages().versions(repository.name(), crate)) {
+				for (PackageVersionEntity version : this.services.packages().versions(repository.id(), crate)) {
 					ObjectNode line = Json.parseObject(version.metadata());
 					line.put("yanked", version.yanked());
 					line.remove("_publish");
@@ -310,7 +310,7 @@ public class CargoHandler extends FormatHandler {
 	private boolean serveCrate(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String crate, @NonNull String version) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
-				FileEntity file = this.services.artifacts().get(repository.name(), cratePath(crate, version));
+				FileEntity file = this.services.artifacts().get(repository.id(), cratePath(crate, version));
 				if (file == null) {
 					return false;
 				}
@@ -358,11 +358,11 @@ public class CargoHandler extends FormatHandler {
 		ObjectNode root = Json.object();
 		ArrayNode crates = root.putArray("crates");
 		int total = 0;
-		for (String crate : this.services.packages().packageNames(repository.name())) {
+		for (String crate : this.services.packages().packageNames(repository.id())) {
 			if ((!query.isEmpty() && !crate.contains(query.replace('_', '-')) && !crate.contains(query)) || !access.allows(AccessLevel.READ, crate)) {
 				continue;
 			}
-			List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), crate);
+			List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), crate);
 			if (versions.isEmpty()) {
 				continue;
 			}
@@ -477,7 +477,7 @@ public class CargoHandler extends FormatHandler {
 	 */
 	private boolean serveRemoteCrate(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version) throws Exception {
 		String path = cratePath(crate, version);
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
 			return true;
@@ -655,12 +655,12 @@ public class CargoHandler extends FormatHandler {
 			throw cargoError(403, "not permitted to publish crate `" + name + "` to repository " + repository.name());
 		}
 		// Cargo treats '-' and '_' in crate names as equal, so foo-bar and foo_bar must not become two crates
-		for (String other : this.services.packages().packageNames(repository.name())) {
+		for (String other : this.services.packages().packageNames(repository.id())) {
 			if (!other.equals(key) && canonicalName(other).equals(canonicalName(key))) {
 				throw cargoError(400, "crate `" + name + "` conflicts with the existing crate `" + other + "`");
 			}
 		}
-		List<PackageVersionEntity> existing = this.services.packages().versions(repository.name(), key);
+		List<PackageVersionEntity> existing = this.services.packages().versions(repository.id(), key);
 		for (PackageVersionEntity entity : existing) {
 			if (stripBuild(entity.version()).equals(stripBuild(version))) {
 				throw cargoError(409, "crate version `" + version + "` is already uploaded");
@@ -686,8 +686,8 @@ public class CargoHandler extends FormatHandler {
 		ObjectNode line = indexLine(payload, name, version, blob.sha256());
 		try {
 			this.services.artifacts().transaction(work -> {
-				this.services.artifacts().put(work, repository.name(), cratePath(key, version), blob, "application/octet-stream", key, version, null, username(principal));
-				return this.services.packages().create(work, repository.name(), key, version, Json.write(line), username(principal));
+				this.services.artifacts().put(work, repository.id(), cratePath(key, version), blob, "application/octet-stream", key, version, null, username(principal));
+				return this.services.packages().create(work, repository.id(), key, version, Json.write(line), username(principal));
 			});
 		} catch (SqlException e) {
 			if (SqlErrors.isUniqueViolation(e)) {
@@ -787,7 +787,7 @@ public class CargoHandler extends FormatHandler {
 		try {
 			this.checkPublish(upload.access(), payload);
 		} catch (HttpError e) {
-			FileEntity existing = this.services.artifacts().get(upload.repository().name(), cratePath(Objects.requireNonNullElse(Json.text(payload, "name"), "").toLowerCase(Locale.ROOT), Objects.requireNonNullElse(Json.text(payload, "vers"), "")));
+			FileEntity existing = this.services.artifacts().get(upload.repository().id(), cratePath(Objects.requireNonNullElse(Json.text(payload, "name"), "").toLowerCase(Locale.ROOT), Objects.requireNonNullElse(Json.text(payload, "vers"), "")));
 			if (e.status() == 409 && existing != null && existing.sha256().equals(file.blob().sha256())) {
 				return new Upload.Result(existing.packageName(), existing.version(), List.of(existing.path()), false);
 			}
@@ -806,17 +806,17 @@ public class CargoHandler extends FormatHandler {
 	 */
 	@Override
 	protected void checkPromotion(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
-		String target = promotion.target().repository().name();
+		String target = promotion.target().repository().id();
 		String key = Objects.requireNonNull(plan.packageName());
 		String version = Objects.requireNonNull(plan.version());
 		for (String other : this.services.packages().packageNames(target)) {
 			if (!other.equals(key) && canonicalName(other).equals(canonicalName(key))) {
-				throw HttpError.conflict("crate `" + key + "` conflicts with the crate `" + other + "` of repository " + target);
+				throw HttpError.conflict("crate `" + key + "` conflicts with the crate `" + other + "` of repository " + promotion.target().repository().name());
 			}
 		}
 		for (PackageVersionEntity entity : this.services.packages().versions(work, target, key)) {
 			if (!entity.version().equals(version) && stripBuild(entity.version()).equals(stripBuild(version))) {
-				throw HttpError.conflict("crate version `" + version + "` conflicts with the version `" + entity.version() + "` of repository " + target);
+				throw HttpError.conflict("crate version `" + version + "` conflicts with the version `" + entity.version() + "` of repository " + promotion.target().repository().name());
 			}
 		}
 	}
@@ -831,7 +831,7 @@ public class CargoHandler extends FormatHandler {
 		if (promotion.sourceKind() != RepositoryClass.REMOTE || plan.metadata() == null) {
 			return plan;
 		}
-		RemoteConfigEntity remote = this.services.repositories().remoteConfig(promotion.source().repository().name());
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(promotion.source().repository().id());
 		if (remote == null) {
 			return plan;
 		}
@@ -848,7 +848,7 @@ public class CargoHandler extends FormatHandler {
 	
 	private void yank(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String version, boolean yanked) throws Exception {
 		this.authorize(ctx, repository, AccessLevel.WRITE, crate);
-		if (!this.services.packages().setYanked(repository.name(), crate, version, yanked)) {
+		if (!this.services.packages().setYanked(repository.id(), crate, version, yanked)) {
 			throw cargoError(404, "No such package or version");
 		}
 		ObjectNode root = Json.object();
@@ -858,7 +858,7 @@ public class CargoHandler extends FormatHandler {
 	
 	private void owners(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String crate, @NonNull String method) throws Exception {
 		this.authorize(ctx, repository, "GET".equals(method) ? AccessLevel.READ : AccessLevel.WRITE, crate);
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), crate);
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), crate);
 		if (versions.isEmpty()) {
 			throw cargoError(404, "No such package");
 		}

@@ -25,13 +25,13 @@ public record WebhookResponse(
 ) {
 	
 	@NonNull
-	public static WebhookResponse of(@NonNull WebhookEntity entity) {
+	public static WebhookResponse of(@NonNull WebhookEntity entity, @Nullable String repository) {
 		List<String> events = entity.events() == null || entity.events().isBlank()
 			? List.of()
 			: List.of(entity.events().split("[,\\s]+"));
 		return new WebhookResponse(
 			entity.id(),
-			entity.repository(),
+			repository,
 			entity.url(),
 			entity.secret() != null && !entity.secret().isBlank(),
 			events,

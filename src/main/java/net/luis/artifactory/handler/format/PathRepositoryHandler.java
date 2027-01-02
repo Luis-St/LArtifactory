@@ -114,7 +114,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	
 	@NonNull
 	protected static FileEntity fakeFile(@NonNull RepositoryEntity repository, @NonNull StoredBlob blob) {
-		return new FileEntity(repository.name(), "", null, null, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), "", null, java.time.Instant.now(), null);
+		return new FileEntity(repository.id(), "", null, null, blob.size(), blob.sha256(), blob.sha1(), blob.md5(), blob.sha512(), "", null, java.time.Instant.now(), null);
 	}
 	
 	@NonNull
@@ -168,7 +168,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 */
 	protected void get(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path, boolean directory) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.READ);
-		RepositoryClass kind = this.services.repositories().classOf(repository.name());
+		RepositoryClass kind = this.services.repositories().classOf(repository.id());
 		
 		if (!directory && !path.isEmpty()) {
 			if (access.allows(AccessLevel.READ, path)) {
@@ -178,7 +178,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 						return;
 					}
 					for (RepositoryAccess member : members) {
-						if (this.serveFrom(ctx, member, this.services.repositories().classOf(member.repository().name()), path)) {
+						if (this.serveFrom(ctx, member, this.services.repositories().classOf(member.repository().id()), path)) {
 							return;
 						}
 					}
@@ -211,7 +211,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	}
 	
 	private boolean serveLocal(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
-		FileEntity file = this.services.artifacts().get(repository.name(), path);
+		FileEntity file = this.services.artifacts().get(repository.id(), path);
 		if (file == null) {
 			return false;
 		}
@@ -235,7 +235,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		if (checksum == null) {
 			return false;
 		}
-		FileEntity base = this.services.artifacts().get(repository.name(), stripExtension(path));
+		FileEntity base = this.services.artifacts().get(repository.id(), stripExtension(path));
 		if (base == null) {
 			return false;
 		}
@@ -244,7 +244,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	}
 	
 	private boolean serveRemote(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
-		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.name());
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.id());
 		URI uri = remote == null ? null : ProxyService.resolve(remote, path);
 		if (remote == null || !remote.cacheEnabled()) {
 			// Files cached while caching was enabled are still served
@@ -269,7 +269,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 * @return The content, null if the file does not exist or is larger than the limit
 	 */
 	protected byte @Nullable [] readRemote(@NonNull RepositoryEntity repository, @NonNull String path, int limit) throws Exception {
-		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.name());
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.id());
 		URI uri = remote == null ? null : ProxyService.resolve(remote, path);
 		if (uri == null) {
 			return null;
@@ -317,9 +317,9 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 */
 	private ArtifactService.@NonNull DirectoryListing listing(@NonNull RepositoryAccess access, @NonNull RepositoryAccess outer, @NonNull String prefix) throws SqlException {
 		if (access.allows(AccessLevel.READ) && outer.allows(AccessLevel.READ)) {
-			return this.services.artifacts().listDirectory(access.repository().name(), prefix);
+			return this.services.artifacts().listDirectory(access.repository().id(), prefix);
 		}
-		return this.services.artifacts().listDirectory(access.repository().name(), prefix, file -> access.allowsFile(AccessLevel.READ, file) && outer.allowsFile(AccessLevel.READ, file));
+		return this.services.artifacts().listDirectory(access.repository().id(), prefix, file -> access.allowsFile(AccessLevel.READ, file) && outer.allowsFile(AccessLevel.READ, file));
 	}
 	
 	private boolean listDirectory(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull String path, @NonNull RepositoryAccess access) throws Exception {
@@ -380,7 +380,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	
 	protected void put(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
 		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, path);
-		if (this.services.repositories().classOf(repository.name()) != RepositoryClass.LOCAL) {
+		if (this.services.repositories().classOf(repository.id()) != RepositoryClass.LOCAL) {
 			throw HttpError.of(405, "Can not publish to a remote or virtual repository, they are read only");
 		}
 		
@@ -390,7 +390,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		
 		String checksum = this.checksumSidecars() ? checksumExtension(path) : null;
 		if (checksum != null) {
-			FileEntity base = this.services.artifacts().get(repository.name(), stripExtension(path));
+			FileEntity base = this.services.artifacts().get(repository.id(), stripExtension(path));
 			if (base != null) {
 				String declared = readChecksum(ctx);
 				if (!declared.equalsIgnoreCase(digest(base, checksum))) {
@@ -402,7 +402,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		}
 		
 		// A declared size beyond the storage quota is rejected before the body is read, the stored size is checked again when the file is recorded
-		this.services.artifacts().requireQuota(repository.name(), path, ctx.req().getContentLengthLong());
+		this.services.artifacts().requireQuota(repository.id(), path, ctx.req().getContentLengthLong());
 		StoredBlob blob;
 		try (InputStream input = ctx.bodyInputStream()) {
 			blob = this.services.artifacts().upload(input);
@@ -433,7 +433,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		if (!immutable) {
 			return false;
 		}
-		FileEntity existing = this.services.artifacts().get(work, repository.name(), path);
+		FileEntity existing = this.services.artifacts().get(work, repository.id(), path);
 		if (existing == null) {
 			return false;
 		}
@@ -475,9 +475,9 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	 */
 	protected void record(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String contentType, @Nullable String packageName, @Nullable String version, @Nullable String metadata, @Nullable String username, boolean immutable) throws SqlException {
 		if (immutable) {
-			this.services.artifacts().insert(work, repository.name(), path, blob, contentType, packageName, version, metadata, username);
+			this.services.artifacts().insert(work, repository.id(), path, blob, contentType, packageName, version, metadata, username);
 		} else {
-			this.services.artifacts().put(work, repository.name(), path, blob, contentType, packageName, version, metadata, username);
+			this.services.artifacts().put(work, repository.id(), path, blob, contentType, packageName, version, metadata, username);
 		}
 	}
 	
@@ -502,7 +502,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 	protected void delete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.DELETE);
 		// A remote repository only deletes its cached copies, e.g. to drop a wrong artifact, they are fetched again on the next request
-		if (this.services.repositories().classOf(repository.name()) == RepositoryClass.VIRTUAL) {
+		if (this.services.repositories().classOf(repository.id()) == RepositoryClass.VIRTUAL) {
 			throw HttpError.of(405, "Can not delete from a virtual repository, delete from its members instead");
 		}
 		if (path.isEmpty()) {
@@ -514,16 +514,16 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		
 		this.services.artifacts().transaction(work -> {
 			List<FileEntity> deleted = new ArrayList<>();
-			FileEntity file = this.services.artifacts().get(work, repository.name(), path);
+			FileEntity file = this.services.artifacts().get(work, repository.id(), path);
 			if (file != null) {
 				access.requireFound(AccessLevel.DELETE, path, HttpError::notFound);
-				this.services.artifacts().delete(work, repository.name(), path);
+				this.services.artifacts().delete(work, repository.id(), path);
 				deleted.add(file);
 			} else if (access.allows(AccessLevel.DELETE)) {
-				deleted.addAll(this.services.artifacts().deletePrefix(work, repository.name(), path + "/"));
+				deleted.addAll(this.services.artifacts().deletePrefix(work, repository.id(), path + "/"));
 			} else {
-				for (FileEntity below : this.services.artifacts().list(repository.name(), path + "/")) {
-					if (below.path().startsWith(path + "/") && access.allowsFile(AccessLevel.DELETE, below) && this.services.artifacts().delete(work, repository.name(), below.path())) {
+				for (FileEntity below : this.services.artifacts().list(repository.id(), path + "/")) {
+					if (below.path().startsWith(path + "/") && access.allowsFile(AccessLevel.DELETE, below) && this.services.artifacts().delete(work, repository.id(), below.path())) {
 						deleted.add(below);
 					}
 				}
@@ -578,7 +578,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 			throw HttpError.badRequest("The server generates " + fileName(path) + ", it can not be uploaded");
 		}
 		boolean immutable = !repository.allowRedeploy() && !this.isMutable(path);
-		FileEntity existing = this.services.artifacts().get(repository.name(), path);
+		FileEntity existing = this.services.artifacts().get(repository.id(), path);
 		if (existing != null && existing.sha256().equals(blob.sha256())) {
 			return false;
 		}
@@ -613,7 +613,7 @@ public abstract class PathRepositoryHandler extends FormatHandler {
 		RepositoryEntity source = promotion.source().repository();
 		List<FileEntity> deleted = new ArrayList<>();
 		for (PromotedFile file : plan.files()) {
-			if (file.source() != null && this.services.artifacts().delete(work, source.name(), file.source().path())) {
+			if (file.source() != null && this.services.artifacts().delete(work, source.id(), file.source().path())) {
 				deleted.add(file.source());
 			}
 		}

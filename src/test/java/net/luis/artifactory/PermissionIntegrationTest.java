@@ -297,7 +297,7 @@ class PermissionIntegrationTest {
 		this.expect(404, "GET", "/api/groups/builders", this.admin, null);
 		JsonNode grants = this.json("/api/permissions?group=ci", this.admin);
 		assertEquals(1, grants.size());
-		assertEquals("generic-repo", grants.get(0).get("repository").asString());
+		assertEquals("generic/generic-repo", grants.get(0).get("repository").asString());
 		assertTrue(grants.get(0).get("username").isNull());
 
 		this.expect(200, "PUT", "/api/groups/ci/members/bob", this.admin, null);
@@ -331,14 +331,14 @@ class PermissionIntegrationTest {
 
 		this.expect(201, "PUT", "/generic/shared/alice.txt", this.alice, "alice");
 		this.expect(403, "DELETE", "/generic/shared/alice.txt", this.alice, null);
-		assertEquals("WRITE", this.json("/api/repositories/shared", this.alice).get("access").asString());
+		assertEquals("WRITE", this.json("/api/repositories/generic/shared", this.alice).get("access").asString());
 
 		// The access page shows where the level comes from
 		JsonNode access = this.json("/api/users/alice/access", this.admin);
 		assertEquals(List.of("writers"), texts(access.get("groups"), null));
 		JsonNode shared = null;
 		for (JsonNode repository : access.get("repositories")) {
-			if ("shared".equals(repository.get("repository").asString())) {
+			if ("generic/shared".equals(repository.get("repository").asString())) {
 				shared = repository;
 			}
 		}
@@ -357,7 +357,7 @@ class PermissionIntegrationTest {
 		this.expect(200, "DELETE", "/api/groups/writers/members/alice", this.admin, null);
 		this.expect(403, "PUT", "/generic/shared/later.txt", this.alice, "later");
 		this.expect(204, "DELETE", "/api/groups/writers", this.admin, null);
-		this.expect(204, "DELETE", "/api/repositories/shared", this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/generic/shared", this.admin, null);
 		assertEquals(0, this.json("/api/permissions?repository=shared", this.admin).size(), "the grants of a repository are deleted with it");
 	}
 
@@ -390,9 +390,9 @@ class PermissionIntegrationTest {
 		String listing = this.expect(200, "GET", "/generic/generic-repo/", this.bob, null).body();
 		assertTrue(listing.contains("team-a/"), listing);
 		assertFalse(listing.contains("team-b"), listing);
-		JsonNode tree = this.json("/api/repositories/generic-repo/tree", this.bob);
+		JsonNode tree = this.json("/api/repositories/generic/generic-repo/tree", this.bob);
 		assertEquals(List.of("team-a"), texts(tree.get("folders"), null));
-		HttpResponse<String> files = this.expect(200, "GET", "/api/repositories/generic-repo/files", this.bob, null);
+		HttpResponse<String> files = this.expect(200, "GET", "/api/repositories/generic/generic-repo/files", this.bob, null);
 		assertFalse(files.body().contains("team-b"), files.body());
 		assertEquals("3", files.headers().firstValue("X-Total-Count").orElse(null));
 		HttpResponse<String> all = this.expect(200, "GET", "/api/files?repository=generic-repo&limit=2&sort=path&dir=asc", this.bob, null);
@@ -401,7 +401,7 @@ class PermissionIntegrationTest {
 		JsonNode summary = this.json("/api/summary?repository=generic-repo", this.bob).get("repositories").get(0);
 		assertEquals(3, summary.get("files").asLong(), summary.toString());
 
-		JsonNode repository = this.json("/api/repositories/generic-repo", this.bob);
+		JsonNode repository = this.json("/api/repositories/generic/generic-repo", this.bob);
 		assertEquals("DELETE", repository.get("access").asString());
 		assertTrue(repository.get("restricted").asBoolean());
 
@@ -445,10 +445,10 @@ class PermissionIntegrationTest {
 		String root = this.expect(200, "GET", "/maven/maven-repo/com/", this.bob, null).body();
 		assertTrue(root.contains("example/") && !root.contains("secret"), root);
 
-		HttpResponse<String> packages = this.expect(200, "GET", "/api/repositories/maven-repo/packages", this.bob, null);
+		HttpResponse<String> packages = this.expect(200, "GET", "/api/repositories/maven/maven-repo/packages", this.bob, null);
 		assertEquals("1", packages.headers().firstValue("X-Total-Count").orElse(null));
 		assertEquals(List.of("com.example:lib"), texts(Json.parse(packages.body()), "name"));
-		this.expect(404, "GET", "/api/repositories/maven-repo/packages/com.secret:hidden", this.bob, null);
+		this.expect(404, "GET", "/api/repositories/maven/maven-repo/packages/com.secret:hidden", this.bob, null);
 		assertEquals(0, this.json("/api/search?q=hidden", this.bob).size());
 
 		// A virtual repository readable as a whole only serves the readable part of its member
@@ -467,7 +467,7 @@ class PermissionIntegrationTest {
 		assertTrue(filtered.contains("<version>1.0</version>"), filtered);
 		assertFalse(filtered.contains("<version>2.0</version>"), filtered);
 		this.expect(403, "GET", "/maven/maven-repo/com/example/lib/2.0/lib-2.0.jar", vera, null);
-		JsonNode versions = this.json("/api/repositories/maven-repo/packages/com.example:lib", vera).get("versions");
+		JsonNode versions = this.json("/api/repositories/maven/maven-repo/packages/com.example:lib", vera).get("versions");
 		assertEquals(List.of("1.0"), texts(versions, "version"));
 	}
 
@@ -485,7 +485,7 @@ class PermissionIntegrationTest {
 		this.expect(403, "PUT", "/npm/npm-repo/-/package/@secret%2fhidden/dist-tags/beta", this.bob, "\"1.0.0\"");
 		this.expect(403, "DELETE", "/npm/npm-repo/@team%2fnew/-rev/1", this.bob, null);
 
-		HttpResponse<String> packages = this.expect(200, "GET", "/api/repositories/npm-repo/packages", this.bob, null);
+		HttpResponse<String> packages = this.expect(200, "GET", "/api/repositories/npm/npm-repo/packages", this.bob, null);
 		assertEquals("2", packages.headers().firstValue("X-Total-Count").orElse(null));
 		assertFalse(packages.body().contains("@secret"), packages.body());
 		HttpResponse<String> all = this.expect(200, "GET", "/api/packages?type=npm", this.bob, null);
@@ -493,12 +493,12 @@ class PermissionIntegrationTest {
 		JsonNode summary = this.json("/api/summary?repository=npm-repo", this.bob);
 		assertEquals(2, summary.get("repositories").get(0).get("packages").asLong(), summary.toString());
 		assertFalse(summary.get("recent").toString().contains("@secret"), summary.toString());
-		this.expect(403, "DELETE", "/api/repositories/npm-repo/packages?package=@team/new", this.bob, null);
+		this.expect(403, "DELETE", "/api/repositories/npm/npm-repo/packages?package=@team/new", this.bob, null);
 		// With the delete level on the scope a package outside of it looks like a missing one
 		this.grant("{\"repository\":\"npm-repo\",\"username\":\"bob\",\"pattern\":\"@team/new\",\"level\":\"DELETE\"}");
-		this.expect(404, "DELETE", "/api/repositories/npm-repo/packages?package=@secret/hidden", this.bob, null);
-		this.expect(403, "DELETE", "/api/repositories/npm-repo/packages?package=@team/app", this.bob, null);
-		this.expect(204, "DELETE", "/api/repositories/npm-repo/packages?package=@team/new", this.bob, null);
+		this.expect(404, "DELETE", "/api/repositories/npm/npm-repo/packages?package=@secret/hidden", this.bob, null);
+		this.expect(403, "DELETE", "/api/repositories/npm/npm-repo/packages?package=@team/app", this.bob, null);
+		this.expect(204, "DELETE", "/api/repositories/npm/npm-repo/packages?package=@team/new", this.bob, null);
 		this.expect(204, "DELETE", "/api/permissions?repository=npm-repo&username=bob&pattern=@team/new", this.admin, null);
 	}
 
@@ -588,7 +588,7 @@ class PermissionIntegrationTest {
 	void debianPatternsRestrictPoolDownloadsAndUploadsButNotTheIndexes() throws Exception {
 		String allowed = "pool/stable/main/liba/libacme/libacme_1.0-1_amd64.deb";
 		String hidden = "pool/stable/main/h/hidden/hidden_1.0-1_amd64.deb";
-		List<String> files = texts(this.json("/api/repositories/debian-repo/files", this.bob), "path");
+		List<String> files = texts(this.json("/api/repositories/debian/debian-repo/files", this.bob), "path");
 		assertTrue(files.contains(allowed), files.toString());
 		assertFalse(files.contains(hidden), files.toString());
 		this.expect(200, "GET", "/debian/debian-repo/" + allowed, this.bob, null);
@@ -642,7 +642,7 @@ class PermissionIntegrationTest {
 		JsonNode repositories = this.json("/api/repositories", nobody);
 		assertEquals(List.of("public-repo"), texts(repositories, "name"));
 		assertEquals(0, this.json("/api/search?q=a", nobody).size());
-		this.expect(403, "GET", "/api/repositories/npm-repo/packages", nobody, null);
+		this.expect(403, "GET", "/api/repositories/npm/npm-repo/packages", nobody, null);
 		this.expect(403, "GET", "/npm/npm-repo/@team%2fapp", nobody, null);
 		this.expect(204, "DELETE", "/api/users/nobody", this.admin, null);
 	}

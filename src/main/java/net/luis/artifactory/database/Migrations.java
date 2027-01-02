@@ -2,19 +2,19 @@ package net.luis.artifactory.database;
 
 import net.luis.artifactory.database.entity.*;
 import net.luis.utils.io.database.Sql;
+import net.luis.utils.io.database.table.SqlColumn;
 import net.luis.utils.io.database.condition.SqlCondition;
 import net.luis.utils.io.database.exception.SqlException;
 import net.luis.utils.io.database.index.SqlIndexMethod;
 import net.luis.utils.io.database.migration.*;
+import net.luis.utils.io.database.table.SqlTable;
 import net.luis.utils.io.database.type.SqlTypes;
 import net.luis.utils.io.database.type.parameter.SqlParameter;
 import net.luis.utils.util.Version;
 import org.jspecify.annotations.NonNull;
 
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.UUID;
-import java.util.List;
+import java.util.*;
 
 import static net.luis.artifactory.database.Tables.*;
 
@@ -550,10 +550,94 @@ public final class Migrations {
 		}, (builder, _) -> {
 			builder.dropColumn(NOTIFICATION_REPOSITORY_TYPES);
 			builder.dropColumn(NOTIFICATION_DESCRIPTION);
+		}),
+		migration(Version.of(3, 0, 0), "Ids of repositories and room for their references", (builder, schema) -> {
+			// The baseline creates the repositories with all of their current columns, only a database created before has to add it
+			if (!schema.hasColumn(REPOSITORIES.name(), REPOSITORY_ID.name())) {
+				builder.addColumn(REPOSITORY_ID, SqlTypes.STRING.configure(SqlParameter.length(36)));
+			}
+			builder.alterColumn(AUDIT_REPOSITORY, alter -> alter.setType(SqlTypes.STRING.configure(SqlParameter.length(96))));
+			builder.alterColumn(DELIVERY_REPOSITORY, alter -> alter.setType(SqlTypes.STRING.configure(SqlParameter.length(96))));
+		}, (_, _) -> {
+			throw irreversible();
+		}),
+		migration(Version.of(3, 0, 1), "Everything that belongs to a repository refers to its id instead of its name", (builder, _) -> assignRepositoryIds(builder), (_, _) -> {
+			throw irreversible();
+		}),
+		migration(Version.of(3, 0, 2), "Repositories of different types can have the same name", (builder, _) -> {
+			// The name was the primary key, in a new database it is already the id and is only created again
+			builder.dropConstraint(REPOSITORIES, "repositories_pkey");
+			builder.alterColumn(REPOSITORY_ID, alter -> alter.setNullable(false));
+			builder.addCompositePrimaryKey(REPOSITORIES, "repositories_pkey", REPOSITORY_ID);
+			builder.addUniqueConstraint(REPOSITORIES, "uq_repositories_type_name", REPOSITORY_TYPE, REPOSITORY_NAME);
+		}, (_, _) -> {
+			throw irreversible();
 		})
 	);
 	
 	private Migrations() {}
+	
+	@NonNull
+	private static UnsupportedOperationException irreversible() {
+		return new UnsupportedOperationException("Repositories can have the same name since this version, restore a backup to go back");
+	}
+	
+	/**
+	 * Gives every repository an id and replaces its name with the id in the rows that belong to it.<br>
+	 * The audit log and the webhook deliveries outlive the repository, they get its readable reference instead.<br>
+	 */
+	private static void assignRepositoryIds(@NonNull SqlMigrationBuilder builder) throws SqlException {
+		Map<String, String> ids = new LinkedHashMap<>();
+		Map<String, String> references = new LinkedHashMap<>();
+		builder.data(REPOSITORIES, query -> {
+			for (var row : query.select(REPOSITORY_NAME, REPOSITORY_TYPE).where(Sql.isNull(REPOSITORY_ID)).fetch()) {
+				ids.put(row.first(), UUID.randomUUID().toString());
+				references.put(row.first(), RepositoryEntity.reference(row.second(), row.first()));
+			}
+		});
+		replace(builder, REPOSITORIES, REPOSITORY_NAME, REPOSITORY_ID, ids);
+		replace(builder, REPOSITORY_KINDS, KIND_REPOSITORY, KIND_REPOSITORY, ids);
+		replace(builder, PERMISSIONS, PERMISSION_REPOSITORY, PERMISSION_REPOSITORY, ids);
+		replace(builder, FILES, FILE_REPOSITORY, FILE_REPOSITORY, ids);
+		replace(builder, PACKAGE_VERSIONS, VERSION_REPOSITORY, VERSION_REPOSITORY, ids);
+		replace(builder, DIST_TAGS, TAG_REPOSITORY, TAG_REPOSITORY, ids);
+		replace(builder, REMOTE_REPOSITORIES, REMOTE_REPOSITORY, REMOTE_REPOSITORY, ids);
+		replace(builder, REMOTE_METADATA, METADATA_REPOSITORY, METADATA_REPOSITORY, ids);
+		replace(builder, VIRTUAL_MEMBERS, VIRTUAL_REPOSITORY, VIRTUAL_REPOSITORY, ids);
+		replace(builder, VIRTUAL_MEMBERS, VIRTUAL_MEMBER, VIRTUAL_MEMBER, ids);
+		replace(builder, WEBHOOKS, WEBHOOK_REPOSITORY, WEBHOOK_REPOSITORY, ids);
+		replace(builder, REPOSITORY_SETTINGS, REPOSITORY_SETTING_REPOSITORY, REPOSITORY_SETTING_REPOSITORY, ids);
+		replace(builder, DOWNLOAD_STATS, DOWNLOAD_REPOSITORY, DOWNLOAD_REPOSITORY, ids);
+		replace(builder, CACHE_ACCESSES, ACCESS_REPOSITORY, ACCESS_REPOSITORY, ids);
+		replace(builder, GRANTS, GRANT_REPOSITORY, GRANT_REPOSITORY, ids);
+		replace(builder, PACKAGE_DOCUMENTS, DOCUMENT_REPOSITORY, DOCUMENT_REPOSITORY, ids);
+		replace(builder, TRUSTED_KEYS, TRUSTED_KEY_REPOSITORY, TRUSTED_KEY_REPOSITORY, ids);
+		replace(builder, GENERATED_SIGNATURES, GENERATED_REPOSITORY, GENERATED_REPOSITORY, ids);
+		replace(builder, SIGNATURE_CHECKS, CHECK_REPOSITORY, CHECK_REPOSITORY, ids);
+		replace(builder, INTEGRITY_PROBLEMS, PROBLEM_REPOSITORY, PROBLEM_REPOSITORY, ids);
+		replace(builder, VULNERABILITY_SCANS, SCAN_REPOSITORY, SCAN_REPOSITORY, ids);
+		replace(builder, VULNERABILITY_FINDINGS, FINDING_REPOSITORY, FINDING_REPOSITORY, ids);
+		replace(builder, AUDIT_LOG, AUDIT_REPOSITORY, AUDIT_REPOSITORY, references);
+		replace(builder, WEBHOOK_DELIVERIES, DELIVERY_REPOSITORY, DELIVERY_REPOSITORY, references);
+		builder.data(MAIL_NOTIFICATIONS, query -> {
+			for (var row : query.select(NOTIFICATION_ID, NOTIFICATION_REPOSITORIES).where(Sql.isNull(NOTIFICATION_REPOSITORIES).not()).fetch()) {
+				String repositories = String.join(",", Arrays.stream(row.second().split(",")).map(name -> ids.getOrDefault(name, name)).toList());
+				query.update().set(NOTIFICATION_REPOSITORIES, repositories).where(Sql.equalTo(NOTIFICATION_ID, row.first())).execute();
+			}
+		});
+	}
+	
+	/**
+	 * Sets the column of the rows of every repository, found by its name in the other column, to the value of the repository.<br>
+	 */
+	private static <E> void replace(@NonNull SqlMigrationBuilder builder, @NonNull SqlTable<E> table, @NonNull SqlColumn<E, String> name, @NonNull SqlColumn<E, String> column,
+									@NonNull Map<String, String> values) throws SqlException {
+		builder.data(table, query -> {
+			for (Map.Entry<String, String> value : values.entrySet()) {
+				query.update().set(column, value.getValue()).where(Sql.equalTo(name, value.getKey())).execute();
+			}
+		});
+	}
 	
 	@NonNull
 	private static SqlMigration migration(@NonNull Version version, @NonNull String description, @NonNull Step up, @NonNull Step down) {

@@ -42,10 +42,10 @@ public class UploadHandler {
 			+ "a minimal pom is generated without pom); generic file and path; pypi, npm (tag), nuget, cargo file; oci file (a docker save or OCI layout tarball), image and tags; "
 			+ "debian file, distribution and component; go zip, module, version and optionally mod and info. 201 if something was stored, 200 if the identical files were already stored",
 		operationId = "upload",
-		path = "/api/repositories/{name}/upload",
+		path = "/api/repositories/{type}/{name}/upload",
 		methods = HttpMethod.POST,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		responses = {
 			@OpenApiResponse(status = "201", content = @OpenApiContent(from = UploadResponse.class)),
 			@OpenApiResponse(status = "200", content = @OpenApiContent(from = UploadResponse.class)),
@@ -58,19 +58,16 @@ public class UploadHandler {
 		}
 	)
 	public void upload(@NonNull Context ctx) throws Exception {
-		RepositoryEntity repository = this.services.repositories().get(ctx.pathParam("name"));
-		if (repository == null) {
-			throw HttpError.notFound("No such repository: " + ctx.pathParam("name"));
-		}
+		RepositoryEntity repository = this.services.repositories().require(ctx.pathParam("type"), ctx.pathParam("name"));
 		RepositoryAccess access = this.services.auth().authorizeAny(ctx, repository, AccessLevel.WRITE, "Basic realm=\"" + repository.name() + "\"");
-		if (this.services.repositories().classOf(repository.name()) != RepositoryClass.LOCAL) {
+		if (this.services.repositories().classOf(repository.id()) != RepositoryClass.LOCAL) {
 			throw HttpError.of(405, "Can not upload to a remote or virtual repository, they are read only");
 		}
 		if (!ctx.isMultipartFormData()) {
 			throw HttpError.badRequest("Expected a multipart/form-data upload");
 		}
 		// A declared size beyond the storage quota is rejected before the body is read, every stored file is checked again with its real size
-		this.services.artifacts().requireQuota(repository.name(), null, ctx.req().getContentLengthLong());
+		this.services.artifacts().requireQuota(repository.id(), null, ctx.req().getContentLengthLong());
 
 		Map<String, String> fields = new HashMap<>();
 		Map<String, List<UploadedFile>> uploaded;
@@ -104,10 +101,10 @@ public class UploadHandler {
 				// The format errors are json for the clients of the format, the management api answers its own error object
 				throw e.contentType() != null && !"text/plain".equals(e.contentType()) ? HttpError.of(e.status(), e.getMessage()) : e;
 			}
-			ctx.status(result.created() ? 201 : 200).json(new UploadResponse(repository.name(), result.packageName(), result.version(), result.paths(), result.created()));
+			ctx.status(result.created() ? 201 : 200).json(new UploadResponse(repository.reference(), result.packageName(), result.version(), result.paths(), result.created()));
 		} finally {
 			// Blobs a stored file references are kept, the others (a rejected upload, an image tarball once its layers were imported) are removed
-			this.services.artifacts().releaseBlobs(files.stream().map(file -> new FileEntity(repository.name(), "", null, null, file.blob().size(), file.blob().sha256(),
+			this.services.artifacts().releaseBlobs(files.stream().map(file -> new FileEntity(repository.id(), "", null, null, file.blob().size(), file.blob().sha256(),
 				file.blob().sha1(), file.blob().md5(), file.blob().sha512(), "", null, Instant.now(), null)).toList());
 		}
 	}

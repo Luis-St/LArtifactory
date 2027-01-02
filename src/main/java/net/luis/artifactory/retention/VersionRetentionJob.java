@@ -28,7 +28,7 @@ import java.util.*;
  *     Each package is checked and cleaned in one transaction, its versions are locked for update before the tags and files are read,
  *     so a tag can not be set on a version while it is deleted and an upload that changed the files of a selected version makes the job skip that version.
  *     The uploads and deletes of a Debian repository are serialized with the job by the repository lock of the Debian handler.
- *     A version is deleted with its files like {@code DELETE /api/repositories/{name}/packages}, with the audit log entries and webhooks of a deleted package version and its files.
+ *     A version is deleted with its files like {@code DELETE /api/repositories/{type}/{name}/packages}, with the audit log entries and webhooks of a deleted package version and its files.
  *     The versions of a Debian repository are evaluated per distribution and component, a version file is only deleted from the distributions where it falls out of retention.
  *     The derived content of every format (Maven metadata, npm packuments, the PyPI simple index, NuGet registrations, Cargo index lines, Debian indexes, Go version lists)
  *     is generated from the stored versions, so it no longer lists a deleted version right after the commit.
@@ -106,13 +106,13 @@ public final class VersionRetentionJob {
 			}
 			VersionRetentionPolicy policy;
 			try {
-				policy = policy(context, repository.name(), type);
+				policy = policy(context, repository.id(), type);
 			} catch (IllegalArgumentException e) {
 				RetentionJobs.skipped(summary, repository, e);
 				continue;
 			}
-			summary.repository(repository.name(), policy.dryRun());
-			for (String packageName : services.packages().packageNames(repository.name())) {
+			summary.repository(repository.reference(), policy.dryRun());
+			for (String packageName : services.packages().packageNames(repository.id())) {
 				if (context.cancelled()) {
 					break;
 				}
@@ -178,7 +178,7 @@ public final class VersionRetentionJob {
 	private static int clean(@NonNull Services services, @NonNull JobContext context, @NonNull RepositoryEntity repository, @Nullable RepositoryType type, @NonNull String packageName,
 							 @NonNull VersionRetentionPolicy policy, @NonNull RetentionSummary summary) throws Exception {
 		if (type == RepositoryType.DEBIAN && !policy.dryRun()) {
-			synchronized (DebianHandler.repositoryLock(repository.name())) {
+			synchronized (DebianHandler.repositoryLock(repository.id())) {
 				return cleanPackage(services, context, repository, type, packageName, policy, summary);
 			}
 		}
@@ -194,7 +194,7 @@ public final class VersionRetentionJob {
 	 */
 	private static int cleanPackage(@NonNull Services services, @NonNull JobContext context, @NonNull RepositoryEntity repository, @Nullable RepositoryType type, @NonNull String packageName,
 									@NonNull VersionRetentionPolicy policy, @NonNull RetentionSummary summary) throws Exception {
-		String name = repository.name();
+		String name = repository.id();
 		boolean maven = type == RepositoryType.MAVEN;
 		boolean debian = type == RepositoryType.DEBIAN;
 		Instant now = Instant.now();
@@ -253,7 +253,7 @@ public final class VersionRetentionJob {
 						continue;
 					}
 				}
-				work.afterCommit(() -> summary.deleted(name, label, unit.size()));
+				work.afterCommit(() -> summary.deleted(repository.reference(), label, unit.size()));
 			}
 			return changed;
 		});
@@ -266,7 +266,7 @@ public final class VersionRetentionJob {
 	 */
 	private static boolean delete(@NonNull Services services, @NonNull JobContext context, @NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String packageName,
 								  @NonNull Unit unit, boolean debian) throws SqlException {
-		String name = repository.name();
+		String name = repository.id();
 		// The versions are locked, a tag set before the lock was committed before the lock was granted and is visible here
 		if (services.packages().tags(work, name, packageName).containsValue(unit.version())) {
 			return false;
@@ -317,10 +317,10 @@ public final class VersionRetentionJob {
 		for (VersionRetentionPolicy.SnapshotBuild build : policy.selectBuilds(builds)) {
 			if (!policy.dryRun()) {
 				for (String path : build.paths()) {
-					services.artifacts().delete(work, repository.name(), path);
+					services.artifacts().delete(work, repository.id(), path);
 				}
 			}
-			work.afterCommit(() -> summary.deleted(repository.name(), packageName + " " + version + " build " + build.name(), build.size()));
+			work.afterCommit(() -> summary.deleted(repository.reference(), packageName + " " + version + " build " + build.name(), build.size()));
 		}
 	}
 	

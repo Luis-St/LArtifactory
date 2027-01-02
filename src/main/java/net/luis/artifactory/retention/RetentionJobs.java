@@ -54,21 +54,21 @@ public final class RetentionJobs {
 	 * Only that repository is skipped, the job continues with the others.<br>
 	 */
 	static void skipped(@NonNull RetentionSummary summary, @NonNull RepositoryEntity repository, @NonNull IllegalArgumentException error) {
-		summary.note("Skipped " + repository.name() + ", its settings are invalid: " + error.getMessage());
+		summary.note("Skipped " + repository.reference() + ", its settings are invalid: " + error.getMessage());
 	}
 	
 	/**
 	 * Records the deletion of a package version in the audit log and notifies the webhooks once the transaction was committed,
-	 * like a deletion through {@code DELETE /api/repositories/{name}/packages}.<br>
+	 * like a deletion through {@code DELETE /api/repositories/{type}/{name}/packages}.<br>
 	 *
 	 * @param target The deleted version, {@code package@version}
 	 */
 	static void announce(@NonNull Services services, @NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String target, @NonNull String job, @NonNull JobContext context) {
 		String detail = detail("deleted", job, context);
 		work.afterCommit(() -> {
-			services.audit().record(null, AuditService.PACKAGE_DELETE, repository.name(), target, null, detail);
+			services.audit().record(null, AuditService.PACKAGE_DELETE, repository.reference(), target, null, detail);
 			int separator = target.lastIndexOf('@');
-			services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_DELETED, repository.name(), target)
+			services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_DELETED, repository, target)
 				.with("package", target.substring(0, separator)).with("version", target.substring(separator + 1)));
 		});
 	}

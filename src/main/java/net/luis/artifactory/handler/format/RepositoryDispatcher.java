@@ -62,7 +62,7 @@ public class RepositoryDispatcher {
 			return;
 		}
 		
-		RepositoryEntity repository = this.services.repositories().get(name);
+		RepositoryEntity repository = this.services.repositories().mapped(name);
 		RepositoryType type = repository == null ? null : RepositoryType.byId(repository.type());
 		if (type == null) {
 			throw HttpError.notFound("No such repository: " + name);
@@ -126,8 +126,8 @@ public class RepositoryDispatcher {
 		}
 		String[] parts = rest.split("/", 2);
 		String name = Requests.decode(parts[0]);
-		RepositoryEntity repository = this.services.repositories().get(name);
-		if (repository == null || !RepositoryType.OCI.id().equals(repository.type())) {
+		RepositoryEntity repository = this.services.repositories().find(RepositoryType.OCI, name);
+		if (repository == null) {
 			ctx.header(OciHandler.API_VERSION_HEADER, OciHandler.API_VERSION);
 			throw OciHandler.error(404, "NAME_UNKNOWN", "No such OCI repository: " + name);
 		}
@@ -145,8 +145,8 @@ public class RepositoryDispatcher {
 		}
 		RepositoryType type = RepositoryType.byId(parts[0]);
 		String name = Requests.decode(parts[1]);
-		RepositoryEntity repository = this.services.repositories().get(name);
-		if (type == null || repository == null || !repository.type().equals(type.id())) {
+		RepositoryEntity repository = type == null ? null : this.services.repositories().find(type, name);
+		if (repository == null) {
 			throw HttpError.notFound("No such repository: " + name);
 		}
 		

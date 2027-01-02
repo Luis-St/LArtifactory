@@ -5,6 +5,7 @@ import {useAsync} from '../hooks';
 import {useSession} from '../session';
 import type {FileSignature, Repository, Signature, SignatureStatus, TrustedKey} from '../types';
 import {Badge, Button, Card, CodeBlock, ConfirmDialog, CopyButton, ErrorBox, errorText, Field, Spinner} from './ui';
+import {repositoryRef} from '../types';
 
 const STATUS: Record<SignatureStatus, { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' }> = {
 	valid: {label: 'valid', tone: 'success'},
@@ -57,7 +58,7 @@ function primary(file: FileSignature): Signature | undefined {
  * The signature status of the files of a version, nothing while the repository neither verifies nor signs.
  */
 export function SignaturesCard({repository, packageName, version}: { repository: Repository; packageName: string; version: string }) {
-	const signatures = useAsync(() => api.signatures(repository.name, packageName, version), [repository.name, packageName, version]);
+	const signatures = useAsync(() => api.signatures(repositoryRef(repository), packageName, version), [repository.id, packageName, version]);
 	if (signatures.error) {
 		return <ErrorBox error={signatures.error} onRetry={signatures.reload}/>;
 	}
@@ -111,12 +112,12 @@ export function SignaturesCard({repository, packageName, version}: { repository:
  * The public key the server signs the content of the repository with, nothing if it signs nothing.
  */
 export function SigningKeyCard({repository}: { repository: Repository }) {
-	const key = useAsync(() => api.signingKey(repository.name).catch(error => {
+	const key = useAsync(() => api.signingKey(repositoryRef(repository)).catch(error => {
 		if (error instanceof ApiError && error.status === 404) {
 			return null;
 		}
 		throw error;
-	}), [repository.name]);
+	}), [repository.id]);
 	if (key.error) {
 		return <ErrorBox error={key.error} onRetry={key.reload}/>;
 	}
@@ -160,7 +161,7 @@ const KEY_HINTS: Record<string, string> = {
  */
 export function TrustedKeysCard({repository}: { repository: Repository }) {
 	const {notify} = useSession();
-	const keys = useAsync(() => api.trustedKeys(repository.name), [repository.name]);
+	const keys = useAsync(() => api.trustedKeys(repositoryRef(repository)), [repository.id]);
 	const [text, setText] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -172,7 +173,7 @@ export function TrustedKeysCard({repository}: { repository: Repository }) {
 		setError(undefined);
 		try {
 			const before = keys.data?.length ?? 0;
-			const result = await api.addTrustedKeys(repository.name, text);
+			const result = await api.addTrustedKeys(repositoryRef(repository), text);
 			notify(result.length > before ? `${result.length - before} ${result.length - before === 1 ? 'key' : 'keys'} added` : 'The repository already trusts this key');
 			setText('');
 			keys.reload();
@@ -229,7 +230,7 @@ export function TrustedKeysCard({repository}: { repository: Repository }) {
 					message={<>Remove the key <code>{formatFingerprint(removing.fingerprint)}</code>{removing.userIds.length > 0 && <> of {removing.userIds[0]}</>}? Its signatures become signatures of an unknown key.</>}
 					confirmLabel="Remove"
 					onConfirm={async () => {
-						await api.removeTrustedKey(repository.name, removing.fingerprint);
+						await api.removeTrustedKey(repositoryRef(repository), removing.fingerprint);
 						notify('Key removed');
 						keys.reload();
 					}}

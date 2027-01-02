@@ -298,7 +298,7 @@ class OciDebianProxyIntegrationTest {
 		assertTrue(this.requests.stream().filter(request -> request.path().startsWith("/cdn/")).allMatch(request -> request.authorization() == null), "the redirect to another host gets no credentials");
 		assertTrue(this.requests.stream().filter(request -> request.path().equals("/token")).allMatch(request -> basic("up", "secret").equals(request.authorization())), "the realm gets the upstream credentials");
 
-		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/oci-remote/packages", this.admin, null).body());
+		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/oci/oci-remote/packages", this.admin, null).body());
 		assertEquals("team/app", packages.get(0).get("name").asString());
 		assertEquals(sha256(manifest), packages.get(0).get("tags").get("1.0").asString(), "the tag of the cached image is shown");
 		assertTrue(this.expect(200, "GET", "/oci/oci-remote/v2/_catalog", this.admin, null).body().contains("team/app"), "the catalog lists the cached images");
@@ -334,14 +334,14 @@ class OciDebianProxyIntegrationTest {
 		assertEquals(502, this.send("GET", "/v2/oci-remote/team/app/blobs/" + sha256("expected".getBytes(StandardCharsets.UTF_8)), this.admin, null).statusCode());
 
 		// A cached manifest is deleted with the management api and fetched again
-		this.expect(204, "DELETE", "/api/repositories/oci-remote/packages?package=team/app&version=" + sha256(manifest), this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/oci/oci-remote/packages?package=team/app&version=" + sha256(manifest), this.admin, null);
 		assertEquals(200, this.send("GET", "/v2/oci-remote/team/app/manifests/" + sha256(manifest), this.admin, null).statusCode());
 
 		// Without caching manifests and blobs are passed through
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"oci-stream\",\"type\":\"oci\",\"remote\":{\"url\":\"" + this.upstreamUrl + "\",\"cacheEnabled\":false,\"username\":\"up\",\"password\":\"secret\"}}");
 		assertArrayEquals(manifest2, this.sendBytes("GET", "/v2/oci-stream/team/app/manifests/2.0", Map.of("Authorization", this.admin)).body());
 		assertArrayEquals(layer2, this.sendBytes("GET", "/v2/oci-stream/team/app/blobs/" + sha256(layer2), Map.of("Authorization", this.admin)).body());
-		assertEquals("[]", this.expect(200, "GET", "/api/repositories/oci-stream/packages", this.admin, null).body());
+		assertEquals("[]", this.expect(200, "GET", "/api/repositories/oci/oci-stream/packages", this.admin, null).body());
 
 		// A passed through blob that does not match its digest aborts the transfer, a chunked response must not end as if it were complete
 		byte[] large = new byte[1024 * 1024];
@@ -413,7 +413,7 @@ class OciDebianProxyIntegrationTest {
 		PGPPublicKeyRingCollection keys = OpenPgpVerifier.publicKeys(key);
 		String remote = "\"url\":\"" + this.base + "/debian/deb-up\",\"cacheEnabled\":true,\"username\":\"admin\",\"password\":\"" + ADMIN_PASSWORD + "\"";
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"deb-remote\",\"type\":\"debian\",\"remote\":{" + remote + ",\"upstreamKey\":" + Json.write(key) + "}}");
-		assertEquals(key.strip(), Json.parse(this.expect(200, "GET", "/api/repositories/deb-remote", this.admin, null).body()).get("remote").get("upstreamKey").asString());
+		assertEquals(key.strip(), Json.parse(this.expect(200, "GET", "/api/repositories/debian/deb-remote", this.admin, null).body()).get("remote").get("upstreamKey").asString());
 
 		// The release is verified against the upstream key and signed again with the key of this server
 		String inRelease = this.expect(200, "GET", "/debian/deb-remote/dists/stable/InRelease", this.admin, null).body();
@@ -433,7 +433,7 @@ class OciDebianProxyIntegrationTest {
 		// Pool files are checked against the index and cached with their version
 		String filename = packages.lines().filter(line -> line.startsWith("Filename: ") && line.contains("lat-app")).findFirst().orElseThrow().substring("Filename: ".length());
 		assertArrayEquals(app, this.sendBytes("GET", "/debian/deb-remote/" + filename, Map.of("Authorization", this.admin)).body());
-		JsonNode cached = Json.parse(this.expect(200, "GET", "/api/repositories/deb-remote/packages/lat-app", this.admin, null).body());
+		JsonNode cached = Json.parse(this.expect(200, "GET", "/api/repositories/debian/deb-remote/packages/lat-app", this.admin, null).body());
 		assertEquals("2.0-1", cached.get("versions").get(0).get("version").asString());
 		assertEquals(405, this.sendBody("PUT", "/debian/deb-remote/pool/stable/main/upload.deb", this.admin, null, app).statusCode());
 
@@ -449,8 +449,8 @@ class OciDebianProxyIntegrationTest {
 		// Keys are validated and only accepted for debian repositories
 		assertEquals(400, this.send("POST", "/api/repositories", this.admin, "{\"name\":\"deb-invalid\",\"type\":\"debian\",\"remote\":{" + remote + ",\"upstreamKey\":\"not a key\"}}").statusCode());
 		assertEquals(400, this.send("POST", "/api/repositories", this.admin, "{\"name\":\"npm-key\",\"type\":\"npm\",\"remote\":{\"url\":\"https://registry.npmjs.org\",\"upstreamKey\":" + Json.write(key) + "}}").statusCode());
-		this.expect(200, "PATCH", "/api/repositories/deb-wrong", this.admin, "{\"remote\":{\"url\":\"" + this.base + "/debian/deb-up\",\"upstreamKey\":\"\"}}");
-		assertTrue(Json.parse(this.expect(200, "GET", "/api/repositories/deb-wrong", this.admin, null).body()).get("remote").get("upstreamKey").isNull(), "an empty key removes it");
+		this.expect(200, "PATCH", "/api/repositories/debian/deb-wrong", this.admin, "{\"remote\":{\"url\":\"" + this.base + "/debian/deb-up\",\"upstreamKey\":\"\"}}");
+		assertTrue(Json.parse(this.expect(200, "GET", "/api/repositories/debian/deb-wrong", this.admin, null).body()).get("remote").get("upstreamKey").isNull(), "an empty key removes it");
 
 		// Virtual: the indexes of all members, the first member wins per package, version and architecture
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"deb-own\",\"type\":\"debian\"}");

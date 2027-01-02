@@ -133,7 +133,7 @@ final class OciSignatures {
 		List<Reference> references = this.references(repository, kind, principal, image, digest);
 		StringBuilder state = new StringBuilder(digest);
 		references.stream().map(Reference::digest).sorted().forEach(reference -> state.append('\n').append(reference));
-		return this.services.signatures().check(repository.name(), OciHandler.manifestPath(image, digest), BlobStore.sha256Hex(state.toString()), keys -> {
+		return this.services.signatures().check(repository.id(), OciHandler.manifestPath(image, digest), BlobStore.sha256Hex(state.toString()), keys -> {
 			List<SignatureCheck.Signature> signatures = new ArrayList<>();
 			for (Reference reference : references) {
 				signatures.addAll(this.verifyReference(repository, kind, principal, image, digest, reference, keys));
@@ -229,7 +229,7 @@ final class OciSignatures {
 				for (JsonNode child : manifest.path("manifests")) {
 					String childDigest = Json.text(child, "digest");
 					if (childDigest != null) {
-						this.approved.put(repository.name() + "\n" + image + "\n" + childDigest, digest);
+						this.approved.put(repository.id() + "\n" + image + "\n" + childDigest, digest);
 					}
 				}
 			}
@@ -252,7 +252,7 @@ final class OciSignatures {
 	 * Whether a valid signed index of the image lists the platform manifest: an index that was verified before, or a stored index of the repository or its members.<br>
 	 */
 	private boolean signedIndex(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String image, @NonNull String digest) throws Exception {
-		String index = this.approved.get(repository.name() + "\n" + image + "\n" + digest);
+		String index = this.approved.get(repository.id() + "\n" + image + "\n" + digest);
 		if (index != null && this.verify(repository, kind, principal, image, index).valid()) {
 			return true;
 		}
@@ -308,9 +308,9 @@ final class OciSignatures {
 	FormatHandler.@NonNull SignatureSummary verifyAll(@NonNull RepositoryEntity repository) throws Exception {
 		int files = 0;
 		int valid = 0;
-		for (String image : this.services.packages().packageNames(repository.name())) {
-			for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
-				FileEntity file = this.services.artifacts().get(repository.name(), OciHandler.manifestPath(image, version.version()));
+		for (String image : this.services.packages().packageNames(repository.id())) {
+			for (PackageVersionEntity version : this.services.packages().versions(repository.id(), image)) {
+				FileEntity file = this.services.artifacts().get(repository.id(), OciHandler.manifestPath(image, version.version()));
 				JsonNode manifest = file == null ? null : parse(this.services.artifacts().blobStore().read(file.sha256()));
 				if (manifest == null || isReferrer(manifest)) {
 					continue;

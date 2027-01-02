@@ -32,8 +32,8 @@ public record IntegrityProblemResponse(
 ) {
 	
 	@NonNull
-	public static IntegrityProblemResponse of(@NonNull IntegrityProblemEntity entity, boolean refetchable) {
-		return new IntegrityProblemResponse(entity.repository(), entity.path(), entity.kind(), entity.sha256(), entity.expectedSize(), entity.actualSize(), entity.actualSha256(),
+	public static IntegrityProblemResponse of(@NonNull IntegrityProblemEntity entity, @NonNull String repository, boolean refetchable) {
+		return new IntegrityProblemResponse(repository, entity.path(), entity.kind(), entity.sha256(), entity.expectedSize(), entity.actualSize(), entity.actualSha256(),
 			entity.detectedAt(), entity.checkedAt(), refetchable);
 	}
 }

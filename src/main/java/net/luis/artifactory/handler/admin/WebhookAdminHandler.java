@@ -3,6 +3,7 @@ package net.luis.artifactory.handler.admin;
 import io.javalin.http.Context;
 import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.database.entity.WebhookEntity;
 import net.luis.artifactory.dto.WebhookPayload;
 import net.luis.artifactory.dto.request.CreateWebhookRequest;
@@ -101,7 +102,17 @@ public class WebhookAdminHandler {
 	)
 	public void list(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		ctx.json(this.services.webhooks().list(ctx.queryParam("repository")).stream().map(WebhookResponse::of).toList());
+		String reference = ctx.queryParam("repository");
+		String repository = null;
+		if (reference != null && !reference.isBlank()) {
+			RepositoryEntity entity = this.services.repositories().resolve(reference.strip());
+			if (entity == null) {
+				ctx.json(List.of());
+				return;
+			}
+			repository = entity.id();
+		}
+		ctx.json(this.services.webhooks().list(repository).stream().map(this::response).toList());
 	}
 	
 	@OpenApi(
@@ -131,7 +142,7 @@ public class WebhookAdminHandler {
 		WebhookPayloads.Stored payloads = validatePayloads(request.payloads());
 		WebhookEntity webhook = this.services.webhooks().create(repository, url, secret, events, request.active() == null || request.active(), principal.username(), payloads == null ? WebhookPayloads.Stored.NONE : payloads);
 		this.services.audit().record(principal.username(), AuditService.WEBHOOK_CREATE, repository, webhook.id(), Requests.clientIp(ctx, this.services.config()), url);
-		ctx.status(201).json(WebhookResponse.of(webhook));
+		ctx.status(201).json(this.response(webhook));
 	}
 	
 	@OpenApi(
@@ -148,7 +159,7 @@ public class WebhookAdminHandler {
 	)
 	public void get(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		ctx.json(WebhookResponse.of(this.require(ctx)));
+		ctx.json(this.response(this.require(ctx)));
 	}
 	
 	@OpenApi(
@@ -194,7 +205,7 @@ public class WebhookAdminHandler {
 			changed.add("payloads");
 		}
 		this.services.audit().record(principal.username(), AuditService.WEBHOOK_UPDATE, webhook.repository(), webhook.id(), Requests.clientIp(ctx, this.services.config()), changed.isEmpty() ? null : String.join(", ", changed));
-		ctx.json(WebhookResponse.of(Objects.requireNonNull(this.services.webhooks().get(webhook.id()))));
+		ctx.json(this.response(Objects.requireNonNull(this.services.webhooks().get(webhook.id()))));
 	}
 	
 	@OpenApi(
@@ -258,14 +269,23 @@ public class WebhookAdminHandler {
 		return webhook;
 	}
 	
+	@NonNull
+	private WebhookResponse response(@NonNull WebhookEntity webhook) {
+		return WebhookResponse.of(webhook, webhook.repository() == null ? null : this.services.repositories().reference(webhook.repository()));
+	}
+	
+	/**
+	 * Returns the id of the repository a webhook is limited to, null for all repositories.<br>
+	 */
 	@Nullable
 	private String validateRepository(@Nullable String repository) throws Exception {
 		if (repository == null || repository.isBlank()) {
 			return null;
 		}
-		if (this.services.repositories().get(repository) == null) {
+		RepositoryEntity entity = this.services.repositories().resolve(repository.strip());
+		if (entity == null) {
 			throw HttpError.notFound("No such repository: " + repository);
 		}
-		return repository;
+		return entity.id();
 	}
 }

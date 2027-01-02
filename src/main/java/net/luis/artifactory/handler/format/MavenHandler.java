@@ -145,7 +145,7 @@ public class MavenHandler extends PathRepositoryHandler {
 		RepositoryEntity repository = access.repository();
 		String checksum = checksumExtension(path);
 		String metadataPath = checksum == null ? path : stripExtension(path);
-		if (PUBLIC_KEY.equals(path) && this.services.signatures().signs(repository.name())) {
+		if (PUBLIC_KEY.equals(path) && this.services.signatures().signs(repository.id())) {
 			serveGenerated(ctx, path, this.services.signingKeys().maven().armoredPublicKey(), "application/pgp-keys");
 			return true;
 		}
@@ -183,14 +183,14 @@ public class MavenHandler extends PathRepositoryHandler {
 	 */
 	private boolean serveGeneratedSignature(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull String path, @NonNull String base) throws Exception {
 		RepositoryEntity repository = access.repository();
-		if (!signable(base) || !this.services.signatures().signs(repository.name())) {
+		if (!signable(base) || !this.services.signatures().signs(repository.id())) {
 			return false;
 		}
-		FileEntity target = this.services.artifacts().get(repository.name(), base);
+		FileEntity target = this.services.artifacts().get(repository.id(), base);
 		if (target == null) {
 			target = this.resolveNonUniqueSnapshot(repository, base);
 		}
-		if (target == null || !access.allowsFile(AccessLevel.READ, target) || this.services.artifacts().get(repository.name(), target.path() + SIGNATURE) != null) {
+		if (target == null || !access.allowsFile(AccessLevel.READ, target) || this.services.artifacts().get(repository.id(), target.path() + SIGNATURE) != null) {
 			return false;
 		}
 		serveGenerated(ctx, path, this.services.signatures().generatedSignature(target, this.services.signingKeys().maven()), "text/plain");
@@ -203,7 +203,7 @@ public class MavenHandler extends PathRepositoryHandler {
 	 */
 	@Override
 	protected void beforeServe(@NonNull RepositoryEntity repository, @NonNull FileEntity file) throws Exception {
-		if (!signable(file.path()) || this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (!signable(file.path()) || this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return;
 		}
 		SignatureCheck check = this.check(repository, file);
@@ -242,7 +242,7 @@ public class MavenHandler extends PathRepositoryHandler {
 	 */
 	@NonNull
 	private SignatureCheck check(@NonNull RepositoryEntity repository, @NonNull FileEntity file) throws SqlException {
-		FileEntity signature = this.services.artifacts().get(repository.name(), file.path() + SIGNATURE);
+		FileEntity signature = this.services.artifacts().get(repository.id(), file.path() + SIGNATURE);
 		return this.services.signatures().checkDetached(file, signature == null ? null : this.readSignature(signature), signature == null ? null : signature.path());
 	}
 	
@@ -263,7 +263,7 @@ public class MavenHandler extends PathRepositoryHandler {
 				detached.add(new SignatureService.Detached(file, signature == null ? null : signature.sha256(), () -> signature == null ? null : this.readSignature(signature), signature == null ? null : signature.path()));
 			}
 		}
-		return this.services.signatures().checkAll(repository.name(), prefix, detached);
+		return this.services.signatures().checkAll(repository.id(), prefix, detached);
 	}
 	
 	/**
@@ -271,7 +271,7 @@ public class MavenHandler extends PathRepositoryHandler {
 	 */
 	@NonNull
 	private Set<String> unservable(@NonNull RepositoryEntity repository, @NonNull String prefix, @NonNull List<FileEntity> files) throws SqlException {
-		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return Set.of();
 		}
 		Set<String> result = new HashSet<>();
@@ -296,7 +296,7 @@ public class MavenHandler extends PathRepositoryHandler {
 		List<String> documents = new ArrayList<>();
 		for (RepositoryAccess member : members) {
 			String xml;
-			if (this.services.repositories().classOf(member.repository().name()) == net.luis.artifactory.repository.RepositoryClass.LOCAL) {
+			if (this.services.repositories().classOf(member.repository().id()) == net.luis.artifactory.repository.RepositoryClass.LOCAL) {
 				xml = this.generateMetadata(member, metadataPath);
 			} else {
 				// The metadata of an upstream is served as it is, the caller may read its path
@@ -331,10 +331,10 @@ public class MavenHandler extends PathRepositoryHandler {
 			body = input.readNBytes(MAX_POM_SIZE);
 			input.transferTo(java.io.OutputStream.nullOutputStream());
 		}
-		if (checksumExtension(path) == null && this.services.signatures().policy(repository.name()) == SignatureService.Policy.REQUIRE) {
+		if (checksumExtension(path) == null && this.services.signatures().policy(repository.id()) == SignatureService.Policy.REQUIRE) {
 			String folder = this.deployedFolder(metadataPath, body);
 			if (folder != null) {
-				List<FileEntity> files = this.services.artifacts().list(repository.name(), folder);
+				List<FileEntity> files = this.services.artifacts().list(repository.id(), folder);
 				Set<String> unservable = this.unservable(repository, folder, files);
 				if (!unservable.isEmpty()) {
 					throw HttpError.badRequest("The repository requires a valid signature of a trusted key for every artifact, these have none: "
@@ -416,12 +416,12 @@ public class MavenHandler extends PathRepositoryHandler {
 	private List<MavenMetadata.Plugin> generatePlugins(@NonNull RepositoryAccess access, @NonNull String groupId) throws Exception {
 		RepositoryEntity repository = access.repository();
 		List<MavenMetadata.Plugin> plugins = new ArrayList<>();
-		for (String packageName : this.services.packages().packageNames(repository.name())) {
+		for (String packageName : this.services.packages().packageNames(repository.id())) {
 			int colon = packageName.lastIndexOf(':');
 			if (colon < 0 || !packageName.substring(0, colon).equals(groupId)) {
 				continue;
 			}
-			this.services.artifacts().listByPackage(repository.name(), packageName).stream()
+			this.services.artifacts().listByPackage(repository.id(), packageName).stream()
 				.filter(file -> file.metadata() != null && file.version() != null && access.allowsFile(AccessLevel.READ, file))
 				.filter(file -> Json.text(Json.parseObject(file.metadata()), "goalPrefix") != null)
 				.max(Comparator.comparing(FileEntity::version, Versions.MAVEN))
@@ -438,7 +438,7 @@ public class MavenHandler extends PathRepositoryHandler {
 	private MavenMetadata generateVersionsMetadata(@NonNull RepositoryAccess access, String @NonNull [] segments) throws Exception {
 		String artifactId = segments[segments.length - 1];
 		String groupId = String.join(".", Arrays.copyOf(segments, segments.length - 1));
-		List<FileEntity> files = this.services.artifacts().listByPackage(access.repository().name(), groupId + ":" + artifactId).stream()
+		List<FileEntity> files = this.services.artifacts().listByPackage(access.repository().id(), groupId + ":" + artifactId).stream()
 			.filter(file -> access.allowsFile(AccessLevel.READ, file))
 			.toList();
 		// A version with an artifact that is not served (it has no valid signature yet) is not listed, a build would otherwise resolve it and fail
@@ -468,7 +468,7 @@ public class MavenHandler extends PathRepositoryHandler {
 	private List<SnapshotFile> snapshotFiles(@NonNull RepositoryEntity repository, @NonNull String directory, @NonNull String artifactId, @NonNull String baseVersion) throws Exception {
 		List<SnapshotFile> result = new ArrayList<>();
 		String prefix = artifactId + "-" + baseVersion + "-";
-		for (FileEntity file : this.services.artifacts().list(repository.name(), directory + "/")) {
+		for (FileEntity file : this.services.artifacts().list(repository.id(), directory + "/")) {
 			String name = file.path().substring(directory.length() + 1);
 			if (name.contains("/") || !name.startsWith(prefix) || checksumExtension(name) != null) {
 				continue;
@@ -489,7 +489,7 @@ public class MavenHandler extends PathRepositoryHandler {
 		String groupId = String.join(".", Arrays.copyOf(segments, segments.length - 2));
 		String baseVersion = version.substring(0, version.length() - "-SNAPSHOT".length());
 		
-		List<FileEntity> all = this.services.artifacts().list(repository.name(), directory + "/").stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
+		List<FileEntity> all = this.services.artifacts().list(repository.id(), directory + "/").stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 		if (all.isEmpty()) {
 			return null;
 		}
@@ -610,7 +610,7 @@ public class MavenHandler extends PathRepositoryHandler {
 				return false;
 			}
 			this.record(work, repository, path, blob, contentType(path), coordinates.packageName(), coordinates.version(), fileMetadata, username, immutable);
-			return this.services.packages().ensure(work, repository.name(), coordinates.packageName(), coordinates.version(), Json.write(metadata), username);
+			return this.services.packages().ensure(work, repository.id(), coordinates.packageName(), coordinates.version(), Json.write(metadata), username);
 		});
 	}
 	
@@ -857,7 +857,7 @@ public class MavenHandler extends PathRepositoryHandler {
 			if (!upload.access().allows(AccessLevel.WRITE, file.getKey())) {
 				throw upload.access().forbidden(AccessLevel.WRITE, file.getKey());
 			}
-			FileEntity existing = this.services.artifacts().get(repository.name(), file.getKey());
+			FileEntity existing = this.services.artifacts().get(repository.id(), file.getKey());
 			if (immutable && existing != null && !existing.sha256().equals(file.getValue().sha256())) {
 				throw HttpError.conflict(this.conflictMessage(file.getKey()));
 			}
@@ -877,7 +877,7 @@ public class MavenHandler extends PathRepositoryHandler {
 	 * @throws HttpError 400 if an artifact has no valid signature
 	 */
 	private void requireUploadSignatures(@NonNull RepositoryEntity repository, @NonNull Map<String, StoredBlob> files) throws Exception {
-		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return;
 		}
 		List<String> refused = new ArrayList<>();
@@ -887,7 +887,7 @@ public class MavenHandler extends PathRepositoryHandler {
 			}
 			StoredBlob signature = files.get(file.getKey() + SIGNATURE);
 			SignatureCheck.Signature result = signature == null || signature.size() > MAX_SIGNATURE_SIZE ? null
-				: this.services.signatures().verifyDetached(repository.name(), file.getValue().sha256(), this.services.artifacts().blobStore().read(signature.sha256()));
+				: this.services.signatures().verifyDetached(repository.id(), file.getValue().sha256(), this.services.artifacts().blobStore().read(signature.sha256()));
 			if (result == null || result.statusValue() != SignatureStatus.VALID) {
 				SignatureCheck check = SignatureCheck.of(result == null ? List.of() : List.of(result));
 				refused.add(refusal(file.getKey(), check));
@@ -920,7 +920,7 @@ public class MavenHandler extends PathRepositoryHandler {
 		}
 		String folder = AccessPattern.mavenFolder(packageName) + "/" + version + "/";
 		List<PromotedFile> files = new ArrayList<>();
-		for (FileEntity file : this.services.artifacts().list(source.name(), folder)) {
+		for (FileEntity file : this.services.artifacts().list(source.id(), folder)) {
 			String name = file.path().substring(folder.length());
 			if (name.contains("/") || checksumExtension(name) != null || name.startsWith(METADATA)) {
 				continue;
@@ -937,7 +937,7 @@ public class MavenHandler extends PathRepositoryHandler {
 		if (files.isEmpty()) {
 			throw HttpError.notFound("No such version " + packageName + " " + version + " in repository " + source.name());
 		}
-		PackageVersionEntity entity = this.services.packages().get(source.name(), packageName, version);
+		PackageVersionEntity entity = this.services.packages().get(source.id(), packageName, version);
 		ObjectNode metadata = Json.object();
 		metadata.put("groupId", packageName.substring(0, colon));
 		metadata.put("artifactId", packageName.substring(colon + 1));
@@ -965,15 +965,15 @@ public class MavenHandler extends PathRepositoryHandler {
 	@NonNull
 	public List<FileSignature> signatures(@NonNull RepositoryAccess access, @NonNull String packageName, @NonNull String version) throws Exception {
 		RepositoryEntity repository = access.repository();
-		if (this.services.repositories().classOf(repository.name()) != RepositoryClass.LOCAL) {
+		if (this.services.repositories().classOf(repository.id()) != RepositoryClass.LOCAL) {
 			return List.of();
 		}
-		boolean verifies = this.services.signatures().policy(repository.name()) != SignatureService.Policy.OFF;
-		boolean signs = this.services.signatures().signs(repository.name());
+		boolean verifies = this.services.signatures().policy(repository.id()) != SignatureService.Policy.OFF;
+		boolean signs = this.services.signatures().signs(repository.id());
 		if (!verifies && !signs) {
 			return List.of();
 		}
-		List<FileEntity> files = this.services.artifacts().listByVersion(repository.name(), packageName, version).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
+		List<FileEntity> files = this.services.artifacts().listByVersion(repository.id(), packageName, version).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 		Set<String> paths = new HashSet<>();
 		files.forEach(file -> paths.add(file.path()));
 		Map<String, SignatureCheck> checks = verifies && !files.isEmpty() ? this.checks(repository, AccessPattern.mavenFolder(packageName) + "/" + version + "/", files) : Map.of();
@@ -993,10 +993,10 @@ public class MavenHandler extends PathRepositoryHandler {
 	@Override
 	@NonNull
 	public SignatureSummary verifySignatures(@NonNull RepositoryEntity repository) throws Exception {
-		if (this.services.repositories().classOf(repository.name()) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF) {
+		if (this.services.repositories().classOf(repository.id()) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.id()) == SignatureService.Policy.OFF) {
 			return new SignatureSummary(0, 0);
 		}
-		Map<String, SignatureCheck> checks = this.checks(repository, "", this.services.artifacts().list(repository.name(), ""));
+		Map<String, SignatureCheck> checks = this.checks(repository, "", this.services.artifacts().list(repository.id(), ""));
 		return new SignatureSummary(checks.size(), (int) checks.values().stream().filter(SignatureCheck::valid).count());
 	}
 	//endregion
@@ -1010,8 +1010,8 @@ public class MavenHandler extends PathRepositoryHandler {
 			}
 		}
 		for (List<String> version : versions) {
-			if (this.services.artifacts().listByVersion(work, repository.name(), version.get(0), version.get(1)).isEmpty()) {
-				this.services.packages().delete(work, repository.name(), version.get(0), version.get(1));
+			if (this.services.artifacts().listByVersion(work, repository.id(), version.get(0), version.get(1)).isEmpty()) {
+				this.services.packages().delete(work, repository.id(), version.get(0), version.get(1));
 			}
 		}
 	}

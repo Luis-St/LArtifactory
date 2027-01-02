@@ -1,9 +1,9 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {NAV_GROUPS, type NavItem, navHref, visibleItems} from '../nav';
-import {href, navigate} from '../router';
+import {navigate, repositoryHref} from '../router';
 import {useSession} from '../session';
 import {api} from '../api';
-import {canAdminister, type Repository, type RepositoryType, type SearchResult} from '../types';
+import {canAdminister, type Repository, type RepositoryType, type SearchResult, repositoryRef, repositoryName} from '../types';
 import {JOB_PAGES, jobHref} from './jobs';
 import {Icon, type IconName} from './icons';
 import {TypeBadge} from './ui';
@@ -68,12 +68,12 @@ export function CommandPalette({onClose}: { onClose: () => void }) {
 		const repositories: Entry[] = (repositoryList ?? [])
 			.filter(repository => matches(repository.name, repository.description, repository.type))
 			.slice(0, LIMIT)
-			.map(repository => ({key: `repo:${repository.name}`, label: repository.name, detail: repository.description ?? undefined, target: href('repositories', repository.name), type: repository.type, group: 'Repositories'}));
+			.map(repository => ({key: `repo:${repositoryRef(repository)}`, label: repository.name, detail: repository.description ?? undefined, target: repositoryHref(repositoryRef(repository)), type: repository.type, group: 'Repositories'}));
 		const packages: Entry[] = needle ? packageHits.map(hit => ({
 			key: `pkg:${hit.repository}/${hit.name}`,
 			label: hit.name,
-			detail: hit.repository,
-			target: href('repositories', hit.repository, 'packages', hit.name),
+			detail: repositoryName(hit.repository),
+			target: repositoryHref(hit.repository, 'packages', hit.name),
 			type: hit.type,
 			group: 'Packages',
 		})) : [];

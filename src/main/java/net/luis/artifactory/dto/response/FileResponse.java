@@ -24,8 +24,8 @@ public record FileResponse(
 ) {
 	
 	@NonNull
-	public static FileResponse of(@NonNull FileEntity entity, @NonNull DownloadStats downloads) {
-		return new FileResponse(entity.repository(), entity.path(), entity.packageName(), entity.version(), entity.size(), entity.sha256(), entity.sha1(), entity.md5(), entity.contentType(), entity.createdAt(), entity.createdBy(),
+	public static FileResponse of(@NonNull FileEntity entity, @NonNull String repository, @NonNull DownloadStats downloads) {
+		return new FileResponse(repository, entity.path(), entity.packageName(), entity.version(), entity.size(), entity.sha256(), entity.sha1(), entity.md5(), entity.contentType(), entity.createdAt(), entity.createdBy(),
 			downloads.count(), downloads.lastDownloadedAt());
 	}
 }

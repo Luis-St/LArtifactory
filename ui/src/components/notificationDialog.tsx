@@ -1,7 +1,7 @@
 import {type FormEvent, type ReactNode, useRef, useState} from 'react';
 import {api} from '../api';
 import {useAsync} from '../hooks';
-import {type MailNotification, type NotificationEvent, type NotificationOptions, PATTERN_HINTS, type Repository, REPOSITORY_TYPES, type RepositoryType, SEVERITIES, sortRepositories} from '../types';
+import {type MailNotification, type NotificationEvent, type NotificationOptions, PATTERN_HINTS, type Repository, REPOSITORY_TYPES, type RepositoryType, SEVERITIES, sortRepositories, repositoryRef} from '../types';
 import {eventDescription, eventLabel} from '../webhookTemplate';
 import {Icon} from './icons';
 import {Select} from './Select';
@@ -71,7 +71,7 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 	const steps: string[] = [GENERAL, REPOSITORIES, EVENTS, ...chosen, REVIEW];
 	const position = steps.indexOf(step);
 	// A repository whose type is included as a whole does not have to be named
-	const single = names.filter(repository => !types.some(type => repositories.data?.find(entry => entry.name === repository)?.type === type));
+	const single = names.filter(repository => !types.some(type => repositories.data?.find(entry => repositoryRef(entry) === repository)?.type === type));
 	const scope = {repositories: all ? null : single, repositoryTypes: all ? null : types};
 	const conditionsOf = (event: string): NotificationEvent => conditions[event] ?? {event};
 	const problemOf = (entry: string): string | undefined => {
@@ -228,7 +228,7 @@ export function NotificationDialog({notification, options, onClose, onSaved}: { 
 			</BuilderPage>
 		);
 	} else {
-		page = <EventPage event={conditionsOf(step)} repositories={(repositories.data ?? []).filter(repository => all || types.includes(repository.type) || names.includes(repository.name))} limited={!all} types={all ? [] : types} onChange={event => {
+		page = <EventPage event={conditionsOf(step)} repositories={(repositories.data ?? []).filter(repository => all || types.includes(repository.type) || names.includes(repositoryRef(repository)))} limited={!all} types={all ? [] : types} onChange={event => {
 			setError(undefined);
 			setConditions(current => ({...current, [step]: event}));
 		}}/>;
@@ -337,7 +337,7 @@ function RepositoryPicker({repositories, names, types, onNames, onTypes}: { repo
 			{groups.length === 0 && <Empty title="No matches">No repository or type matches the filter.</Empty>}
 			{groups.map(({type, total, shown}) => {
 				const included = types.includes(type);
-				const picked = repositories.filter(repository => repository.type === type && names.includes(repository.name)).length;
+				const picked = repositories.filter(repository => repository.type === type && names.includes(repositoryRef(repository))).length;
 				const count = total === 1 ? '1 repository' : `${total} repositories`;
 				return (
 					<section key={type} className={`repository-group${included ? ' repository-group-active' : ''}`}>
@@ -353,8 +353,8 @@ function RepositoryPicker({repositories, names, types, onNames, onTypes}: { repo
 						{shown.length > 0 && (
 							<div className="repository-group-list">
 								{shown.map(repository => (
-									<label key={repository.name} className="repository-option">
-										<input type="checkbox" checked={included || names.includes(repository.name)} disabled={included} onChange={() => toggleName(repository.name)}/>
+									<label key={repositoryRef(repository)} className="repository-option">
+										<input type="checkbox" checked={included || names.includes(repositoryRef(repository))} disabled={included} onChange={() => toggleName(repositoryRef(repository))}/>
 										<span className="repository-option-text">
 											<span>{repository.name}</span>
 											{repository.description && <small className="muted" title={repository.description}>{repository.description}</small>}

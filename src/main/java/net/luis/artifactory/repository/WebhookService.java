@@ -1,6 +1,7 @@
 package net.luis.artifactory.repository;
 
 import net.luis.artifactory.auth.CredentialCipher;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.database.entity.WebhookDeliveryEntity;
 import net.luis.artifactory.database.entity.WebhookEntity;
 import net.luis.utils.io.database.Sql;
@@ -58,6 +59,7 @@ public class WebhookService {
 	//endregion
 	
 	private final SqlDatabase database;
+	private final RepositoryLookup repositories;
 	private final CredentialCipher credentials;
 	private final HttpClient httpClient;
 	private final ExecutorService executor;
@@ -66,8 +68,9 @@ public class WebhookService {
 	private volatile List<WebhookEntity> activeCache = List.of();
 	private volatile long cacheExpiry;
 	
-	public WebhookService(@NonNull SqlDatabase database, @NonNull CredentialCipher credentials) {
+	public WebhookService(@NonNull SqlDatabase database, @NonNull RepositoryLookup repositories, @NonNull CredentialCipher credentials) {
 		this.database = Objects.requireNonNull(database, "Database must not be null");
+		this.repositories = Objects.requireNonNull(repositories, "Repository lookup must not be null");
 		this.credentials = Objects.requireNonNull(credentials, "Credential cipher must not be null");
 		this.httpClient = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(5))
@@ -226,28 +229,45 @@ public class WebhookService {
 	}
 	
 	/**
+	 * Adds the name and the type of the repository to an event that only has its id.<br>
+	 */
+	@NonNull
+	private WebhookEvent located(@NonNull WebhookEvent event) {
+		if (event.repositoryId() == null || event.repository() != null) {
+			return event;
+		}
+		try {
+			return event.at(this.repositories.byId(event.repositoryId()));
+		} catch (Exception e) {
+			LOGGER.warn("Failed to look up the repository {} of event {}", event.repositoryId(), event.type(), e);
+			return event;
+		}
+	}
+	
+	/**
 	 * Dispatches an event to every matching active webhook and to the listeners. Never throws: any failure is logged and swallowed so the
 	 * triggering request is unaffected.<br>
 	 */
-	public void dispatch(@NonNull WebhookEvent event) {
+	public void dispatch(@NonNull WebhookEvent dispatched) {
+		WebhookEvent event = this.located(dispatched);
 		for (Consumer<WebhookEvent> listener : this.listeners) {
 			try {
 				listener.accept(event);
 			} catch (Exception e) {
-				LOGGER.warn("A listener failed for event {} of repository {}", event.type(), event.repository(), e);
+				LOGGER.warn("A listener failed for event {} of repository {}", event.type(), event.reference(), e);
 			}
 		}
 		try {
 			Instant timestamp = Instant.now();
 			for (WebhookEntity webhook : this.activeWebhooks()) {
-				boolean repositoryMatches = webhook.repository() == null || webhook.repository().equals(event.repository());
+				boolean repositoryMatches = webhook.repository() == null || webhook.repository().equals(event.repositoryId());
 				if (repositoryMatches && subscribed(webhook.events(), event.type())) {
 					byte[] payload = WebhookPayloads.render(webhook.payloads(), event, timestamp).getBytes(StandardCharsets.UTF_8);
-					this.executor.submit(() -> this.deliverWithRetries(webhook, event.type(), event.repository(), payload));
+					this.executor.submit(() -> this.deliverWithRetries(webhook, event.type(), event.reference(), payload));
 				}
 			}
 		} catch (Exception e) {
-			LOGGER.warn("Failed to dispatch webhook event {} for repository {}", event.type(), event.repository(), e);
+			LOGGER.warn("Failed to dispatch webhook event {} for repository {}", event.type(), event.reference(), e);
 		}
 	}
 	
@@ -328,8 +348,9 @@ public class WebhookService {
 	 * @throws IllegalArgumentException If the event type is unknown
 	 */
 	@NonNull
-	public WebhookDeliveryEntity test(@NonNull WebhookEntity webhook, @Nullable String event) {
-		WebhookEvent sample = event == null ? WebhookEvent.of(PING, webhook.repository(), null) : WebhookPayloads.sample(event, webhook.repository());
+	public WebhookDeliveryEntity test(@NonNull WebhookEntity webhook, @Nullable String event) throws SqlException {
+		RepositoryEntity repository = webhook.repository() == null ? null : this.repositories.byId(webhook.repository());
+		WebhookEvent sample = event == null ? WebhookEvent.of(PING, repository, null) : WebhookPayloads.sample(event, repository);
 		byte[] payload = WebhookPayloads.render(webhook.payloads(), sample, Instant.now()).getBytes(StandardCharsets.UTF_8);
 		boolean success = false;
 		long statusCode = 0;
@@ -344,7 +365,7 @@ public class WebhookService {
 		} catch (Exception e) {
 			error = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
 		}
-		WebhookDeliveryEntity delivery = new WebhookDeliveryEntity(UUID.randomUUID().toString(), webhook.id(), sample.type(), sample.repository(), success, statusCode, truncate(error), Instant.now());
+		WebhookDeliveryEntity delivery = new WebhookDeliveryEntity(UUID.randomUUID().toString(), webhook.id(), sample.type(), sample.reference(), success, statusCode, truncate(error), Instant.now());
 		try {
 			this.database.from(WEBHOOK_DELIVERIES).insert(delivery).execute();
 			this.prune(webhook.id());

@@ -57,7 +57,7 @@ check_contains "non unique snapshot name resolves to the latest build" "gradle-l
 	"$(curl -sS -u "lat-reader:$READER_TOKEN" -o "$MAVEN_DIR/snapshot.jar" "$SNAPSHOTS/$GROUP_PATH/gradle-lib/1.1.0-SNAPSHOT/gradle-lib-1.1.0-SNAPSHOT.jar" && unzip -p "$MAVEN_DIR/snapshot.jar" 'net/luis/lartifactory/test/gradle/GradleLib.class' | strings)"
 
 # Signatures of the server, verified with gpg in a keyring of its own
-check_status "enable signing in maven-releases" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH "$ARTIFACTORY_URL/api/repositories/maven-releases/settings" -d '{"signing.enabled":true}'
+check_status "enable signing in maven-releases" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH "$ARTIFACTORY_URL/api/repositories/maven/maven-releases/settings" -d '{"signing.enabled":true}'
 export GNUPGHOME="$MAVEN_DIR/gnupg"
 mkdir -m 700 -p "$GNUPGHOME"
 curl -sS -u "lat-reader:$READER_TOKEN" -o "$MAVEN_DIR/public.key" "$RELEASES/public.key"
@@ -68,7 +68,7 @@ check_equals "signature checksum matches the signature" "$(sha1sum "$MAVEN_DIR/d
 unset GNUPGHOME
 
 # List
-PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/maven-releases/packages")"
+PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/maven/maven-releases/packages")"
 check_contains "package api lists gradle-lib" "net.luis.lartifactory.test:gradle-lib" "$PACKAGES"
 check_contains "package api lists maven-lib" "net.luis.lartifactory.test:maven-lib" "$PACKAGES"
 check_contains "directory listing shows the versions" "1.0.0/" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$RELEASES/$GROUP_PATH/gradle-lib/")"
@@ -89,6 +89,6 @@ check_equals "gradle consumer resolves the releases and runs" "maven-lib release
 check_status "writer can not delete a version" 403 -u "lat-ci:$CI_TOKEN" -X DELETE "$RELEASES/$GROUP_PATH/maven-lib/1.0.0"
 check_status "admin deletes maven-lib 1.0.0" 204 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$RELEASES/$GROUP_PATH/maven-lib/1.0.0"
 check_status "metadata of a deleted artifact is gone" 404 -u "lat-reader:$READER_TOKEN" "$RELEASES/$GROUP_PATH/maven-lib/maven-metadata.xml"
-check_not_contains "package api no longer lists maven-lib" "maven-lib" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/maven-releases/packages")"
+check_not_contains "package api no longer lists maven-lib" "maven-lib" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/maven/maven-releases/packages")"
 
 cd "$TEST_DIR" || return

@@ -10,10 +10,10 @@ import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, PageHea
 import {compareVersions, formatBytes, formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
 import {latestLabel, latestVersion} from '../inventory';
-import {href, navigate, versionHref} from '../router';
+import {href, navigate, versionHref, repositoryHref} from '../router';
 import {useSession} from '../session';
 import {installSnippets} from '../setup';
-import {type FileEntry, includesLevel} from '../types';
+import {type FileEntry, includesLevel, repositoryName} from '../types';
 import {FileBrowser} from './RepositoryDetail';
 
 /**
@@ -38,16 +38,16 @@ function commonFolder(files: FileEntry[]): string {
 /**
  * One version of a package: how to install exactly this version, its details and its files.
  */
-export function VersionDetail({repositoryName, packageName, version}: { repositoryName: string; packageName: string; version: string }) {
+export function VersionDetail({reference, packageName, version}: { reference: string; packageName: string; version: string }) {
 	const {notify, principal} = useSession();
-	const repository = useAsync(() => api.repository(repositoryName), [repositoryName]);
+	const repository = useAsync(() => api.repository(reference), [reference]);
 	// Only this package is loaded, with its versions, tags and the files of all versions
-	const packages = useAsync(() => api.pkg(repositoryName, packageName).catch(error => {
+	const packages = useAsync(() => api.pkg(reference, packageName).catch(error => {
 		if (error instanceof ApiError && error.status === 404) {
 			return null;
 		}
 		throw error;
-	}), [repositoryName, packageName]);
+	}), [reference, packageName]);
 	const files = {data: packages.data?.files, error: packages.error, reload: packages.reload};
 	const [deleting, setDeleting] = useState(false);
 	const [promoting, setPromoting] = useState(false);
@@ -64,10 +64,10 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 		return <Spinner/>;
 	}
 	const versionLabel = (value: string) => isDigest(value) ? shortDigest(value) : value;
-	const packageHref = href('repositories', repositoryName, 'packages', packageName);
+	const packageHref = repositoryHref(reference, 'packages', packageName);
 	const crumbs = [
 		{label: 'Repositories', href: href('repositories')},
-		{label: repositoryName, href: href('repositories', repositoryName)},
+		{label: repositoryName(reference), href: repositoryHref(reference)},
 		{label: packageName, href: packageHref},
 		{label: versionLabel(version)},
 	];
@@ -86,7 +86,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 		return (
 			<>
 				<PageHeader crumbs={crumbs} title={versionLabel(version)}/>
-				<Empty title="Version not found">{packageName} has no version {versionLabel(version)} in {repositoryName}. <a className="link" href={packageHref}>Back to the package</a></Empty>
+				<Empty title="Version not found">{packageName} has no version {versionLabel(version)} in {repositoryName(reference)}. <a className="link" href={packageHref}>Back to the package</a></Empty>
 			</>
 		);
 	}
@@ -108,11 +108,11 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 			<PageHeader
 				crumbs={crumbs}
 				title={<span className="cell-inline package-title">{pkg.name} <Badge tone="accent">{versionLabel(version)}</Badge> <TypeBadge type={repo.type}/><VulnerabilityBadge summary={entry.vulnerabilities}/></span>}
-				subtitle={<>{oci ? 'Manifest' : 'Version'} of <a className="link" href={packageHref}>{pkg.name}</a> in <a className="link" href={href('repositories', repositoryName)}>{repositoryName}</a></>}
+				subtitle={<>{oci ? 'Manifest' : 'Version'} of <a className="link" href={packageHref}>{pkg.name}</a> in <a className="link" href={repositoryHref(reference)}>{repositoryName(reference)}</a></>}
 				actions={
 					<>
 						{versions.length > 1 && (
-							<Select label="Switch version" value={version} onChange={value => navigate(versionHref(repositoryName, packageName, value))}
+							<Select label="Switch version" value={version} onChange={value => navigate(versionHref(reference, packageName, value))}
 									options={versions.map(candidate => ({
 										value: candidate.version,
 										label: versionLabel(candidate.version),
@@ -140,7 +140,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 					{snippets.length > 0 && (
 						<Card title="Install">
 							<p className="muted small card-intro">
-								Requires the repository to be configured, see <a className="link" href={`${href('repositories', repositoryName)}?tab=setup`}>client setup</a>.
+								Requires the repository to be configured, see <a className="link" href={`${repositoryHref(reference)}?tab=setup`}>client setup</a>.
 							</p>
 							<SnippetTabs snippets={snippets}/>
 						</Card>
@@ -162,7 +162,7 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 						<dt>Package</dt>
 						<dd><a className="link" href={packageHref}>{pkg.name}</a></dd>
 						<dt>Repository</dt>
-						<dd><a className="link" href={href('repositories', repositoryName)}>{repositoryName}</a></dd>
+						<dd><a className="link" href={repositoryHref(reference)}>{repositoryName(reference)}</a></dd>
 						<dt>Published</dt>
 						<dd>{formatDate(entry.createdAt)}</dd>
 						<dt>By</dt>
@@ -182,8 +182,8 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 					</dl>
 					{(newer || older) && (
 						<div className="version-nav">
-							{older ? <a className="btn btn-secondary btn-small" href={versionHref(repositoryName, packageName, older.version)}><Icon name="chevron-left" size={14}/>{versionLabel(older.version)}</a> : <span/>}
-							{newer && <a className="btn btn-secondary btn-small" href={versionHref(repositoryName, packageName, newer.version)}>{versionLabel(newer.version)}<Icon name="chevron-right" size={14}/></a>}
+							{older ? <a className="btn btn-secondary btn-small" href={versionHref(reference, packageName, older.version)}><Icon name="chevron-left" size={14}/>{versionLabel(older.version)}</a> : <span/>}
+							{newer && <a className="btn btn-secondary btn-small" href={versionHref(reference, packageName, newer.version)}>{versionLabel(newer.version)}<Icon name="chevron-right" size={14}/></a>}
 						</div>
 					)}
 				</Card>
@@ -196,11 +196,11 @@ export function VersionDetail({repositoryName, packageName, version}: { reposito
 			{deleting && (
 				<ConfirmDialog
 					title={`Delete ${oci ? 'manifest' : 'version'}`}
-					message={<>Delete <strong>{pkg.name} {versionLabel(version)}</strong> and its files from <strong>{repositoryName}</strong>? Clients depending on it will break.</>}
+					message={<>Delete <strong>{pkg.name} {versionLabel(version)}</strong> and its files from <strong>{repositoryName(reference)}</strong>? Clients depending on it will break.</>}
 					onConfirm={async () => {
-						await api.deletePackage(repositoryName, pkg.name, version);
+						await api.deletePackage(reference, pkg.name, version);
 						notify(`Deleted ${pkg.name} ${versionLabel(version)}`);
-						navigate(pkg.versions.length === 1 ? href('repositories', repositoryName) : packageHref);
+						navigate(pkg.versions.length === 1 ? repositoryHref(reference) : packageHref);
 					}}
 					onClose={() => setDeleting(false)}
 				/>

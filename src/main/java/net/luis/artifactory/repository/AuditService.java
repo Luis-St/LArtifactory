@@ -92,8 +92,10 @@ public class AuditService {
 	public static final String USER_KEY = "user";
 	public static final String IP_KEY = "source_ip";
 	private final SqlDatabase database;
+	private final RepositoryLookup repositories;
 	
-	public AuditService(@NonNull SqlDatabase database) {
+	public AuditService(@NonNull SqlDatabase database, @NonNull RepositoryLookup repositories) {
+		this.repositories = Objects.requireNonNull(repositories, "Repository lookup must not be null");
 		this.database = Objects.requireNonNull(database, "Database must not be null");
 	}
 	
@@ -129,13 +131,15 @@ public class AuditService {
 	
 	/**
 	 * Records an audit entry. Any failure is logged and swallowed so auditing never breaks the audited action.<br>
+	 *
+	 * @param repository The id of the repository or its reference, the reference is stored, so the entry stays readable once the repository is deleted
 	 */
 	public void record(@Nullable String actor, @NonNull String action, @Nullable String repository, @Nullable String target, @Nullable String ip, @Nullable String detail) {
 		// Without an explicit value the user and address of the current request are used, they are set by the request handling
 		actor = actor != null ? actor : MDC.get(USER_KEY);
 		ip = ip != null ? ip : MDC.get(IP_KEY);
 		try {
-			AuditEntity entry = new AuditEntity(UUID.randomUUID().toString(), Instant.now(), actor, action, repository, truncate(target, 1024), ip, detail);
+			AuditEntity entry = new AuditEntity(UUID.randomUUID().toString(), Instant.now(), actor, action, repository == null ? null : this.repositories.reference(repository), truncate(target, 1024), ip, detail);
 			this.database.from(AUDIT_LOG).insert(entry).execute();
 		} catch (Exception e) {
 			LOGGER.warn("Failed to record audit event {} (actor={}, repository={}, target={})", action, actor, repository, target, e);

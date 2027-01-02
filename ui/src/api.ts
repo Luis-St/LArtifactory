@@ -162,6 +162,8 @@ function query(params: Record<string, string | undefined>): string {
 }
 
 const enc = encodeURIComponent;
+/** The path of a repository in the management api, its reference type/name. */
+const refPath = (reference: string) => reference.split('/').map(enc).join('/');
 
 export const api = {
 	health: () => request<Health>('GET', '/health'),
@@ -194,7 +196,7 @@ export const api = {
 	
 	// Sorted by type in the order of REPOSITORY_TYPES, then by name, so every page lists them the same way
 	repositories: () => request<Repository[]>('GET', '/api/repositories').then(sortRepositories),
-	repository: (name: string) => request<Repository>('GET', `/api/repositories/${enc(name)}`),
+	repository: (repository: string) => request<Repository>('GET', `/api/repositories/${refPath(repository)}`),
 	createRepository: (body: {
 		name: string;
 		type: string;
@@ -205,36 +207,36 @@ export const api = {
 		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string; upstreamKey?: string };
 		members?: string[];
 	}) => request<Repository>('POST', '/api/repositories', body),
-	updateRepository: (name: string, body: {
+	updateRepository: (repository: string, body: {
 		description?: string;
 		publicRead?: boolean;
 		allowRedeploy?: boolean;
 		mutableTags?: string[];
 		remote?: { url: string; cacheEnabled: boolean; username?: string; password?: string; upstreamKey?: string };
 		members?: string[];
-	}) => request<Repository>('PATCH', `/api/repositories/${enc(name)}`, body),
-	deleteRepository: (name: string) => request<void>('DELETE', `/api/repositories/${enc(name)}`),
-	repositorySettings: (name: string) => request<Setting[]>('GET', `/api/repositories/${enc(name)}/settings`),
+	}) => request<Repository>('PATCH', `/api/repositories/${refPath(repository)}`, body),
+	deleteRepository: (repository: string) => request<void>('DELETE', `/api/repositories/${refPath(repository)}`),
+	repositorySettings: (repository: string) => request<Setting[]>('GET', `/api/repositories/${refPath(repository)}/settings`),
 	// A null value resets a setting to its default, e.g. removes the storage quota
-	updateRepositorySettings: (name: string, changes: Record<string, SettingValue>) => request<Setting[]>('PATCH', `/api/repositories/${enc(name)}/settings`, changes),
-	packages: (name: string, page: PageRequest, q?: string) => requestPage<Package>(`/api/repositories/${enc(name)}/packages`, {q, offset: page.offset, limit: page.limit}),
-	pkg: (name: string, pkg: string) => request<PackageDetail>('GET', `/api/repositories/${enc(name)}/packages/${enc(pkg)}`),
-	tree: (name: string, prefix: string) => request<Tree>('GET', `/api/repositories/${enc(name)}/tree${query({prefix})}`),
-	deletePackage: (name: string, pkg: string, version?: string) =>
-		request<void>('DELETE', `/api/repositories/${enc(name)}/packages${query({package: pkg, version})}`),
+	updateRepositorySettings: (repository: string, changes: Record<string, SettingValue>) => request<Setting[]>('PATCH', `/api/repositories/${refPath(repository)}/settings`, changes),
+	packages: (repository: string, page: PageRequest, q?: string) => requestPage<Package>(`/api/repositories/${refPath(repository)}/packages`, {q, offset: page.offset, limit: page.limit}),
+	pkg: (repository: string, pkg: string) => request<PackageDetail>('GET', `/api/repositories/${refPath(repository)}/packages/${enc(pkg)}`),
+	tree: (repository: string, prefix: string) => request<Tree>('GET', `/api/repositories/${refPath(repository)}/tree${query({prefix})}`),
+	deletePackage: (repository: string, pkg: string, version?: string) =>
+		request<void>('DELETE', `/api/repositories/${refPath(repository)}/packages${query({package: pkg, version})}`),
 		// The README and LICENSE of a version, or of a folder of a generic repository
-		documents: (name: string, target: { packageName: string; version: string } | { path: string }) => request<Documents>('GET', `/api/repositories/${enc(name)}/documents${query('path' in target
+		documents: (repository: string, target: { packageName: string; version: string } | { path: string }) => request<Documents>('GET', `/api/repositories/${refPath(repository)}/documents${query('path' in target
 			? {path: target.path}
 			: {package: target.packageName, version: target.version})}`),
 		// The signature status of the files of a version, verified against the trusted keys of the repository
-		signatures: (name: string, packageName: string, version: string) => request<Signatures>('GET', `/api/repositories/${enc(name)}/signatures${query({package: packageName, version})}`),
+		signatures: (repository: string, packageName: string, version: string) => request<Signatures>('GET', `/api/repositories/${refPath(repository)}/signatures${query({package: packageName, version})}`),
 		// The public key the server signs the Debian indexes or the Maven artifacts of the repository with, 404 if it signs nothing
-		signingKey: (name: string) => request<SigningKey>('GET', `/api/repositories/${enc(name)}/signing-key`),
-		trustedKeys: (name: string) => request<TrustedKey[]>('GET', `/api/repositories/${enc(name)}/trusted-keys`),
-		addTrustedKeys: (name: string, key: string) => request<TrustedKey[]>('POST', `/api/repositories/${enc(name)}/trusted-keys`, {key}),
-		removeTrustedKey: (name: string, fingerprint: string) => request<void>('DELETE', `/api/repositories/${enc(name)}/trusted-keys/${enc(fingerprint)}`),
+		signingKey: (repository: string) => request<SigningKey>('GET', `/api/repositories/${refPath(repository)}/signing-key`),
+		trustedKeys: (repository: string) => request<TrustedKey[]>('GET', `/api/repositories/${refPath(repository)}/trusted-keys`),
+		addTrustedKeys: (repository: string, key: string) => request<TrustedKey[]>('POST', `/api/repositories/${refPath(repository)}/trusted-keys`, {key}),
+		removeTrustedKey: (repository: string, fingerprint: string) => request<void>('DELETE', `/api/repositories/${refPath(repository)}/trusted-keys/${enc(fingerprint)}`),
 		// Copies or moves versions (or a path of a generic repository) into a local repository of the same type
-		promote: (name: string, body: {
+		promote: (repository: string, body: {
 			target: string;
 			mode: 'copy' | 'move';
 			packageName?: string;
@@ -243,18 +245,18 @@ export const api = {
 			targetPath?: string;
 			distribution?: string;
 			component?: string;
-		}) => request<PromoteResult>('POST', `/api/repositories/${enc(name)}/promote`, body),
+		}) => request<PromoteResult>('POST', `/api/repositories/${refPath(repository)}/promote`, body),
 		// The vulnerabilities of a version, a virtual repository answers with those of its members
-		versionVulnerabilities: (name: string, packageName: string, version: string) => request<VersionVulnerabilities>('GET', `/api/repositories/${enc(name)}/vulnerabilities${query({package: packageName, version})}`),
-		scanVulnerabilities: (name: string, packageName: string, version: string) => request<VersionVulnerabilities>('POST', `/api/repositories/${enc(name)}/vulnerabilities/scan`, {packageName, version}),
+		versionVulnerabilities: (repository: string, packageName: string, version: string) => request<VersionVulnerabilities>('GET', `/api/repositories/${refPath(repository)}/vulnerabilities${query({package: packageName, version})}`),
+		scanVulnerabilities: (repository: string, packageName: string, version: string) => request<VersionVulnerabilities>('POST', `/api/repositories/${refPath(repository)}/vulnerabilities/scan`, {packageName, version}),
 		// The files the integrity check found damaged, administrators only
 		integrityProblems: (filter: { repository?: string; kind?: IntegrityKind; path?: string }, page: { offset: number; limit: number }) => requestPage<IntegrityProblem>(filter.repository
-			? `/api/repositories/${enc(filter.repository)}/integrity` : '/api/integrity', {kind: filter.kind, path: filter.path, ...page}),
+			? `/api/repositories/${refPath(filter.repository)}/integrity` : '/api/integrity', {kind: filter.kind, path: filter.path, ...page}),
 		// Verifies or fetches again at most 100 listed problems per call, remaining tells whether to call it again
 		repairAllIntegrity: (filter: { repository?: string; kind?: IntegrityKind; path?: string }, action: 'verify' | 'refetch') =>
 			request<IntegrityBulkRepair>('POST', `/api/integrity/repair${query({repository: filter.repository, kind: filter.kind, path: filter.path})}`, {action}),
 		integrityCoverage: () => request<IntegrityCoverage>('GET', '/api/integrity/coverage'),
-		repairIntegrity: (name: string, path: string, action: 'verify' | 'refetch' | 'delete') => request<{ problem: IntegrityProblem | null }>('POST', `/api/repositories/${enc(name)}/integrity/repair`, {path, action}),
+		repairIntegrity: (repository: string, path: string, action: 'verify' | 'refetch' | 'delete') => request<{ problem: IntegrityProblem | null }>('POST', `/api/repositories/${refPath(repository)}/integrity/repair`, {path, action}),
 	vulnerabilities: (filter: { repository?: string; type?: string; severity?: string; state?: string; q?: string; latest?: boolean }, page: { offset: number; limit: number }) =>
 		requestPage<VulnerabilityFinding>('/api/vulnerabilities', {...filter, ...page}),
 	summary: (repository?: string) => request<Summary>('GET', `/api/summary${query({repository})}`),
@@ -483,7 +485,7 @@ export function uploadFiles(repository: string, fields: Record<string, string>, 
 	}
 	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest();
-		xhr.open('POST', `/api/repositories/${enc(repository)}/upload`);
+		xhr.open('POST', `/api/repositories/${refPath(repository)}/upload`);
 		for (const [name, value] of Object.entries(headers())) {
 			xhr.setRequestHeader(name, value);
 		}

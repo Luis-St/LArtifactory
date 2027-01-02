@@ -23,7 +23,7 @@ import java.util.function.BooleanSupplier;
 import static net.luis.artifactory.database.Tables.*;
 
 /**
- * The settings of each repository, changed by administrators through {@code PATCH /api/repositories/{name}/settings}.<br>
+ * The settings of each repository, changed by administrators through {@code PATCH /api/repositories/{type}/{name}/settings}.<br>
  * A setting can depend on an instance setting, e.g. the per repository settings of a job are only {@linkplain #available() available}
  * while the job is enabled for the instance. A setting that is not available keeps its stored value, it applies again once it is available.<br>
  * A setting can also be limited to a {@linkplain RepositoryScope scope} of repositories, e.g. to local OCI repositories,
@@ -210,7 +210,7 @@ public class RepositorySettingsService {
 	 */
 	@NonNull
 	public List<SettingChange> update(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @NonNull Map<String, JsonNode> changes, @Nullable String actor) throws SqlException {
-		return this.update(repository.name(), RepositoryType.byId(repository.type()), kind, changes, actor);
+		return this.update(repository.id(), RepositoryType.byId(repository.type()), kind, changes, actor);
 	}
 	
 	@NonNull

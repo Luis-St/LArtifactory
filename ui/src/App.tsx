@@ -27,7 +27,7 @@ import {Notifications} from './pages/Notifications';
 import {Webhooks} from './pages/Webhooks';
 import {href, useRoute} from './router';
 import {SessionProvider} from './session';
-import {canAdminister, type Principal, REPOSITORY_TYPES, type RepositoryType} from './types';
+import {canAdminister, type Principal, REPOSITORY_TYPES, type RepositoryType, repositoryRef} from './types';
 
 export function App() {
 	const {segments} = useRoute();
@@ -67,10 +67,26 @@ function Unreachable({error, onRetry}: { error: Error; onRetry: () => void }) {
 	);
 }
 
+/**
+ * The pages of one repository, its first two segments are its type and its name.
+ */
+function RepositoryPage({segments, params}: { segments: string[]; params: URLSearchParams }) {
+	const [type, name, sub, subId, detail, detailId] = segments;
+	if (!name || !REPOSITORY_TYPES.includes(type as RepositoryType)) {
+		return <Empty title="Repository not found"><a className="link" href={href('repositories')}>Back to the repositories</a></Empty>;
+	}
+	const reference = repositoryRef({type, name});
+	if (sub === 'packages' && subId) {
+		return detail === 'versions' && detailId ? <VersionDetail key={`${reference}/${subId}/${detailId}`} reference={reference} packageName={subId} version={detailId}/>
+			: <PackageDetail key={`${reference}/${subId}`} reference={reference} packageName={subId} params={params}/>;
+	}
+	return sub === 'upload' ? <Upload key={reference} reference={reference}/> : <RepositoryDetail key={reference} reference={reference} params={params}/>;
+}
+
 function Routes({principal}: { principal: Principal | null }) {
 	const admin = canAdminister(principal);
 	const {segments, params} = useRoute();
-	const [section = '', id, sub, subId, detail, detailId] = segments;
+	const [section = '', id] = segments;
 	const type = REPOSITORY_TYPES.includes(id as RepositoryType) ? (id as RepositoryType) : undefined;
 	
 	let page;
@@ -82,10 +98,7 @@ function Routes({principal}: { principal: Principal | null }) {
 			page = <Artifacts type={type}/>;
 			break;
 		case 'repositories':
-			page = id && sub === 'packages' && subId && detail === 'versions' && detailId ? <VersionDetail key={`${id}/${subId}/${detailId}`} repositoryName={id} packageName={subId} version={detailId}/>
-				: id && sub === 'packages' && subId ? <PackageDetail key={`${id}/${subId}`} repositoryName={id} packageName={subId} params={params}/>
-					: id && sub === 'upload' ? <Upload key={id} repositoryName={id}/>
-						: id ? <RepositoryDetail key={id} name={id} params={params}/> : <Repositories/>;
+			page = id ? <RepositoryPage segments={segments.slice(1)} params={params}/> : <Repositories/>;
 			break;
 		case 'vulnerabilities':
 			page = <Vulnerabilities/>;

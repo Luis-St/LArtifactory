@@ -68,7 +68,7 @@ cd "$CARGO_DIR/consumer-virtual" || return
 check_equals "consumer builds against the virtual registry" "hello from lartifactory-test-crate (extra) via lartifactory-test-dep" \
 	"$(CARGO_TARGET_DIR="$CARGO_DIR/target-virtual" cargo_as "$READER_TOKEN" run -q 2>&1 | tail -n 1)"
 check_contains "lockfile references the virtual registry" "sparse+$VIRTUAL/index/" "$(cat Cargo.lock)"
-check_contains "cached crates are listed in the remote registry" '"name":"lartifactory-test-dep"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/cargo-remote/packages")"
+check_contains "cached crates are listed in the remote registry" '"name":"lartifactory-test-dep"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/cargo/cargo-remote/packages")"
 check_contains "cargo search through the virtual registry" "lartifactory-test-crate" "$(curl -sS "${AUTH[@]}" "$VIRTUAL/api/v1/crates?q=lartifactory")"
 check_status "publishing to the virtual registry is rejected" 405 -X PUT -H "Authorization: $CI_TOKEN" --data-binary "@$CARGO_DIR/publish.bin" "$VIRTUAL/api/v1/crates/new"
 cd "$CARGO_DIR/consumer" || return
@@ -82,7 +82,7 @@ check_equals "yanked version is marked in the index" "True" "$(json_get "$(curl 
 check "cargo yank --undo 0.1.0" cargo_as "$CI_TOKEN" yank --undo --registry lartifactory --version 0.1.0 lartifactory-test-dep
 check_equals "unyanked version is restored in the index" "False" "$(json_get "$(curl -sS "${AUTH[@]}" "$REGISTRY/index/la/rt/lartifactory-test-dep")" "data['yanked']")"
 
-PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/cargo-local/packages")"
+PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/cargo/cargo-local/packages")"
 check_contains "package api lists the crates" '"name":"lartifactory-test-dep"' "$PACKAGES"
 
 cd "$TEST_DIR" || return

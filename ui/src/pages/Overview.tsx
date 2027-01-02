@@ -4,8 +4,8 @@ import {Badge, Card, Empty, ErrorBox, PageHeader, Spinner, Stat, Stats, TYPE_INF
 import {formatBytes, formatNumber, formatRelative, shortDigest} from '../format';
 import {useAsync} from '../hooks';
 import {loadSummary, summarizeTypes} from '../inventory';
-import {canAdminister, type RecentVersion} from '../types';
-import {href, versionHref} from '../router';
+import {canAdminister, type RecentVersion, repositoryRef} from '../types';
+import {href, versionHref, repositoryHref} from '../router';
 import {useSession} from '../session';
 
 export function Overview() {
@@ -111,8 +111,8 @@ export function Overview() {
 							) : (
 								<ul className="list list-grid list-repositories">
 									{inventory.data.repositories.map(entry => (
-										<li key={entry.name}>
-											<a className="list-row" href={href('repositories', entry.name)}>
+										<li key={repositoryRef(entry)}>
+											<a className="list-row" href={repositoryHref(repositoryRef(entry))}>
 												<span className="list-type"><TypeBadge type={entry.type}/></span>
 												<span className="list-main">
 													<span className="list-title">{entry.name}</span>

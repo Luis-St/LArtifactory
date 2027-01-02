@@ -204,7 +204,7 @@ public class IntegrityService {
 		if (enabled.isEmpty()) {
 			return "No repository has the integrity check enabled";
 		}
-		String[] names = enabled.stream().map(RepositoryEntity::name).toArray(String[]::new);
+		String[] ids = enabled.stream().map(RepositoryEntity::id).toArray(String[]::new);
 		Instant start = Instant.now();
 		Instant deadline = start.plus(Duration.ofMinutes(Objects.requireNonNullElse(context.setting(TIME_BUDGET), 30L)));
 		Instant cutoff = start.minus(Duration.ofDays(Objects.requireNonNullElse(context.setting(REVERIFY), 30L)));
@@ -214,7 +214,7 @@ public class IntegrityService {
 		boolean complete = false;
 		run:
 		while (!context.cancelled() && Instant.now().isBefore(deadline)) {
-			List<String> batch = this.due(names, cutoff, BATCH).stream().filter(seen::add).toList();
+			List<String> batch = this.due(ids, cutoff, BATCH).stream().filter(seen::add).toList();
 			if (batch.isEmpty()) {
 				complete = true;
 				break;
@@ -224,18 +224,18 @@ public class IntegrityService {
 					break run;
 				}
 				try {
-					summary.add(this.verify(digest, names, throttle, context::cancelled, true));
+					summary.add(this.verify(digest, ids, throttle, context::cancelled, true));
 				} catch (InterruptedException e) {
 					break run;
 				}
 			}
 		}
 		long open = this.count(null, null, null);
-		StringBuilder text = new StringBuilder("Verified ").append(summary.blobs).append(" blobs (").append(summary.bytes(throttle)).append(" bytes) of ").append(names.length)
-			.append(names.length == 1 ? " repository" : " repositories").append(", found ").append(summary.found).append(" new problems, ")
+		StringBuilder text = new StringBuilder("Verified ").append(summary.blobs).append(" blobs (").append(summary.bytes(throttle)).append(" bytes) of ").append(ids.length)
+			.append(ids.length == 1 ? " repository" : " repositories").append(", found ").append(summary.found).append(" new problems, ")
 			.append(summary.resolved).append(" problems are resolved, ").append(summary.repaired).append(" files were repaired, ").append(open).append(" problems are open");
 		if (!complete) {
-			text.append(", ").append(this.remaining(names, cutoff)).append(" blobs are left for the next run");
+			text.append(", ").append(this.remaining(ids, cutoff)).append(" blobs are left for the next run");
 		}
 		return text.toString();
 	}
@@ -356,7 +356,7 @@ public class IntegrityService {
 					this.audit.record(null, AuditService.INTEGRITY_REPAIR, file.repository(), file.path(), null, REFETCH + ": " + result + " automatically");
 					repaired++;
 				} catch (HttpError | IOException e) {
-					LOGGER.warn("Failed to repair {} of {} from its upstream: {}", file.path(), file.repository(), e.getMessage());
+					LOGGER.warn("Failed to repair {} of {} from its upstream: {}", file.path(), this.repositories.reference(file.repository()), e.getMessage());
 				}
 			}
 		}
@@ -367,7 +367,7 @@ public class IntegrityService {
 	 * Records a new problem in the audit log and fires {@code integrity.problem}.<br>
 	 */
 	private void announce(@NonNull IntegrityProblemEntity problem) {
-		LOGGER.warn("Integrity check: {} of {} is {}", problem.path(), problem.repository(), describe(problem));
+		LOGGER.warn("Integrity check: {} of {} is {}", problem.path(), this.repositories.reference(problem.repository()), describe(problem));
 		this.audit.record(null, AuditService.INTEGRITY_PROBLEM, problem.repository(), problem.path(), null, problem.kind() + ": " + describe(problem));
 		ObjectNode details = Json.object();
 		details.put("kind", problem.kind());
@@ -379,7 +379,7 @@ public class IntegrityService {
 		if (problem.actualSha256() != null) {
 			details.put("actualSha256", problem.actualSha256());
 		}
-		this.webhooks.dispatch(WebhookEvent.of(WebhookService.INTEGRITY_PROBLEM, problem.repository(), problem.path(), details));
+		this.webhooks.dispatch(WebhookEvent.ofId(WebhookService.INTEGRITY_PROBLEM, problem.repository(), problem.path(), details));
 	}
 
 	/**
@@ -412,7 +412,7 @@ public class IntegrityService {
 	@NonNull
 	private String refetch(@NonNull FileEntity file) throws SqlException, IOException {
 		RemoteConfigEntity remote = this.repositories.remoteConfig(file.repository());
-		RepositoryEntity repository = this.repositories.get(file.repository());
+		RepositoryEntity repository = this.repositories.byId(file.repository());
 		if (remote == null || repository == null) {
 			throw HttpError.badRequest("Only the cached files of a remote repository can be fetched again");
 		}
@@ -424,7 +424,7 @@ public class IntegrityService {
 		}
 		ProxyService.Response response = this.proxy.open(remote, file.path());
 		if (response == null) {
-			throw HttpError.of(502, "The upstream of " + file.repository() + " does not have " + file.path());
+			throw HttpError.of(502, "The upstream of " + this.repositories.reference(file.repository()) + " does not have " + file.path());
 		}
 		StoredBlob blob;
 		try (response) {
@@ -454,16 +454,16 @@ public class IntegrityService {
 		if (!ACTIONS.contains(action)) {
 			throw HttpError.badRequest("Unknown action '" + action + "', allowed: " + String.join(", ", ACTIONS));
 		}
-		FileEntity file = this.artifacts.get(repository.name(), path);
+		FileEntity file = this.artifacts.get(repository.id(), path);
 		if (file == null) {
 			throw HttpError.notFound("No such file: " + path);
 		}
-		RepositoryClass kind = this.repositories.classOf(repository.name());
+		RepositoryClass kind = this.repositories.classOf(repository.id());
 		String result;
 		switch (action) {
 			case VERIFY -> {
-				this.verify(file.sha256(), new String[] { repository.name() }, new Throttle(0), () -> false, false);
-				IntegrityProblemEntity problem = this.problem(repository.name(), path);
+				this.verify(file.sha256(), new String[] { repository.id() }, new Throttle(0), () -> false, false);
+				IntegrityProblemEntity problem = this.problem(repository.id(), path);
 				result = problem == null ? "ok" : problem.kind();
 			}
 			case REFETCH -> {
@@ -475,22 +475,22 @@ public class IntegrityService {
 			default -> {
 				boolean versionDeleted = this.artifacts.transaction(work -> {
 					if (kind == RepositoryClass.REMOTE) {
-						this.artifacts.deleteCached(work, repository.name(), path);
+						this.artifacts.deleteCached(work, repository.id(), path);
 					} else {
-						this.artifacts.delete(work, repository.name(), path);
+						this.artifacts.delete(work, repository.id(), path);
 					}
 					return this.deleteEmptyVersion(work, file);
 				});
-				this.database.from(INTEGRITY_PROBLEMS).delete().where(problemCondition(repository.name(), path)).execute();
+				this.database.from(INTEGRITY_PROBLEMS).delete().where(problemCondition(repository.id(), path)).execute();
 				result = versionDeleted ? "deleted with its version " + file.packageName() + " " + file.version() : "deleted";
 			}
 		}
-		this.audit.record(actor, AuditService.INTEGRITY_REPAIR, repository.name(), path, ip, action + ": " + result);
-		FileEntity current = this.artifacts.get(repository.name(), path);
+		this.audit.record(actor, AuditService.INTEGRITY_REPAIR, repository.reference(), path, ip, action + ": " + result);
+		FileEntity current = this.artifacts.get(repository.id(), path);
 		if (current != null && REFETCH.equals(action)) {
-			this.verify(current.sha256(), new String[] { repository.name() }, new Throttle(0), () -> false, false);
+			this.verify(current.sha256(), new String[] { repository.id() }, new Throttle(0), () -> false, false);
 		}
-		return this.problem(repository.name(), path);
+		return this.problem(repository.id(), path);
 	}
 
 	/**
@@ -577,7 +577,7 @@ public class IntegrityService {
 		int skipped = 0;
 		int failed = 0;
 		for (IntegrityProblemEntity problem : problems) {
-			RepositoryEntity entity = this.repositories.get(problem.repository());
+			RepositoryEntity entity = this.repositories.byId(problem.repository());
 			if (entity == null || REFETCH.equals(action) && this.repositories.classOf(problem.repository()) != RepositoryClass.REMOTE) {
 				skipped++;
 				continue;
@@ -589,7 +589,7 @@ public class IntegrityService {
 					damaged++;
 				}
 			} catch (Exception e) {
-				LOGGER.warn("Failed to repair {} of {}", problem.path(), problem.repository(), e);
+				LOGGER.warn("Failed to repair {} of {}", problem.path(), this.repositories.reference(problem.repository()), e);
 				failed++;
 			}
 		}

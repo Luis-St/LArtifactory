@@ -2,6 +2,7 @@ package net.luis.artifactory.handler.admin;
 
 import io.javalin.http.Context;
 import io.javalin.openapi.*;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.backup.*;
@@ -19,8 +20,7 @@ import org.jspecify.annotations.NonNull;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
 
 /**
  * Exports, uploads, downloads and imports the archives of the backup directory, administrators only, because a full backup holds every secret of the instance.<br>
@@ -100,11 +100,15 @@ public class BackupHandler {
 		String kind = Objects.requireNonNullElse(body.kind(), BackupManifest.FULL).strip();
 		List<String> repositories = Objects.requireNonNullElse(body.repositories(), List.<String>of()).stream().map(String::strip).filter(name -> !name.isEmpty()).distinct().toList();
 		if (BackupManifest.REPOSITORIES.equals(kind)) {
+			Set<String> references = new LinkedHashSet<>();
 			for (String name : repositories) {
-				if (this.services.repositories().get(name) == null) {
+				RepositoryEntity repository = this.services.repositories().resolve(name);
+				if (repository == null) {
 					throw HttpError.badRequest("No such repository: " + name);
 				}
+				references.add(repository.reference());
 			}
+			repositories = List.copyOf(references);
 		}
 		BackupOptions defaults = BackupOptions.DEFAULT;
 		BackupOptions options = new BackupOptions(Objects.requireNonNullElse(body.includeAudit(), defaults.includeAudit()), Objects.requireNonNullElse(body.includeStatistics(), defaults.includeStatistics()),

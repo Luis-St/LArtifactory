@@ -182,11 +182,11 @@ class PromotionUploadIntegrationTest {
 	}
 
 	private JsonNode documents(String repository, String packageName, String version) throws Exception {
-		return Json.parse(this.expect(200, "GET", "/api/repositories/" + repository + "/documents?package=" + URLEncoder.encode(packageName, StandardCharsets.UTF_8) + "&version=" + URLEncoder.encode(version, StandardCharsets.UTF_8), this.admin, null).body());
+		return Json.parse(this.expect(200, "GET", TestRepositories.path(this.client, this.base, this.admin, repository) + "/documents?package=" + URLEncoder.encode(packageName, StandardCharsets.UTF_8) + "&version=" + URLEncoder.encode(version, StandardCharsets.UTF_8), this.admin, null).body());
 	}
 
 	private JsonNode promote(int status, String source, String authorization, String body) throws Exception {
-		HttpResponse<String> response = this.send("POST", "/api/repositories/" + source + "/promote", authorization, body);
+		HttpResponse<String> response = this.send("POST", TestRepositories.path(this.client, this.base, this.admin, source) + "/promote", authorization, body);
 		assertEquals(status, response.statusCode(), "promote from " + source + " " + body + ": " + response.body());
 		return Json.parse(response.body());
 	}
@@ -351,7 +351,7 @@ class PromotionUploadIntegrationTest {
 		// The tag of another image is not moved in a repository without redeploys
 		this.expect(409, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "latest"), List.of(new Part("file", "demo.tar", tar(legacy)))));
 		// unless the tag matches a mutable tag pattern of the repository
-		this.expect(200, this.send("PATCH", "/api/repositories/up-oci", this.admin, "{\"mutableTags\":[\"lat*\"]}"));
+		this.expect(200, this.send("PATCH", "/api/repositories/oci/up-oci", this.admin, "{\"mutableTags\":[\"lat*\"]}"));
 		this.expect(201, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "latest"), List.of(new Part("file", "demo.tar", tar(legacy)))));
 		this.expect(409, this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "2.0"), List.of(new Part("file", "demo.tar", tar(legacy)))));
 		this.expect(400, this.upload("up-oci", this.admin, Map.of("image", "team/broken"), List.of(new Part("file", "broken.tar", tar(Map.of("readme.txt", utf8("no image")))))));
@@ -364,7 +364,7 @@ class PromotionUploadIntegrationTest {
 		other.put("layer.tar", tar(Map.of("other.txt", utf8("other"))));
 		HttpResponse<String> refused = this.upload("up-oci", this.admin, Map.of("image", "team/layout", "tags", "2.0"), List.of(new Part("file", "other.tar", tar(other))));
 		this.expect(409, refused);
-		JsonNode versions = Json.parse(this.expect(200, "GET", "/api/repositories/up-oci/packages/team/layout", this.admin, null).body()).get("versions");
+		JsonNode versions = Json.parse(this.expect(200, "GET", "/api/repositories/oci/up-oci/packages/team/layout", this.admin, null).body()).get("versions");
 		assertEquals(2, versions.size(), "only the versions of the earlier imports: " + versions);
 		for (JsonNode version : versions) {
 			String recorded = version.get("version").asString();
@@ -388,7 +388,7 @@ class PromotionUploadIntegrationTest {
 
 		// The quota is checked against the running total while the tarball is read, not once every entry was stored.
 		// The compressed tarball itself fits the quota, its entries do not, and it is no image, so without the check it would fail as such
-		this.expect(200, "PATCH", "/api/repositories/up-oci-limits/settings", this.admin, "{\"storage.max-size\":10000}");
+		this.expect(200, "PATCH", "/api/repositories/oci/up-oci-limits/settings", this.admin, "{\"storage.max-size\":10000}");
 		Map<String, byte[]> large = new LinkedHashMap<>();
 		for (int i = 0; i < 2; i++) {
 			byte[] content = new byte[6000];
@@ -405,7 +405,7 @@ class PromotionUploadIntegrationTest {
 		this.repository("up-generic", "generic");
 		this.expect(201, this.upload("up-generic", this.admin, Map.of("path", "/docs/guide/README.md"), List.of(new Part("file", "README.md", utf8("# Guide\n\nThe folder README")))));
 		assertEquals("# Guide\n\nThe folder README", this.expect(200, "GET", "/generic/up-generic/docs/guide/README.md", this.admin, null).body());
-		JsonNode folder = Json.parse(this.expect(200, "GET", "/api/repositories/up-generic/documents?path=docs/guide/", this.admin, null).body());
+		JsonNode folder = Json.parse(this.expect(200, "GET", "/api/repositories/generic/up-generic/documents?path=docs/guide/", this.admin, null).body());
 		assertEquals("README.md", folder.get("readme").get("name").asString());
 		assertTrue(folder.get("license").isNull());
 		this.expect(400, this.upload("up-generic", this.admin, Map.of("path", "docs/../secret"), List.of(new Part("file", "secret", utf8("x")))));
@@ -419,11 +419,11 @@ class PromotionUploadIntegrationTest {
 
 		// The storage quota and the class of the repository
 		this.repository("up-quota", "generic");
-		this.expect(200, "PATCH", "/api/repositories/up-quota/settings", this.admin, "{\"storage.max-size\":10000}");
+		this.expect(200, "PATCH", "/api/repositories/generic/up-quota/settings", this.admin, "{\"storage.max-size\":10000}");
 		this.expect(507, this.upload("up-quota", this.admin, Map.of("path", "big.bin"), List.of(new Part("file", "big.bin", new byte[20000]))));
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"up-virtual\",\"type\":\"generic\",\"members\":[\"up-generic\"]}");
 		this.expect(405, this.upload("up-virtual", this.admin, Map.of("path", "a.txt"), List.of(new Part("file", "a.txt", utf8("a")))));
-		assertEquals(400, this.send("POST", "/api/repositories/up-generic/upload", this.admin, "{}").statusCode(), "a json body");
+		assertEquals(400, this.send("POST", "/api/repositories/generic/up-generic/upload", this.admin, "{}").statusCode(), "a json body");
 	}
 
 	@Test
@@ -445,7 +445,7 @@ class PromotionUploadIntegrationTest {
 		JsonNode tags = Json.parse(this.expect(200, "GET", "/npm/npm-release/-/package/lib/dist-tags", this.admin, null).body());
 		assertEquals("1.0.0", tags.get("latest").asString(), "a pre-release does not become latest");
 		assertEquals("2.0.0-beta.1", tags.get("beta").asString(), "the tags of the source are promoted");
-		assertEquals(2, Json.parse(this.expect(200, "GET", "/api/repositories/npm-staging/packages/lib", this.admin, null).body()).get("versions").size(), "a copy keeps the source");
+		assertEquals(2, Json.parse(this.expect(200, "GET", "/api/repositories/npm/npm-staging/packages/lib", this.admin, null).body()).get("versions").size(), "a copy keeps the source");
 		assertTrue(this.documents("npm-release", "lib", "1.0.0").get("readme").get("content").asString().contains("one"));
 
 		// Maven: a move deletes the version from the source, the target generates the checksums and the metadata
@@ -458,18 +458,18 @@ class PromotionUploadIntegrationTest {
 		assertEquals(2, moved.get("files").asInt(), "the jar and the pom");
 		assertEquals(hex("SHA-1", jar), this.expect(200, "GET", "/maven/maven-release/net/example/app/1.0.0/app-1.0.0.jar.sha1", this.admin, null).body());
 		assertTrue(this.expect(200, "GET", "/maven/maven-release/net/example/app/maven-metadata.xml", this.admin, null).body().contains("<version>1.0.0</version>"));
-		assertEquals(404, this.send("GET", "/api/repositories/maven-staging/packages/net.example:app", this.admin, null).statusCode(), "the version left the source");
+		assertEquals(404, this.send("GET", "/api/repositories/maven/maven-staging/packages/net.example:app", this.admin, null).statusCode(), "the version left the source");
 		assertEquals(404, this.send("GET", "/maven/maven-staging/net/example/app/1.0.0/app-1.0.0.jar", this.admin, null).statusCode());
 		JsonNode audit = Json.parse(this.expect(200, "GET", "/api/audit?action=package.promote&repository=maven-release", this.admin, null).body());
 		assertEquals("net.example:app@1.0.0", audit.get(0).get("target").asString());
-		assertEquals("moved from maven-staging", audit.get(0).get("detail").asString());
+		assertEquals("moved from maven/maven-staging", audit.get(0).get("detail").asString());
 
 		// An immutable target rejects other content for a version it has, nothing of the promotion is stored
 		this.expect(201, this.upload("maven-staging", this.admin, Map.of(), List.of(new Part("file", "app.jar", jar("net.example", "app", "1.0.0", "other")))));
 		this.promote(409, "maven-staging", this.admin, "{\"target\":\"maven-release\",\"packageName\":\"net.example:app\",\"version\":\"1.0.0\"}");
 		assertEquals(hex("SHA-1", jar), this.expect(200, "GET", "/maven/maven-release/net/example/app/1.0.0/app-1.0.0.jar.sha1", this.admin, null).body());
 		this.promote(404, "maven-staging", this.admin, "{\"target\":\"maven-release\",\"packageName\":\"net.example:app\",\"version\":\"9.9.9\"}");
-		this.promote(400, "maven-staging", this.admin, "{\"target\":\"npm-release\",\"packageName\":\"net.example:app\",\"version\":\"1.0.0\"}");
+		this.promote(400, "maven-staging", this.admin, "{\"target\":\"npm/npm-release\",\"packageName\":\"net.example:app\",\"version\":\"1.0.0\"}");
 		this.promote(400, "maven-staging", this.admin, "{\"target\":\"maven-staging\",\"packageName\":\"net.example:app\",\"version\":\"1.0.0\"}");
 		this.promote(404, "maven-staging", this.admin, "{\"target\":\"missing\",\"packageName\":\"net.example:app\",\"version\":\"1.0.0\"}");
 
@@ -549,11 +549,11 @@ class PromotionUploadIntegrationTest {
 		this.expect(200, "PUT", "/api/permissions", this.admin, "{\"repository\":\"perm-release\",\"username\":\"bob\",\"level\":\"WRITE\"}");
 		this.promote(403, "perm-staging", this.bob, "{\"target\":\"perm-release\",\"mode\":\"move\",\"packageName\":\"perm\",\"version\":\"1.0.0\"}");
 		this.promote(200, "perm-staging", this.bob, "{\"target\":\"perm-release\",\"packageName\":\"perm\",\"version\":\"1.0.0\"}");
-		assertEquals(401, this.send("POST", "/api/repositories/perm-staging/promote", null, "{\"target\":\"perm-release\",\"packageName\":\"perm\",\"version\":\"1.0.0\"}").statusCode());
+		assertEquals(401, this.send("POST", "/api/repositories/npm/perm-staging/promote", null, "{\"target\":\"perm-release\",\"packageName\":\"perm\",\"version\":\"1.0.0\"}").statusCode());
 
 		// The quota of the target applies, a promotion that does not fit is rejected
 		this.repository("perm-quota", "npm");
-		this.expect(200, "PATCH", "/api/repositories/perm-quota/settings", this.admin, "{\"storage.max-size\":10}");
+		this.expect(200, "PATCH", "/api/repositories/npm/perm-quota/settings", this.admin, "{\"storage.max-size\":10}");
 		this.promote(507, "perm-staging", this.admin, "{\"target\":\"perm-quota\",\"packageName\":\"perm\",\"version\":\"1.0.0\"}");
 	}
 
@@ -585,8 +585,8 @@ class PromotionUploadIntegrationTest {
 		this.expect(201, this.upload("doc-maven", this.admin, Map.of("groupId", "net.example", "artifactId", "empty", "version", "1.0"), List.of(new Part("file", "empty.jar", zip(Map.of("a.class", utf8("x")))))));
 		JsonNode empty = this.documents("doc-maven", "net.example:empty", "1.0");
 		assertTrue(empty.get("readme").isNull() && empty.get("license").isNull());
-		assertEquals(404, this.send("GET", "/api/repositories/doc-maven/documents?package=net.example:doc&version=9", this.admin, null).statusCode());
-		assertEquals(400, this.send("GET", "/api/repositories/doc-maven/documents?package=net.example:doc", this.admin, null).statusCode());
+		assertEquals(404, this.send("GET", "/api/repositories/maven/doc-maven/documents?package=net.example:doc&version=9", this.admin, null).statusCode());
+		assertEquals(400, this.send("GET", "/api/repositories/maven/doc-maven/documents?package=net.example:doc", this.admin, null).statusCode());
 	}
 
 	//region Requests
@@ -604,7 +604,7 @@ class PromotionUploadIntegrationTest {
 			body.writeBytes("\r\n".getBytes(StandardCharsets.UTF_8));
 		}
 		body.writeBytes(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + "/api/repositories/" + repository + "/upload"))
+		HttpRequest request = HttpRequest.newBuilder(URI.create(this.base + TestRepositories.path(this.client, this.base, this.admin, repository) + "/upload"))
 			.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).header("Authorization", authorization).header("Content-Type", "multipart/form-data; boundary=" + boundary).build();
 		return this.client.send(request, HttpResponse.BodyHandlers.ofString());
 	}

@@ -1,5 +1,6 @@
 package net.luis.artifactory.repository;
 
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.WebhookPayload;
 import net.luis.artifactory.util.Json;
 import org.jspecify.annotations.NonNull;
@@ -96,6 +97,7 @@ public final class WebhookPayloads {
 		List<Value> values = new ArrayList<>(List.of(
 			new Value("event", "The event type", true, Json.MAPPER.valueToTree(event)),
 			new Value("repository", "The name of the repository", true, Json.MAPPER.valueToTree(repository)),
+			new Value("repositoryType", "The type of the repository, repositories of different types can have the same name", false, Json.MAPPER.valueToTree(PACKAGE_TAGGED.equals(event) ? "oci" : "maven")),
 			new Value("target", targetDescription, true, Json.MAPPER.valueToTree(target)),
 			new Value("timestamp", "When the event happened, in UTC", true, Json.MAPPER.valueToTree("2026-01-31T12:00:00Z"))
 		));
@@ -129,16 +131,16 @@ public final class WebhookPayloads {
 	 * @throws IllegalArgumentException If the event type is unknown
 	 */
 	@NonNull
-	public static WebhookEvent sample(@NonNull String event, @Nullable String repository) {
+	public static WebhookEvent sample(@NonNull String event, @Nullable RepositoryEntity repository) {
 		Map<String, JsonNode> samples = new HashMap<>();
 		valuesOf(event).forEach(value -> samples.put(value.name(), value.sample()));
 		ObjectNode values = Json.object();
 		samples.forEach((name, sample) -> {
-			if (!Set.of("event", "repository", "target", "timestamp", "details").contains(name)) {
+			if (!Set.of("event", "repository", "repositoryType", "target", "timestamp", "details").contains(name)) {
 				values.set(name, sample);
 			}
 		});
-		return new WebhookEvent(event, repository == null ? samples.get("repository").asString() : repository, samples.get("target").asString(), (ObjectNode) samples.get("details"), null, values);
+		return new WebhookEvent(event, null, samples.get("repository").asString(), samples.get("repositoryType").asString(), samples.get("target").asString(), (ObjectNode) samples.get("details"), null, values).at(repository);
 	}
 	//endregion
 	
@@ -353,6 +355,9 @@ public final class WebhookPayloads {
 		
 		@Nullable
 		private JsonNode value(@NonNull String name) {
+			if ("repositoryType".equals(name)) {
+				return Json.MAPPER.valueToTree(this.event.repositoryType());
+			}
 			for (ObjectNode source : Arrays.asList(this.standard, this.event.values(), this.event.details())) {
 				JsonNode value = source == null ? null : source.get(name);
 				if (value != null) {

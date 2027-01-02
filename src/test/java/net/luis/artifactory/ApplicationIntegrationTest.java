@@ -281,7 +281,7 @@ class ApplicationIntegrationTest {
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"encrypted-remote\",\"type\":\"generic\",\"remote\":{\"url\":\"https://example.com/files\",\"username\":\"user\",\"password\":\"upstream-secret-1\"}}").statusCode());
 		assertEquals(201, this.send("POST", "/api/webhooks", admin, "{\"url\":\"https://example.com/hook\",\"secret\":\"webhook-secret-1\"}").statusCode());
 		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
-			try (ResultSet result = connection.createStatement().executeQuery("SELECT password FROM remote_repositories WHERE repository = 'encrypted-remote'")) {
+			try (ResultSet result = connection.createStatement().executeQuery("SELECT password FROM remote_repositories WHERE repository = (SELECT id FROM repositories WHERE name = 'encrypted-remote')")) {
 				assertTrue(result.next());
 				assertTrue(result.getString(1).startsWith("v1:") && !result.getString(1).contains("upstream-secret-1"), result.getString(1));
 			}
@@ -290,7 +290,7 @@ class ApplicationIntegrationTest {
 				assertTrue(result.getString(1).startsWith("v1:") && !result.getString(1).contains("webhook-secret-1"), result.getString(1));
 			}
 		}
-		assertEquals("upstream-secret-1", this.server.services().repositories().remoteConfig("encrypted-remote").password());
+		assertEquals("upstream-secret-1", this.server.services().repositories().remoteConfig(Objects.requireNonNull(this.server.services().repositories().resolve("encrypted-remote")).id()).password());
 		assertEquals(0, this.server.services().repositories().sealCredentials(), "nothing is left to encrypt");
 	}
 	
@@ -364,7 +364,7 @@ class ApplicationIntegrationTest {
 				assertEquals(201, result.get());
 			}
 		}
-		JsonNode packages = Json.parse(this.send("GET", "/api/repositories/maven/packages?q=net.example:lib", basic("admin", ADMIN_PASSWORD), null).body());
+		JsonNode packages = Json.parse(this.send("GET", "/api/repositories/maven/maven/packages?q=net.example:lib", basic("admin", ADMIN_PASSWORD), null).body());
 		assertEquals(1, packages.size());
 		assertEquals(1, packages.get(0).get("versions").size());
 	}
@@ -401,13 +401,13 @@ class ApplicationIntegrationTest {
 			assertEquals(201, this.send("PUT", "/generic/files/paged/file-" + i + ".txt", basic("admin", ADMIN_PASSWORD), "content " + i).statusCode());
 		}
 		assertEquals(201, this.send("PUT", "/generic/files/pagedXother.txt", basic("admin", ADMIN_PASSWORD), "other").statusCode());
-		HttpResponse<String> page = this.send("GET", "/api/repositories/files/files?prefix=paged/&offset=1&limit=2", basic("admin", ADMIN_PASSWORD), null);
+		HttpResponse<String> page = this.send("GET", "/api/repositories/generic/files/files?prefix=paged/&offset=1&limit=2", basic("admin", ADMIN_PASSWORD), null);
 		assertEquals("5", page.headers().firstValue("X-Total-Count").orElseThrow());
 		JsonNode files = Json.parse(page.body());
 		assertEquals(2, files.size());
 		assertEquals("paged/file-1.txt", files.get(0).get("path").asString());
 		
-		HttpResponse<String> escaped = this.send("GET", "/api/repositories/files/files?prefix=paged_", basic("admin", ADMIN_PASSWORD), null);
+		HttpResponse<String> escaped = this.send("GET", "/api/repositories/generic/files/files?prefix=paged_", basic("admin", ADMIN_PASSWORD), null);
 		assertEquals("0", escaped.headers().firstValue("X-Total-Count").orElseThrow(), "an underscore in the prefix must not act as a wildcard");
 	}
 	
@@ -449,7 +449,7 @@ class ApplicationIntegrationTest {
 	void concurrentUploadsStayWithinTheStorageQuota() throws Exception {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota-race\",\"type\":\"generic\"}").statusCode());
-		assertEquals(200, this.send("PATCH", "/api/repositories/quota-race/settings", admin, "{\"storage.max-size\":3000}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/generic/quota-race/settings", admin, "{\"storage.max-size\":3000}").statusCode());
 		List<Callable<Integer>> uploads = new ArrayList<>();
 		for (int i = 0; i < 10; i++) {
 			String content = String.valueOf(i).repeat(1000);
@@ -504,10 +504,10 @@ class ApplicationIntegrationTest {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin,
 			"{\"name\":\"moving-proxy\",\"type\":\"maven\",\"remote\":{\"url\":\"https://nexus.example.com/maven2\",\"username\":\"corp\",\"password\":\"corp-secret\"}}").statusCode());
-		assertEquals(200, this.send("PATCH", "/api/repositories/moving-proxy", admin, "{\"remote\":{\"url\":\"https://nexus.example.com/repository/maven2\"}}").statusCode());
-		assertTrue(Json.parse(this.send("GET", "/api/repositories/moving-proxy", admin, null).body()).get("remote").get("hasPassword").asBoolean(), "the same origin keeps the credentials");
-		assertEquals(200, this.send("PATCH", "/api/repositories/moving-proxy", admin, "{\"remote\":{\"url\":\"https://mirror.example.org/maven2\"}}").statusCode());
-		assertFalse(Json.parse(this.send("GET", "/api/repositories/moving-proxy", admin, null).body()).get("remote").get("hasPassword").asBoolean(), "another origin drops the credentials");
+		assertEquals(200, this.send("PATCH", "/api/repositories/maven/moving-proxy", admin, "{\"remote\":{\"url\":\"https://nexus.example.com/repository/maven2\"}}").statusCode());
+		assertTrue(Json.parse(this.send("GET", "/api/repositories/maven/moving-proxy", admin, null).body()).get("remote").get("hasPassword").asBoolean(), "the same origin keeps the credentials");
+		assertEquals(200, this.send("PATCH", "/api/repositories/maven/moving-proxy", admin, "{\"remote\":{\"url\":\"https://mirror.example.org/maven2\"}}").statusCode());
+		assertFalse(Json.parse(this.send("GET", "/api/repositories/maven/moving-proxy", admin, null).body()).get("remote").get("hasPassword").asBoolean(), "another origin drops the credentials");
 	}
 	
 	@Test
@@ -691,10 +691,10 @@ class ApplicationIntegrationTest {
 		assertEquals(first, this.send("GET", "/v2/oci-tags/app/manifests/1.0", admin, null).body());
 		
 		// Removing the patterns makes latest immutable again, omitting them keeps them
-		assertEquals(200, this.send("PATCH", "/api/repositories/oci-tags", admin, "{\"description\":\"tags\"}").statusCode());
-		assertEquals("[\"latest\",\"*-dev\"]", Json.parse(this.send("GET", "/api/repositories/oci-tags", admin, null).body()).get("mutableTags").toString());
-		assertEquals(200, this.send("PATCH", "/api/repositories/oci-tags", admin, "{\"mutableTags\":[]}").statusCode());
-		assertEquals("[]", Json.parse(this.send("GET", "/api/repositories/oci-tags", admin, null).body()).get("mutableTags").toString());
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci/oci-tags", admin, "{\"description\":\"tags\"}").statusCode());
+		assertEquals("[\"latest\",\"*-dev\"]", Json.parse(this.send("GET", "/api/repositories/oci/oci-tags", admin, null).body()).get("mutableTags").toString());
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci/oci-tags", admin, "{\"mutableTags\":[]}").statusCode());
+		assertEquals("[]", Json.parse(this.send("GET", "/api/repositories/oci/oci-tags", admin, null).body()).get("mutableTags").toString());
 		assertEquals(409, this.sendBytes("PUT", URI.create(this.base + "/v2/oci-tags/app/manifests/latest"), admin, manifestType, first.getBytes(StandardCharsets.UTF_8)).statusCode());
 	}
 	
@@ -828,8 +828,8 @@ class ApplicationIntegrationTest {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"only-member\",\"type\":\"generic\"}").statusCode());
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"lonely-group\",\"type\":\"generic\",\"members\":[\"only-member\"]}").statusCode());
-		assertEquals(204, this.send("DELETE", "/api/repositories/only-member", admin, null).statusCode());
-		assertEquals("VIRTUAL", Json.parse(this.send("GET", "/api/repositories/lonely-group", admin, null).body()).get("kind").asString());
+		assertEquals(204, this.send("DELETE", "/api/repositories/generic/only-member", admin, null).statusCode());
+		assertEquals("VIRTUAL", Json.parse(this.send("GET", "/api/repositories/generic/lonely-group", admin, null).body()).get("kind").asString());
 		assertEquals(405, this.send("PUT", "/generic/lonely-group/file.txt", admin, "x").statusCode(), "a virtual repository never accepts uploads");
 	}
 	
@@ -837,8 +837,8 @@ class ApplicationIntegrationTest {
 	void rejectedRepositoryUpdateChangesNothing() throws Exception {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"unchanged\",\"type\":\"generic\",\"description\":\"before\"}").statusCode());
-		assertEquals(400, this.send("PATCH", "/api/repositories/unchanged", admin, "{\"description\":\"after\",\"publicRead\":true,\"members\":[\"files\"]}").statusCode());
-		JsonNode repository = Json.parse(this.send("GET", "/api/repositories/unchanged", admin, null).body());
+		assertEquals(400, this.send("PATCH", "/api/repositories/generic/unchanged", admin, "{\"description\":\"after\",\"publicRead\":true,\"members\":[\"files\"]}").statusCode());
+		JsonNode repository = Json.parse(this.send("GET", "/api/repositories/generic/unchanged", admin, null).body());
 		assertEquals("before", repository.get("description").asString());
 		assertFalse(repository.get("publicRead").asBoolean());
 	}
@@ -847,8 +847,8 @@ class ApplicationIntegrationTest {
 	void remoteUpdateKeepsOmittedFields() throws Exception {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"upstream\",\"type\":\"generic\",\"remote\":{\"url\":\"https://example.invalid/repo\",\"cacheEnabled\":true,\"username\":\"u\",\"password\":\"p\"}}").statusCode());
-		assertEquals(200, this.send("PATCH", "/api/repositories/upstream", admin, "{\"remote\":{\"url\":\"https://example.invalid/other\"}}").statusCode());
-		JsonNode remote = Json.parse(this.send("GET", "/api/repositories/upstream", admin, null).body()).get("remote");
+		assertEquals(200, this.send("PATCH", "/api/repositories/generic/upstream", admin, "{\"remote\":{\"url\":\"https://example.invalid/other\"}}").statusCode());
+		JsonNode remote = Json.parse(this.send("GET", "/api/repositories/generic/upstream", admin, null).body()).get("remote");
 		assertEquals("https://example.invalid/other", remote.get("url").asString());
 		assertTrue(remote.get("cacheEnabled").asBoolean());
 		assertEquals("u", remote.get("username").asString());
@@ -880,7 +880,7 @@ class ApplicationIntegrationTest {
 	
 	@Test
 	void managementErrorsAreJson() throws Exception {
-		HttpResponse<String> missing = this.send("GET", "/api/repositories/does-not-exist", basic("admin", ADMIN_PASSWORD), null);
+		HttpResponse<String> missing = this.send("GET", "/api/repositories/maven/does-not-exist", basic("admin", ADMIN_PASSWORD), null);
 		assertEquals(404, missing.statusCode());
 		assertTrue(missing.headers().firstValue("Content-Type").orElse("").startsWith("application/json"), missing.headers().toString());
 		assertTrue(Json.parse(missing.body()).get("error").asString().contains("does-not-exist"));
@@ -922,11 +922,11 @@ class ApplicationIntegrationTest {
 		assertEquals("2", files.headers().firstValue("X-Total-Count").orElse(null));
 		assertEquals("a/b/two.txt", Json.parse(files.body()).get(0).get("path").asString());
 		
-		JsonNode tree = Json.parse(this.send("GET", "/api/repositories/browse/tree?prefix=a/", admin, null).body());
+		JsonNode tree = Json.parse(this.send("GET", "/api/repositories/generic/browse/tree?prefix=a/", admin, null).body());
 		assertEquals("b", tree.get("folders").get(0).asString());
 		assertEquals("a/one.txt", tree.get("files").get(0).get("path").asString());
 		
-		JsonNode pkg = Json.parse(this.send("GET", "/api/repositories/npm/packages/browsed", admin, null).body());
+		JsonNode pkg = Json.parse(this.send("GET", "/api/repositories/npm/npm/packages/browsed", admin, null).body());
 		assertEquals(1, pkg.get("files").size());
 		assertEquals("browsed", Json.parse(this.send("GET", "/api/search?q=rowse", admin, null).body()).get(0).get("name").asString());
 		assertEquals(0, Json.parse(this.send("GET", "/api/search?q=browsed", null, null).body()).size(), "anonymous callers only search public repositories");
@@ -948,8 +948,8 @@ class ApplicationIntegrationTest {
 	@Test
 	void repositoryResponseCarriesTheAccessLevel() throws Exception {
 		this.send("PUT", "/api/permissions", basic("admin", ADMIN_PASSWORD), "{\"repository\":\"files\",\"username\":\"dev\",\"level\":\"WRITE\"}");
-		assertEquals("WRITE", Json.parse(this.send("GET", "/api/repositories/files", basic("dev", "developer-pass-1"), null).body()).get("access").asString());
-		assertEquals("DELETE", Json.parse(this.send("GET", "/api/repositories/files", basic("admin", ADMIN_PASSWORD), null).body()).get("access").asString());
+		assertEquals("WRITE", Json.parse(this.send("GET", "/api/repositories/generic/files", basic("dev", "developer-pass-1"), null).body()).get("access").asString());
+		assertEquals("DELETE", Json.parse(this.send("GET", "/api/repositories/generic/files", basic("admin", ADMIN_PASSWORD), null).body()).get("access").asString());
 	}
 	
 	@Test
@@ -1017,12 +1017,12 @@ class ApplicationIntegrationTest {
 	void storageQuotaRejectsUploadsBeyondIt() throws Exception {
 		String admin = basic("admin", ADMIN_PASSWORD);
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota\",\"type\":\"generic\"}").statusCode());
-		assertEquals(403, this.send("GET", "/api/repositories/quota/settings", basic("dev", "developer-pass-1"), null).statusCode());
-		assertEquals(400, this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"storage.max-size\":0}").statusCode());
-		assertEquals(400, this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"jobs.maintenance.enabled\":false}").statusCode(), "maintenance is no job per repository");
-		HttpResponse<String> limited = this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"storage.max-size\":10}");
+		assertEquals(403, this.send("GET", "/api/repositories/generic/quota/settings", basic("dev", "developer-pass-1"), null).statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/generic/quota/settings", admin, "{\"storage.max-size\":0}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/generic/quota/settings", admin, "{\"jobs.maintenance.enabled\":false}").statusCode(), "maintenance is no job per repository");
+		HttpResponse<String> limited = this.send("PATCH", "/api/repositories/generic/quota/settings", admin, "{\"storage.max-size\":10}");
 		assertEquals(200, limited.statusCode(), limited.body());
-		assertEquals(10, Json.parse(this.send("GET", "/api/repositories/quota", admin, null).body()).get("maxSize").asLong());
+		assertEquals(10, Json.parse(this.send("GET", "/api/repositories/generic/quota", admin, null).body()).get("maxSize").asLong());
 		
 		assertEquals(201, this.send("PUT", "/generic/quota/a.txt", admin, "123456").statusCode());
 		HttpResponse<String> rejected = this.send("PUT", "/generic/quota/b.txt", admin, "123456");
@@ -1032,8 +1032,8 @@ class ApplicationIntegrationTest {
 		JsonNode audit = Json.parse(this.send("GET", "/api/audit?action=repository.settings.update&repository=quota", admin, null).body());
 		assertEquals("storage.max-size: default -> 10", audit.get(0).get("detail").asString());
 		
-		assertEquals(200, this.send("PATCH", "/api/repositories/quota/settings", admin, "{\"storage.max-size\":null}").statusCode());
-		assertTrue(Json.parse(this.send("GET", "/api/repositories/quota", admin, null).body()).get("maxSize").isNull());
+		assertEquals(200, this.send("PATCH", "/api/repositories/generic/quota/settings", admin, "{\"storage.max-size\":null}").statusCode());
+		assertTrue(Json.parse(this.send("GET", "/api/repositories/generic/quota", admin, null).body()).get("maxSize").isNull());
 		assertEquals(201, this.send("PUT", "/generic/quota/b.txt", admin, "123456").statusCode(), "without a quota the upload is accepted");
 	}
 	
@@ -1044,11 +1044,11 @@ class ApplicationIntegrationTest {
 		assertEquals(201, this.send("PUT", "/generic/quota-upstream/big.txt", admin, "0123456789").statusCode());
 		assertEquals(201, this.send("PUT", "/generic/quota-upstream/small.txt", admin, "01").statusCode());
 		assertEquals(201, this.send("POST", "/api/repositories", admin, "{\"name\":\"quota-remote\",\"type\":\"generic\",\"remote\":{\"url\":\"" + this.base + "/generic/quota-upstream\",\"cacheEnabled\":true}}").statusCode());
-		assertEquals(200, this.send("PATCH", "/api/repositories/quota-remote/settings", admin, "{\"storage.max-size\":5}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/generic/quota-remote/settings", admin, "{\"storage.max-size\":5}").statusCode());
 		
 		assertEquals("01", this.send("GET", "/generic/quota-remote/small.txt", admin, null).body());
 		assertEquals("0123456789", this.send("GET", "/generic/quota-remote/big.txt", admin, null).body(), "a file beyond the quota is served from the upstream");
-		JsonNode cached = Json.parse(this.send("GET", "/api/repositories/quota-remote/tree", admin, null).body()).get("files");
+		JsonNode cached = Json.parse(this.send("GET", "/api/repositories/generic/quota-remote/tree", admin, null).body()).get("files");
 		assertEquals(1, cached.size(), cached.toString());
 		assertEquals("small.txt", cached.get(0).get("path").asString(), "only the file that fits is cached");
 	}
@@ -1067,7 +1067,7 @@ class ApplicationIntegrationTest {
 		assertEquals(200, this.send("GET", "/npm/npm/counted-package/-/counted-package-1.0.0.tgz", admin, null).statusCode());
 		this.server.services().downloads().flush();
 		
-		JsonNode files = Json.parse(this.send("GET", "/api/repositories/counted/tree", admin, null).body()).get("files");
+		JsonNode files = Json.parse(this.send("GET", "/api/repositories/generic/counted/tree", admin, null).body()).get("files");
 		Map<String, JsonNode> byPath = new HashMap<>();
 		files.forEach(file -> byPath.put(file.get("path").asString(), file));
 		assertEquals(2, byPath.get("popular.txt").get("downloads").asLong(), "HEAD and a range in the middle of the file are no downloads");
@@ -1078,13 +1078,13 @@ class ApplicationIntegrationTest {
 		assertEquals("popular.txt", sorted.get(0).get("path").asString());
 		assertEquals("rare.txt", Json.parse(this.send("GET", "/api/files?repository=counted&sort=downloads&dir=asc", admin, null).body()).get(0).get("path").asString());
 		
-		JsonNode pkg = Json.parse(this.send("GET", "/api/repositories/npm/packages/counted-package", admin, null).body());
+		JsonNode pkg = Json.parse(this.send("GET", "/api/repositories/npm/npm/packages/counted-package", admin, null).body());
 		assertEquals(1, pkg.get("downloads").asLong());
 		assertEquals(1, pkg.get("versions").get(0).get("downloads").asLong());
 		assertEquals(1, pkg.get("files").get(0).get("downloads").asLong());
 		JsonNode packages = Json.parse(this.send("GET", "/api/packages?type=npm&q=counted-package&sort=downloads", admin, null).body());
 		assertEquals(1, packages.get(0).get("downloads").asLong());
-		JsonNode listed = Json.parse(this.send("GET", "/api/repositories/npm/packages?q=counted-package", admin, null).body());
+		JsonNode listed = Json.parse(this.send("GET", "/api/repositories/npm/npm/packages?q=counted-package", admin, null).body());
 		assertEquals(1, listed.get(0).get("downloads").asLong());
 		
 		assertEquals(200, this.send("PATCH", "/api/settings", admin, "{\"downloads.statistics\":false}").statusCode());

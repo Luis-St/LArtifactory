@@ -425,7 +425,7 @@ public class NugetHandler extends FormatHandler {
 	
 	@NonNull
 	private List<PackageVersionEntity> sortedVersions(@NonNull RepositoryEntity repository, @NonNull String lowerId) throws Exception {
-		List<PackageVersionEntity> versions = new ArrayList<>(this.services.packages().versions(repository.name(), lowerId));
+		List<PackageVersionEntity> versions = new ArrayList<>(this.services.packages().versions(repository.id(), lowerId));
 		versions.sort(Comparator.comparing(PackageVersionEntity::version, Versions.SEMVER));
 		return versions;
 	}
@@ -457,14 +457,14 @@ public class NugetHandler extends FormatHandler {
 		switch (kind) {
 			case LOCAL -> {
 				if (file.endsWith(".nuspec")) {
-					PackageVersionEntity entity = this.services.packages().get(repository.name(), lowerId, lowerVersion);
+					PackageVersionEntity entity = this.services.packages().get(repository.id(), lowerId, lowerVersion);
 					if (entity == null) {
 						return false;
 					}
 					serveNuspec(ctx, lowerId, Json.text(Json.parseObject(entity.metadata()), "nuspec", ""));
 					return true;
 				}
-				FileEntity entity = this.services.artifacts().get(repository.name(), lowerId + "/" + lowerVersion + "/" + file);
+				FileEntity entity = this.services.artifacts().get(repository.id(), lowerId + "/" + lowerVersion + "/" + file);
 				if (entity == null) {
 					return false;
 				}
@@ -584,7 +584,7 @@ public class NugetHandler extends FormatHandler {
 	
 	@Nullable
 	private ObjectNode localLeaf(@NonNull RepositoryEntity repository, @NonNull String lowerId, @NonNull String version, boolean semVer2, @NonNull String base) throws Exception {
-		PackageVersionEntity entity = this.services.packages().get(repository.name(), lowerId, version);
+		PackageVersionEntity entity = this.services.packages().get(repository.id(), lowerId, version);
 		if (entity == null || (!semVer2 && isSemVer2(entity))) {
 			return null;
 		}
@@ -601,7 +601,7 @@ public class NugetHandler extends FormatHandler {
 	}
 	
 	private void catalogEntry(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String lowerId, @NonNull String version) throws Exception {
-		PackageVersionEntity entity = this.services.packages().get(repository.name(), lowerId, normalize(version).toLowerCase(Locale.ROOT));
+		PackageVersionEntity entity = this.services.packages().get(repository.id(), lowerId, normalize(version).toLowerCase(Locale.ROOT));
 		if (entity == null) {
 			throw HttpError.notFound();
 		}
@@ -643,11 +643,11 @@ public class NugetHandler extends FormatHandler {
 		// Versions are loaded for a batch of packages at a time, only the requested page is kept in memory
 		List<ObjectNode> results = new ArrayList<>();
 		int totalHits = 0;
-		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> access.allows(AccessLevel.READ, name)).toList();
+		List<String> names = this.services.packages().packageNames(repository.id()).stream().filter(name -> access.allows(AccessLevel.READ, name)).toList();
 		Map<String, List<PackageVersionEntity>> versionsByName = Map.of();
 		for (int index = 0; index < names.size(); index++) {
 			if (index % SEARCH_BATCH_SIZE == 0) {
-				versionsByName = this.services.packages().versions(repository.name(), names.subList(index, Math.min(names.size(), index + SEARCH_BATCH_SIZE)));
+				versionsByName = this.services.packages().versions(repository.id(), names.subList(index, Math.min(names.size(), index + SEARCH_BATCH_SIZE)));
 			}
 			String lowerId = names.get(index);
 			List<PackageVersionEntity> versions = versionsByName.getOrDefault(lowerId, List.of()).stream()
@@ -725,10 +725,10 @@ public class NugetHandler extends FormatHandler {
 			return root;
 		}
 		
-		List<String> names = this.services.packages().packageNames(repository.name()).stream().filter(name -> name.contains(search.query()) && access.allows(AccessLevel.READ, name)).toList();
+		List<String> names = this.services.packages().packageNames(repository.id()).stream().filter(name -> name.contains(search.query()) && access.allows(AccessLevel.READ, name)).toList();
 		int totalHits = 0;
 		for (int index = 0; index < names.size(); index += SEARCH_BATCH_SIZE) {
-			Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), names.subList(index, Math.min(names.size(), index + SEARCH_BATCH_SIZE)));
+			Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.id(), names.subList(index, Math.min(names.size(), index + SEARCH_BATCH_SIZE)));
 			for (String name : names.subList(index, Math.min(names.size(), index + SEARCH_BATCH_SIZE))) {
 				List<PackageVersionEntity> versions = versionsByName.getOrDefault(name, List.of()).stream().filter(visible).toList();
 				if (versions.isEmpty()) {
@@ -871,7 +871,7 @@ public class NugetHandler extends FormatHandler {
 			return false;
 		}
 		String path = lowerId + "/" + lowerVersion + "/" + file;
-		FileEntity cached = nuspec ? null : this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = nuspec ? null : this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
 			return true;
@@ -901,7 +901,7 @@ public class NugetHandler extends FormatHandler {
 		metadata.put("listed", true);
 		RemoteContent.CachedVersion version = new RemoteContent.CachedVersion(lowerId, lowerVersion, Json.write(metadata), null);
 		// The digests are only needed for a package that is fetched to be cached, a cached package is served even if the catalog is unreachable
-		boolean fetched = upstream.remote().cacheEnabled() && this.services.artifacts().get(repository.name(), path) == null;
+		boolean fetched = upstream.remote().cacheEnabled() && this.services.artifacts().get(repository.id(), path) == null;
 		return this.remoteContent.serveArtifact(ctx, repository, upstream.remote(), path, URI.create(folder + ProxyService.encodeSegment(file)), version,
 			fetched ? this.packageDigests(repository, upstream, lowerId, lowerVersion) : Map.of());
 	}
@@ -938,23 +938,23 @@ public class NugetHandler extends FormatHandler {
 					// A document that is no json object is parsed as an empty one
 					entry = catalog == null ? null : Json.parseObject(catalog.content());
 					if (entry == null || entry.isEmpty()) {
-						LOGGER.warn("The catalog entry {} of {} {} in the upstream of {} can not be read, the package is not fetched", uri, lowerId, lowerVersion, repository.name());
+						LOGGER.warn("The catalog entry {} of {} {} in the upstream of {} can not be read, the package is not fetched", uri, lowerId, lowerVersion, repository.reference());
 						throw HttpError.of(502, "The catalog entry of " + lowerId + " " + lowerVersion + " can not be read from the upstream, the package can not be checked");
 					}
 				} else if (url != null) {
-					LOGGER.info("The catalog entry of {} {} in the upstream of {} has no http url ({}), the package is cached without a hash check", lowerId, lowerVersion, repository.name(), url);
+					LOGGER.info("The catalog entry of {} {} in the upstream of {} has no http url ({}), the package is cached without a hash check", lowerId, lowerVersion, repository.reference(), url);
 				}
 			}
 			String hash = Json.text(entry, "packageHash");
 			String algorithm = Json.text(entry, "packageHashAlgorithm", "SHA512").toLowerCase(Locale.ROOT).replace("-", "");
 			if (hash == null || !List.of("sha512", "sha256", "sha1").contains(algorithm)) {
-				LOGGER.info("The upstream of {} declares no usable package hash for {} {}, the package is cached without a hash check", repository.name(), lowerId, lowerVersion);
+				LOGGER.info("The upstream of {} declares no usable package hash for {} {}, the package is cached without a hash check", repository.reference(), lowerId, lowerVersion);
 				return Map.of();
 			}
 			try {
 				return Map.of(algorithm, HexFormat.of().formatHex(Base64.getDecoder().decode(hash)));
 			} catch (IllegalArgumentException e) {
-				LOGGER.info("The package hash of {} {} in the upstream of {} is not base64, the package is cached without a hash check", lowerId, lowerVersion, repository.name());
+				LOGGER.info("The package hash of {} {} in the upstream of {} is not base64, the package is cached without a hash check", lowerId, lowerVersion, repository.reference());
 				return Map.of();
 			}
 		}
@@ -1315,18 +1315,18 @@ public class NugetHandler extends FormatHandler {
 		boolean created;
 		try {
 			created = this.services.artifacts().transaction(work -> {
-				if (this.services.packages().get(work, repository.name(), lowerId, lowerVersion) != null) {
-					FileEntity existing = this.services.artifacts().get(work, repository.name(), path);
+				if (this.services.packages().get(work, repository.id(), lowerId, lowerVersion) != null) {
+					FileEntity existing = this.services.artifacts().get(work, repository.id(), path);
 					if (identicalIsUnchanged && existing != null && existing.sha256().equals(blob.sha256())) {
 						return false;
 					}
 					if (!repository.allowRedeploy()) {
 						throw HttpError.conflict("Version " + version + " already exists; releases are immutable");
 					}
-					this.services.packages().delete(work, repository.name(), lowerId, lowerVersion);
+					this.services.packages().delete(work, repository.id(), lowerId, lowerVersion);
 				}
-				this.services.artifacts().put(work, repository.name(), path, blob, "application/octet-stream", lowerId, lowerVersion, null, username(principal));
-				this.services.packages().create(work, repository.name(), lowerId, lowerVersion, Json.write(metadata), username(principal));
+				this.services.artifacts().put(work, repository.id(), path, blob, "application/octet-stream", lowerId, lowerVersion, null, username(principal));
+				this.services.packages().create(work, repository.id(), lowerId, lowerVersion, Json.write(metadata), username(principal));
 				return true;
 			});
 		} catch (HttpError | SqlException e) {
@@ -1355,13 +1355,13 @@ public class NugetHandler extends FormatHandler {
 		String lowerId = id.toLowerCase(Locale.ROOT);
 		this.authorize(ctx, repository, AccessLevel.WRITE, lowerId);
 		String lowerVersion = normalize(version).toLowerCase(Locale.ROOT);
-		PackageVersionEntity entity = this.services.packages().get(repository.name(), lowerId, lowerVersion);
+		PackageVersionEntity entity = this.services.packages().get(repository.id(), lowerId, lowerVersion);
 		if (entity == null) {
 			throw HttpError.notFound();
 		}
 		ObjectNode metadata = Json.parseObject(entity.metadata());
 		metadata.put("listed", listed);
-		this.services.packages().setYanked(repository.name(), lowerId, lowerVersion, !listed, Json.write(metadata));
+		this.services.packages().setYanked(repository.id(), lowerId, lowerVersion, !listed, Json.write(metadata));
 		ctx.status(listed ? 200 : 204);
 	}
 	

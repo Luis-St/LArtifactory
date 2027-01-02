@@ -22,6 +22,18 @@ export function sortRepositories<T extends { name: string; type: RepositoryType 
 	return [...repositories].sort((a, b) => REPOSITORY_TYPES.indexOf(a.type) - REPOSITORY_TYPES.indexOf(b.type) || a.name.localeCompare(b.name));
 }
 
+/**
+ * The unique readable form of a repository, type/name, which is how the api refers to it, repositories of different types can have the same name.
+ */
+export function repositoryRef(repository: { type: string; name: string }): string {
+	return `${repository.type}/${repository.name}`;
+}
+
+/** The name in a reference, for places that show the type next to it. */
+export function repositoryName(reference: string): string {
+	return reference.substring(reference.indexOf('/') + 1);
+}
+
 /** The types that can be remote (proxy) and virtual (group) repositories, every type can. */
 export const PROXYABLE_TYPES: RepositoryType[] = ['maven', 'generic', 'npm', 'pypi', 'nuget', 'cargo', 'go', 'oci', 'debian'];
 
@@ -100,6 +112,8 @@ export interface RemoteInfo {
 }
 
 export interface Repository {
+	id: string;
+	/** Only unique among the repositories of the same type, see repositoryRef. */
 	name: string;
 	type: RepositoryType;
 	description: string | null;

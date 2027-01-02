@@ -44,10 +44,10 @@ public class PromotionHandler {
 			+ "versions are only moved out of a local repository. A generic repository promotes a file or a folder (path, targetPath), a Debian package can be moved into another "
 			+ "distribution and component, which a cached package of a remote repository needs",
 		operationId = "promote",
-		path = "/api/repositories/{name}/promote",
+		path = "/api/repositories/{type}/{name}/promote",
 		methods = HttpMethod.POST,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true, description = "The source repository"),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true, description = "The source repository") },
 		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = PromoteRequest.class)),
 		responses = {
 			@OpenApiResponse(status = "200", content = @OpenApiContent(from = PromoteResponse.class)),
@@ -59,10 +59,7 @@ public class PromotionHandler {
 		}
 	)
 	public void promote(@NonNull Context ctx) throws Exception {
-		RepositoryEntity source = this.services.repositories().get(ctx.pathParam("name"));
-		if (source == null) {
-			throw HttpError.notFound("No such repository: " + ctx.pathParam("name"));
-		}
+		RepositoryEntity source = this.services.repositories().require(ctx.pathParam("type"), ctx.pathParam("name"));
 		String challenge = "Basic realm=\"" + source.name() + "\"";
 		Principal principal = this.services.auth().requireAuthenticated(ctx, challenge);
 		RepositoryAccess sourceAccess = this.services.auth().authorizeAny(ctx, source, AccessLevel.READ, challenge);
@@ -71,7 +68,9 @@ public class PromotionHandler {
 		if (request.target() == null || request.target().isBlank()) {
 			throw HttpError.badRequest("Missing target repository");
 		}
-		RepositoryEntity target = this.services.repositories().get(request.target().strip());
+		String reference = request.target().strip();
+		// A name without a type is a repository of the type of the source, nothing else can be a target
+		RepositoryEntity target = reference.indexOf('/') < 0 ? this.services.repositories().find(Objects.requireNonNull(RepositoryType.byId(source.type())), reference) : this.services.repositories().resolve(reference);
 		RepositoryAccess targetAccess = target == null ? null : this.services.auth().access(principal, target);
 		// A repository the caller can not read is answered like a missing one, so a promotion does not reveal which repositories exist
 		if (target == null || !targetAccess.allowsAny(AccessLevel.READ)) {
@@ -83,12 +82,12 @@ public class PromotionHandler {
 		if (!target.type().equals(source.type())) {
 			throw HttpError.badRequest("The target " + target.name() + " is a " + target.type() + " repository, versions are only promoted between repositories of the same type");
 		}
-		if (target.name().equals(source.name())) {
+		if (target.id().equals(source.id())) {
 			throw HttpError.badRequest("The target is the source repository");
 		}
-		RepositoryClass sourceKind = this.services.repositories().classOf(source.name());
-		if (this.services.repositories().classOf(target.name()) != RepositoryClass.LOCAL) {
-			throw HttpError.badRequest("Versions are only promoted into a local repository, " + target.name() + " is " + this.services.repositories().classOf(target.name()).name().toLowerCase(Locale.ROOT));
+		RepositoryClass sourceKind = this.services.repositories().classOf(source.id());
+		if (this.services.repositories().classOf(target.id()) != RepositoryClass.LOCAL) {
+			throw HttpError.badRequest("Versions are only promoted into a local repository, " + target.name() + " is " + this.services.repositories().classOf(target.id()).name().toLowerCase(Locale.ROOT));
 		}
 		if (sourceKind == RepositoryClass.VIRTUAL) {
 			throw HttpError.badRequest("A virtual repository stores nothing itself, promote from its members");
@@ -153,25 +152,25 @@ public class PromotionHandler {
 		}
 		if (result.changed()) {
 			for (String subject : subjects) {
-				this.services.audit().record(principal.username(), AuditService.PACKAGE_PROMOTE, target.name(), subject, ip, (move ? "moved from " : "copied from ") + source.name());
-				this.services.webhooks().dispatch(event(WebhookService.PACKAGE_PROMOTED, target.name(), subject, packageName, principal.username())
+				this.services.audit().record(principal.username(), AuditService.PACKAGE_PROMOTE, target.reference(), subject, ip, (move ? "moved from " : "copied from ") + source.reference());
+				this.services.webhooks().dispatch(event(WebhookService.PACKAGE_PROMOTED, target, subject, packageName, principal.username())
 					.with("source", source.name()).with("mode", move ? "move" : "copy"));
 			}
 		}
 		if (move) {
 			for (String subject : type == RepositoryType.GENERIC ? List.of(Objects.requireNonNull(path)) : subjects) {
-				this.services.audit().record(principal.username(), AuditService.PACKAGE_DELETE, source.name(), subject, ip, "moved to " + target.name());
-				this.services.webhooks().dispatch(event(WebhookService.PACKAGE_DELETED, source.name(), subject, packageName, principal.username()));
+				this.services.audit().record(principal.username(), AuditService.PACKAGE_DELETE, source.reference(), subject, ip, "moved to " + target.reference());
+				this.services.webhooks().dispatch(event(WebhookService.PACKAGE_DELETED, source, subject, packageName, principal.username()));
 			}
 		}
-		ctx.json(new PromoteResponse(source.name(), target.name(), mode, packageName, result.versions(), path, targetPath, result.files(), result.changed()));
+		ctx.json(new PromoteResponse(source.reference(), target.reference(), mode, packageName, result.versions(), path, targetPath, result.files(), result.changed()));
 	}
 
 	/**
 	 * Creates the webhook event of a promoted or moved subject, {@code package@version} or the path in a generic repository, which has no packages.<br>
 	 */
 	@NonNull
-	private static WebhookEvent event(@NonNull String type, @NonNull String repository, @NonNull String subject, @Nullable String packageName, @NonNull String actor) {
+	private static WebhookEvent event(@NonNull String type, @NonNull RepositoryEntity repository, @NonNull String subject, @Nullable String packageName, @NonNull String actor) {
 		boolean versioned = packageName != null && subject.startsWith(packageName + "@");
 		return WebhookEvent.of(type, repository, subject)
 			.with("package", versioned ? packageName : null)

@@ -1,5 +1,6 @@
 package net.luis.artifactory.backup;
 
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -68,16 +69,47 @@ public record BackupManifest(
 	/**
 	 * A repository of the archive.<br>
 	 *
+	 * @param id The id the rows of the archive refer to, null in an archive of a server that did not have ids yet, its rows refer to the name
 	 * @param kind {@code LOCAL}, {@code REMOTE} or {@code VIRTUAL}
-	 * @param members The members of a virtual repository in their order
+	 * @param members The names of the members of a virtual repository in their order
+	 * @param memberIds The ids of the members in the same order, null like the id
 	 */
-	public record Archived(@NonNull String name, @NonNull String type, @NonNull String kind, @NonNull List<String> members) {
+	public record Archived(@Nullable String id, @NonNull String name, @NonNull String type, @NonNull String kind, @NonNull List<String> members, @Nullable List<String> memberIds) {
 
 		public Archived {
 			Objects.requireNonNull(name, "Name must not be null");
 			Objects.requireNonNull(type, "Type must not be null");
 			Objects.requireNonNull(kind, "Kind must not be null");
 			members = List.copyOf(Objects.requireNonNullElse(members, List.of()));
+			memberIds = memberIds == null ? null : List.copyOf(memberIds);
+		}
+
+		/**
+		 * The value the rows of the archive refer to the repository with.<br>
+		 */
+		@NonNull
+		String key() {
+			return this.id == null ? this.name : this.id;
+		}
+
+		/**
+		 * The values the rows of the archive refer to the members with, in the order of the {@link #members() names}.<br>
+		 */
+		@NonNull
+		List<String> memberKeys() {
+			return this.memberIds == null ? this.members : this.memberIds;
+		}
+
+		@NonNull
+		String reference() {
+			return RepositoryEntity.reference(this.type, this.name);
+		}
+
+		/**
+		 * Whether a request means the repository, with {@code type/name} or only its name, which several repositories can share.<br>
+		 */
+		boolean isReferredBy(@NonNull String reference) {
+			return reference.equals(this.name) || reference.equals(this.reference());
 		}
 	}
 }

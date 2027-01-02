@@ -2,12 +2,13 @@ import {useEffect, useState} from 'react';
 import {api} from '../api';
 import {fileName, formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {useAsync} from '../hooks';
-import {href} from '../router';
+import {repositoryHref} from '../router';
 import {useSession} from '../session';
 import type {IntegrityKind, IntegrityProblem, Repository} from '../types';
 import {Pagination, useServerPaging} from './paging';
 import {Select} from './Select';
-import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, SearchField, Spinner} from './ui';
+import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, SearchField, Spinner, TYPE_INFO} from './ui';
+import {repositoryRef} from '../types';
 
 const KINDS: Record<IntegrityKind, { label: string; tone: 'danger' | 'warning' }> = {
 	missing: {label: 'missing', tone: 'danger'},
@@ -51,15 +52,15 @@ export function IntegrityProblems({repository}: { repository?: Repository }) {
 	const [bulk, setBulk] = useState(false);
 	const [deleting, setDeleting] = useState<IntegrityProblem>();
 	// The global list can be narrowed to one repository, the list of a repository is already
-	const repositories = useAsync(() => repository ? Promise.resolve([]) : api.repositories(), [repository?.name]);
-	const repositoryName = repository?.name ?? (chosenRepository || undefined);
+	const repositories = useAsync(() => repository ? Promise.resolve([]) : api.repositories(), [repository?.id]);
+	const scope = repository ? repositoryRef(repository) : chosenRepository || undefined;
 	useEffect(() => {
 		const timer = setTimeout(() => setPath(search.trim()), 250);
 		return () => clearTimeout(timer);
 	}, [search]);
-	const filter = {repository: repositoryName, kind: kind || undefined, path: path || undefined};
-	const {offset, limit, paging} = useServerPaging([repositoryName, kind, path]);
-	const page = useAsync(() => api.integrityProblems(filter, {offset, limit}), [repositoryName, kind, path, offset, limit]);
+	const filter = {repository: scope, kind: kind || undefined, path: path || undefined};
+	const {offset, limit, paging} = useServerPaging([scope, kind, path]);
+	const page = useAsync(() => api.integrityProblems(filter, {offset, limit}), [scope, kind, path, offset, limit]);
 	const refetchable = (page.data?.rows ?? []).some(problem => problem.refetchable);
 
 	// At most 100 problems per call, still damaged ones stay listed, so a second call would only read the same files again
@@ -97,7 +98,7 @@ export function IntegrityProblems({repository}: { repository?: Repository }) {
 				<SearchField value={search} onChange={setSearch} placeholder="Search paths"/>
 				{!repository && (
 					<Select label="Repository" value={chosenRepository} onChange={setChosenRepository}
-							options={[{value: '', label: 'All repositories'}, ...(repositories.data ?? []).filter(entry => entry.kind !== 'VIRTUAL').map(entry => ({value: entry.name, label: entry.name}))]}/>
+							options={[{value: '', label: 'All repositories'}, ...(repositories.data ?? []).filter(entry => entry.kind !== 'VIRTUAL').map(entry => ({value: repositoryRef(entry), label: entry.name, hint: TYPE_INFO[entry.type].label}))]}/>
 				)}
 				<Select label="Problem" value={kind} onChange={setKind} options={KIND_FILTERS}/>
 				<div className="toolbar-spacer"/>
@@ -133,7 +134,7 @@ export function IntegrityProblems({repository}: { repository?: Repository }) {
 										<div className="name break">{problem.path}</div>
 										<div className="muted small">{describe(problem)}</div>
 									</td>
-									{!repository && <td className="nowrap"><a className="link" href={`${href('repositories', problem.repository)}?tab=integrity`}>{problem.repository}</a></td>}
+									{!repository && <td className="nowrap"><a className="link" href={`${repositoryHref(problem.repository)}?tab=integrity`}>{problem.repository}</a></td>}
 									<td className="shrink"><Badge tone={KINDS[problem.kind].tone}>{KINDS[problem.kind].label}</Badge></td>
 									<td className="muted small nowrap" title={`Found ${formatDate(problem.detectedAt)}, confirmed ${formatDate(problem.checkedAt)}`}>{formatRelative(problem.detectedAt)}</td>
 									<td className="actions nowrap">

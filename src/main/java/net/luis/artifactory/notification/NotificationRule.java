@@ -19,7 +19,7 @@ import java.util.*;
  *
  * @param username The user that gets the mails
  * @param events The events by type
- * @param repositories The repositories the events are limited to, together with the types, null for all
+ * @param repositories The ids of the repositories the events are limited to, together with the types, null for all
  * @param types The types whose repositories are all included
  * @param ownChanges Whether changes of the user itself are included
  */
@@ -121,7 +121,7 @@ record NotificationRule(@NonNull String username, @NonNull Map<String, Notificat
 	}
 	
 	private boolean covers(@NonNull WebhookEvent event, @Nullable RepositoryEntity repository) {
-		if (this.repositories == null || this.repositories.contains(event.repository())) {
+		if (this.repositories == null || this.repositories.contains(event.repositoryId())) {
 			return true;
 		}
 		// The event of a created or deleted repository carries its type, a deleted one can not be looked up any more

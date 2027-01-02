@@ -4,7 +4,7 @@ import {Icon} from '../components/icons';
 import {Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Menu, Modal, PageHeader, Spinner} from '../components/ui';
 import {formatDate, formatRelative} from '../format';
 import {useAsync} from '../hooks';
-import {href} from '../router';
+import {repositoryHref} from '../router';
 import {useSession} from '../session';
 import type {Webhook} from '../types';
 import {WebhookDialog} from '../components/webhookDialog';
@@ -79,7 +79,7 @@ export function Webhooks() {
 						{sorted.map(webhook => (
 							<tr key={webhook.id}>
 								<td className="break"><span className="url-text">{webhook.url}</span></td>
-								<td className="nowrap">{webhook.repository ? <a className="link" href={href('repositories', webhook.repository)}>{webhook.repository}</a> : <span className="muted">All repositories</span>}</td>
+								<td className="nowrap">{webhook.repository ? <a className="link" href={repositoryHref(webhook.repository)}>{webhook.repository}</a> : <span className="muted">All repositories</span>}</td>
 								<td>
 									{webhook.events.length === 0 ? <span className="muted">All events</span> : (
 										<span className="cell-inline">{webhook.events.map(event => <Badge key={event} tone={eventTone(event)} title={event}>{eventLabel(event)}</Badge>)}</span>

@@ -15,7 +15,7 @@ import java.util.List;
  * @param name The name the user gave it
  * @param active Whether mails are sent
  * @param events The events with their conditions as a json list of {@link net.luis.artifactory.dto.NotificationEvent}
- * @param repositories Comma separated list of the repositories the events are limited to, together with the types, every repository the user can read if both are null
+ * @param repositories Comma separated list of the ids of the repositories the events are limited to, together with the types, every repository the user can read if both are null
  * @param ownChanges Whether the user also gets a mail about changes it made itself
  * @param createdAt When the notification was created
  * @param description What the notification is for, null if the user gave none

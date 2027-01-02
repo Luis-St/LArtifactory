@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.List;
 
 public record RepositoryResponse(
+	@NonNull String id,
 	@NonNull String name,
 	@NonNull String type,
 	@Nullable String description,
@@ -27,6 +28,7 @@ public record RepositoryResponse(
 ) {
 	
 	/**
+	 * @param id The unique id, the name is only unique among the repositories of the same type
 	 * @param access The highest access level of the caller (READ, WRITE or DELETE), null for an anonymous reader of a public repository
 	 * @param restricted Whether the access level only applies to the packages or paths of patterns of the grants of the caller
 	 * @param maxSize The storage quota in bytes, null for no limit
@@ -34,7 +36,7 @@ public record RepositoryResponse(
 	 */
 	@NonNull
 	public static RepositoryResponse of(@NonNull RepositoryEntity entity, @NonNull String url, @NonNull String kind, @Nullable RemoteInfo remote, @NonNull List<String> members, @Nullable String access, boolean restricted, @Nullable Long maxSize) {
-		return new RepositoryResponse(entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), MutableTags.parse(entity.mutableTags()).patterns(), entity.createdAt(), url, kind, remote, members, access, restricted, maxSize);
+		return new RepositoryResponse(entity.id(), entity.name(), entity.type(), entity.description(), entity.publicRead(), entity.allowRedeploy(), MutableTags.parse(entity.mutableTags()).patterns(), entity.createdAt(), url, kind, remote, members, access, restricted, maxSize);
 	}
 	
 	/**

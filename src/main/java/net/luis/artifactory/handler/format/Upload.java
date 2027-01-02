@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * An upload of the web ui ({@code POST /api/repositories/{name}/upload}), the form fields and the stored files of one {@code multipart/form-data} request.<br>
+ * An upload of the web ui ({@code POST /api/repositories/{type}/{name}/upload}), the form fields and the stored files of one {@code multipart/form-data} request.<br>
  * The format handler of the repository publishes it with the validation and the storage of its own protocol.<br>
  *
  * @param access The access of the caller to the repository, it has the {@code WRITE} level on at least a part of it

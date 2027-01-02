@@ -5,8 +5,8 @@ import {Icon} from '../components/icons';
 import {Badge, Button, Card, Empty, ErrorBox, Field, PageHeader, Spinner, TypeBadge} from '../components/ui';
 import {formatBytes, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
-import {href, versionHref} from '../router';
-import {includesLevel, type Repository, type RepositoryType, type UploadResult} from '../types';
+import {href, versionHref, repositoryHref} from '../router';
+import {includesLevel, type Repository, type RepositoryType, type UploadResult, repositoryRef, repositoryName} from '../types';
 
 /** One request of the queue: the files and fields that publish one version (or one file of a generic repository). */
 interface Item {
@@ -48,11 +48,11 @@ let nextId = 1;
  * Uploads artifacts to a local repository without a client tool, the form of each type asks for what the format needs.
  * Every version is one request to the upload endpoint, which validates and stores it like the protocol of the type.
  */
-export function Upload({repositoryName}: { repositoryName: string }) {
-	const repository = useAsync(() => api.repository(repositoryName), [repositoryName]);
+export function Upload({reference}: { reference: string }) {
+	const repository = useAsync(() => api.repository(reference), [reference]);
 	const [items, setItems] = useState<Item[]>([]);
 	const running = useRef(false);
-	const crumbs = [{label: 'Repositories', href: href('repositories')}, {label: repositoryName, href: href('repositories', repositoryName)}, {label: 'Upload'}];
+	const crumbs = [{label: 'Repositories', href: href('repositories')}, {label: repositoryName(reference), href: repositoryHref(reference)}, {label: 'Upload'}];
 
 	const update = (id: number, change: Partial<Item>) => setItems(current => current.map(item => item.id === id ? {...item, ...change} : item));
 	const add = (added: Omit<Item, 'id' | 'status' | 'progress'>[], start = false) => {
@@ -71,7 +71,7 @@ export function Upload({repositoryName}: { repositoryName: string }) {
 			for (const item of queue) {
 				update(item.id, {status: 'uploading', progress: 0, error: undefined});
 				try {
-					const result = await uploadFiles(repositoryName, item.fields, item.files, progress => update(item.id, {progress}));
+					const result = await uploadFiles(reference, item.fields, item.files, progress => update(item.id, {progress}));
 					update(item.id, {status: 'done', progress: 1, result});
 				} catch (e) {
 					update(item.id, {status: 'error', error: e instanceof ApiError || e instanceof Error ? e.message : String(e)});
@@ -159,8 +159,8 @@ function UploadRow({repository, item, onRemove}: { repository: Repository; item:
 					<span className="small">
 						{result.created ? <Badge tone="success">published</Badge> : <Badge>unchanged</Badge>}{' '}
 						{result.packageName && result.version
-							? <a className="link" href={versionHref(repository.name, result.packageName, result.version)}>{result.packageName} {versionLabel(result.version)}</a>
-							: <a className="link" href={`${href('repositories', repository.name)}?tab=files`}>{result.paths[0]}</a>}
+							? <a className="link" href={versionHref(repositoryRef(repository), result.packageName, result.version)}>{result.packageName} {versionLabel(result.version)}</a>
+							: <a className="link" href={`${repositoryHref(repositoryRef(repository))}?tab=files`}>{result.paths[0]}</a>}
 					</span>
 				)}
 			</div>

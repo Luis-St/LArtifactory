@@ -6,9 +6,9 @@ import {compareVersions, formatBytes, formatNumber, formatRelative} from '../for
 import {useAsync} from '../hooks';
 import {isSignatureTag, latestLabel, loadSummary, summarizeTypes, typeCounts} from '../inventory';
 import {VulnerabilityBadge} from '../components/vulnerabilities';
-import {href, navigate} from '../router';
+import {href, navigate, repositoryHref} from '../router';
 import {useSession} from '../session';
-import {type RepositoryType, visibleTypes} from '../types';
+import {type RepositoryType, visibleTypes, repositoryRef, repositoryName} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useServerSort} from '../components/sort';
 import {Pagination, useServerPaging} from '../components/paging';
@@ -145,7 +145,7 @@ export function Artifacts({type}: { type: RepositoryType | undefined }) {
 				<SearchField placeholder={type === 'generic' ? 'Search files…' : 'Search packages…'} value={search} onChange={setSearch}/>
 				<Select label="Repository" value={repository} onChange={setRepository} options={[
 					{value: '', label: 'All repositories'},
-					...repositories.map(entry => ({value: entry.name, label: entry.name, hint: type ? undefined : TYPE_INFO[entry.type].label})),
+					...repositories.map(entry => ({value: repositoryRef(entry), label: entry.name, hint: type ? undefined : TYPE_INFO[entry.type].label})),
 				]}/>
 			</div>
 			
@@ -189,7 +189,7 @@ function PackageTable({type, query, repository, empty}: { type: RepositoryType |
 				{page.data.rows.map(entry => {
 					const yanked = entry.versions.filter(version => version.yanked).length;
 					const latest = latestLabel(entry.type, entry);
-					const target = href('repositories', entry.repository, 'packages', entry.name);
+					const target = repositoryHref(entry.repository, 'packages', entry.name);
 					return (
 						<tr key={`${entry.repository}/${entry.name}`} className="clickable" onClick={() => navigate(target)}>
 							<td>
@@ -200,7 +200,7 @@ function PackageTable({type, query, repository, empty}: { type: RepositoryType |
 							</td>
 							<td className="tags-cell">{entry.type === 'oci' ? <FittingTags tags={ociTags(entry)}/> : latest && <Badge tone="accent">{latest}</Badge>}</td>
 							<td className="nowrap">
-								<span className="cell-inline">{!type && <TypeBadge type={entry.type}/>}{entry.repository}</span>
+								<span className="cell-inline">{!type && <TypeBadge type={entry.type}/>}{repositoryName(entry.repository)}</span>
 							</td>
 							<td className="num">
 								{entry.versions.length}
@@ -254,13 +254,13 @@ function GenericFiles({query, repository}: { query: string; repository: string }
 				{page.data.rows.map(file => (
 					<tr key={`${file.repository}/${file.path}`}>
 						<td className="name break">{file.path}</td>
-						<td className="nowrap"><a className="link" href={`${href('repositories', file.repository)}?tab=files`}>{file.repository}</a></td>
+						<td className="nowrap"><a className="link" href={`${repositoryHref(file.repository)}?tab=files`}>{repositoryName(file.repository)}</a></td>
 						<td className="num">{formatBytes(file.size)}</td>
 						<td className="num" title={file.lastDownloadedAt ? `Last downloaded ${formatRelative(file.lastDownloadedAt)}` : 'Never downloaded'}>{formatNumber(file.downloads)}</td>
 						<td className="muted nowrap" title={file.createdAt}>{file.createdBy ? `${file.createdBy} · ` : ''}{formatRelative(file.createdAt)}</td>
 						<td className="actions">
 							<Button small variant="ghost" className="btn-icon" title="Download" aria-label={`Download ${file.path}`}
-									onClick={() => downloadFile({type: 'generic', name: file.repository}, file).catch(error => notify(error.message, 'error'))}>
+									onClick={() => downloadFile({type: 'generic', name: repositoryName(file.repository)}, file).catch(error => notify(error.message, 'error'))}>
 								<Icon name="download" size={16}/>
 							</Button>
 						</td>

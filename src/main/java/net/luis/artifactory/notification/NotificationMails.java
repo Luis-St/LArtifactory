@@ -112,11 +112,11 @@ public class NotificationMails {
 	private Mail render(@NonNull String username, @NonNull List<Entry> entries, @Nullable String testOf) {
 		Map<List<String>, List<Entry>> groups = new LinkedHashMap<>();
 		for (Entry entry : entries) {
-			groups.computeIfAbsent(List.of(entry.event().type(), Objects.requireNonNullElse(entry.event().repository(), "")), _ -> new ArrayList<>()).add(entry);
+			groups.computeIfAbsent(List.of(entry.event().type(), Objects.requireNonNullElse(entry.event().reference(), "")), _ -> new ArrayList<>()).add(entry);
 		}
 		Entry first = entries.getFirst();
 		boolean single = groups.size() == 1;
-		String repository = clean(first.event().repository());
+		String repository = clean(first.event().reference());
 		String subject = single ? title(first.event().type(), repository, entries.size()) : entries.size() + " new events on LArtifactory";
 		if (testOf != null) {
 			subject = "Test of your notification " + clean(testOf);

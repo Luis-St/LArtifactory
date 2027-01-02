@@ -49,8 +49,8 @@ public class GenericHandler extends PathRepositoryHandler {
 		String path = requireValidPath(promotion.path());
 		String targetPath = promotion.targetPath() == null ? path : requireValidPath(promotion.targetPath());
 		RepositoryEntity source = promotion.source().repository();
-		FileEntity single = this.services.artifacts().get(source.name(), path);
-		List<FileEntity> files = single != null ? List.of(single) : this.services.artifacts().list(source.name(), path + "/");
+		FileEntity single = this.services.artifacts().get(source.id(), path);
+		List<FileEntity> files = single != null ? List.of(single) : this.services.artifacts().list(source.id(), path + "/");
 		List<PromotedFile> promoted = new ArrayList<>();
 		for (FileEntity file : files) {
 			if (promotion.source().allowsFile(AccessLevel.READ, file)) {

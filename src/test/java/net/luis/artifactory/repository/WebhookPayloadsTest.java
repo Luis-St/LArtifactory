@@ -1,5 +1,6 @@
 package net.luis.artifactory.repository;
 
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.WebhookPayload;
 import net.luis.artifactory.util.Json;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,10 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WebhookPayloadsTest {
+	
+	private static RepositoryEntity repository(String name) {
+		return new RepositoryEntity(name, name, "maven", null, true, false, Instant.now(), null);
+	}
 	
 	private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
 	
@@ -29,7 +34,7 @@ class WebhookPayloadsTest {
 	
 	@Test
 	void standardPayloadIsUnchanged() {
-		WebhookEvent event = WebhookEvent.of(WebhookService.ARTIFACT_PUBLISHED, "releases", "a.jar").with("actor", "alice");
+		WebhookEvent event = WebhookEvent.of(WebhookService.ARTIFACT_PUBLISHED, repository("releases"), "a.jar").with("actor", "alice");
 		String expected = "{\"event\":\"artifact.published\",\"repository\":\"releases\",\"target\":\"a.jar\",\"timestamp\":\"2026-01-01T00:00:00Z\"}";
 		assertEquals(expected, WebhookPayloads.render(null, event, NOW));
 		assertEquals(expected, WebhookPayloads.render(stored(WebhookService.PACKAGE_DELETED, "{\"a\":\"b\"}"), event, NOW), "another event is customized");
@@ -40,13 +45,13 @@ class WebhookPayloadsTest {
 	void templateKeepsItsStructureAndFillsTexts() {
 		ObjectNode details = Json.object().put("expectedSize", 12);
 		details.putArray("list").addObject().put("id", "first");
-		WebhookEvent event = WebhookEvent.of(WebhookService.INTEGRITY_PROBLEM, "releases", "$1 \\ {{event}}", details);
+		WebhookEvent event = WebhookEvent.ofId(WebhookService.INTEGRITY_PROBLEM, null, "$1 \\ {{event}}", details).at(repository("releases"));
 		JsonNode body = render(stored(WebhookService.INTEGRITY_PROBLEM, """
-			{"content": "{{target}} in {{ repository }}: {{expectedSize}}{{actualSize}}",
+			{"content": "{{target}} in {{ repositoryType }} {{ repository }}: {{expectedSize}}{{actualSize}}",
 			 "data": {"size": "{{expectedSize}}", "actual": "{{actualSize}}", "all": " {{details}} "},
 			 "embeds": [{"title": "{{details.list.0.id}}", "missing": "{{details.list.7.id}}", "word": "{{details.list.x}}"}, 1.5, true, null, []]}
 			"""), event);
-		assertEquals("$1 \\ {{event}} in releases: 12", body.get("content").asString(), "inserted values are not expanded again");
+		assertEquals("$1 \\ {{event}} in maven releases: 12", body.get("content").asString(), "inserted values are not expanded again");
 		assertTrue(body.get("data").get("size").isNumber());
 		assertTrue(body.get("data").get("actual").isNull());
 		assertEquals(details, body.get("data").get("all"));
@@ -97,7 +102,7 @@ class WebhookPayloadsTest {
 	@Test
 	void listsAreRepeated() {
 		ObjectNode details = (ObjectNode) Json.parse("{\"vulnerabilities\":[{\"id\":\"A\",\"aliases\":[\"1\",\"2\"]},{\"id\":\"B\",\"aliases\":[]},{\"id\":\"C\"}]}");
-		WebhookEvent event = WebhookEvent.of(WebhookService.VULNERABILITY_FOUND, "releases", "lib@1", details);
+		WebhookEvent event = WebhookEvent.ofId(WebhookService.VULNERABILITY_FOUND, null, "lib@1", details).at(repository("releases"));
 		JsonNode body = render(stored(WebhookService.VULNERABILITY_FOUND, """
 			{"list": {"$each": "vulnerabilities", "$item": {"name": "{{item.id}} of {{target}}", "also": {"$each": "item.aliases", "$item": "CVE-{{item}}"}}},
 			 "ids": {"$each": "details.vulnerabilities", "$item": "{{item.id}}"}, "none": {"$each": "package", "$item": 1}}
@@ -114,7 +119,7 @@ class WebhookPayloadsTest {
 			details.withArray("vulnerabilities").add(i);
 		}
 		String nested = "{\"$each\":\"vulnerabilities\",\"$item\":{\"$each\":\"vulnerabilities\",\"$item\":{\"$each\":\"vulnerabilities\",\"$item\":1}}}";
-		String body = WebhookPayloads.render(stored(WebhookService.VULNERABILITY_FOUND, nested), WebhookEvent.of(WebhookService.VULNERABILITY_FOUND, "releases", "a", details), NOW);
+		String body = WebhookPayloads.render(stored(WebhookService.VULNERABILITY_FOUND, nested), WebhookEvent.ofId(WebhookService.VULNERABILITY_FOUND, null, "a", details).at(repository("releases")), NOW);
 		assertTrue(body.length() < 3 * WebhookPayloads.MAX_REPEATED, String.valueOf(body.length()));
 	}
 	

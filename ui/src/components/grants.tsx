@@ -4,7 +4,7 @@ import {Badge, Button, errorText, Segmented, TYPE_INFO} from './ui';
 import {Select} from './Select';
 import {useAsync} from '../hooks';
 import {useSession} from '../session';
-import {ACCESS_LEVELS, type AccessLevel, PATTERN_HINTS, type Permission, type Repository, type RepositoryType, sortRepositories} from '../types';
+import {ACCESS_LEVELS, type AccessLevel, PATTERN_HINTS, type Permission, type Repository, type RepositoryType, sortRepositories, repositoryRef} from '../types';
 
 export type SubjectKind = 'user' | 'group';
 
@@ -52,15 +52,15 @@ export function GrantForm({repository, initialKind = 'user', initialSubject = ''
 	const {notify} = useSession();
 	const users = useAsync(() => api.users(), []);
 	const groups = useAsync(() => api.groups(), []);
-	const repositories = useAsync(() => (repository ? Promise.resolve([repository]) : api.repositories()), [repository?.name]);
+	const repositories = useAsync(() => (repository ? Promise.resolve([repository]) : api.repositories()), [repository?.id]);
 	const [kind, setKind] = useState<SubjectKind>(initialKind);
 	const [subject, setSubject] = useState(initialSubject);
-	const [target, setTarget] = useState(repository?.name ?? '*');
+	const [target, setTarget] = useState(repository ? repositoryRef(repository) : '*');
 	const [pattern, setPattern] = useState('');
 	const [level, setLevel] = useState<AccessLevel>('READ');
 	const [busy, setBusy] = useState(false);
 
-	const type = repositories.data?.find(entry => entry.name === target)?.type;
+	const type = repositories.data?.find(entry => repositoryRef(entry) === target)?.type;
 	const grant = async (event: FormEvent) => {
 		event.preventDefault();
 		setBusy(true);
@@ -89,7 +89,7 @@ export function GrantForm({repository, initialKind = 'user', initialSubject = ''
 				<Select label={kind === 'user' ? 'User' : 'Group'} placeholder={kind === 'user' ? 'Select user…' : 'Select group…'} value={subject} onChange={setSubject} options={subjects}/>
 				{!repository && <Select label="Repository" value={target} onChange={setTarget} options={[
 					{value: '*', label: 'All repositories (*)'},
-					...sortRepositories(repositories.data ?? []).map(entry => ({value: entry.name, label: entry.name, hint: TYPE_INFO[entry.type].label})),
+					...sortRepositories(repositories.data ?? []).map(entry => ({value: repositoryRef(entry), label: entry.name, hint: TYPE_INFO[entry.type].label})),
 				]}/>}
 				<input value={pattern} onChange={event => setPattern(event.target.value)} placeholder={type ? `Pattern, e.g. ${PATTERN_HINTS[type].example.split(', ')[0]}` : 'Pattern (optional)'}
 					   aria-label="Pattern" maxLength={256} className="input-pattern"/>

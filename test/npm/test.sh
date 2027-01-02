@@ -74,7 +74,7 @@ cd "$NPM_DIR/consumer-virtual" || return
 check "npm install resolves $PACKAGE through the virtual registry" npm --userconfig "$NPM_DIR/virtual.npmrc" --cache "$NPM_DIR/virtual-cache" --no-audit --no-fund --loglevel error install
 check_equals "package installed through the virtual registry works" "hello from test-lib 1.0.0" "$(node index.js 2>&1)"
 check_contains "lockfile references the virtual tarball" "${VIRTUAL}@lartifactory/test-lib/-/test-lib-1.0.0.tgz" "$(cat package-lock.json)"
-check_contains "cached tarball is listed in the remote registry" '"name":"@lartifactory/test-lib"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/npm-remote/packages")"
+check_contains "cached tarball is listed in the remote registry" '"name":"@lartifactory/test-lib"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/npm/npm-remote/packages")"
 cd "$NPM_DIR/package" || return
 check_fails "npm publish to the virtual registry is rejected" npm --userconfig "$NPM_DIR/virtual-ci.npmrc" --cache "$NPM_DIR/virtual-cache" --loglevel error publish --tag other
 

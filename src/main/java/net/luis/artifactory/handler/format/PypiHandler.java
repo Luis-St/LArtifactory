@@ -214,7 +214,7 @@ public class PypiHandler extends FormatHandler {
 				this.proxyProjectPage(ctx, repository, kind, principal, normalized);
 			}
 		} else if ("packages".equals(segments.getFirst()) && segments.size() == 2) {
-			FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + segments.get(1));
+			FileEntity file = this.services.artifacts().get(repository.id(), "packages/" + segments.get(1));
 			if (file == null && segments.get(1).endsWith(SIGNATURE) && this.serveSignature(ctx, access, repository, segments.get(1))) {
 				return;
 			}
@@ -251,10 +251,10 @@ public class PypiHandler extends FormatHandler {
 		SortedSet<String> names = new TreeSet<>();
 		if (kind == RepositoryClass.VIRTUAL) {
 			for (RepositoryAccess member : this.members(repository, access.principal())) {
-				this.services.packages().packageNames(member.repository().name()).stream().filter(project -> member.allows(AccessLevel.READ, project)).forEach(names::add);
+				this.services.packages().packageNames(member.repository().id()).stream().filter(project -> member.allows(AccessLevel.READ, project)).forEach(names::add);
 			}
 		} else {
-			names.addAll(this.services.packages().packageNames(repository.name()));
+			names.addAll(this.services.packages().packageNames(repository.id()));
 		}
 		List<String> projects = names.stream().filter(project -> access.allows(AccessLevel.READ, project)).toList();
 		String type = responseType(ctx);
@@ -293,11 +293,11 @@ public class PypiHandler extends FormatHandler {
 	@NonNull
 	private List<DistributionFile> localFiles(@NonNull RepositoryEntity repository, @NonNull String normalized, boolean projectLinks) throws Exception {
 		Map<String, PackageVersionEntity> versions = new HashMap<>();
-		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), normalized)) {
+		for (PackageVersionEntity version : this.services.packages().versions(repository.id(), normalized)) {
 			versions.put(version.version(), version);
 		}
 		List<DistributionFile> files = new ArrayList<>();
-		for (FileEntity file : this.servable(repository, this.services.artifacts().listByPackage(repository.name(), normalized))) {
+		for (FileEntity file : this.servable(repository, this.services.artifacts().listByPackage(repository.id(), normalized))) {
 			String fileName = fileName(file);
 			String requiresPython = Json.text(Json.parseObject(file.metadata()), "requires_python");
 			PackageVersionEntity version = file.version() == null ? null : versions.get(file.version());
@@ -571,7 +571,7 @@ public class PypiHandler extends FormatHandler {
 		}
 		switch (kind) {
 			case LOCAL -> {
-				FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + fileName);
+				FileEntity file = this.services.artifacts().get(repository.id(), "packages/" + fileName);
 				if (file == null || !normalized.equals(file.packageName())) {
 					return false;
 				}
@@ -600,7 +600,7 @@ public class PypiHandler extends FormatHandler {
 	 */
 	private boolean serveRemoteFile(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String normalized, @NonNull String fileName) throws Exception {
 		String path = "packages/" + fileName;
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null && normalized.equals(cached.packageName())) {
 			this.services.artifacts().serve(ctx, cached, "application/octet-stream");
 			return true;
@@ -651,11 +651,11 @@ public class PypiHandler extends FormatHandler {
 	//endregion
 	
 	private void projectJson(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String normalized) throws Exception {
-		List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), normalized);
+		List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), normalized);
 		if (versions.isEmpty()) {
 			throw HttpError.notFound();
 		}
-		List<FileEntity> files = this.servable(repository, this.services.artifacts().listByPackage(repository.name(), normalized));
+		List<FileEntity> files = this.servable(repository, this.services.artifacts().listByPackage(repository.id(), normalized));
 		// The highest version, not the one uploaded last (e.g. a fix for an older release)
 		PackageVersionEntity latest = versions.stream().max(Comparator.comparing(PackageVersionEntity::version, Versions.PEP440)).orElseThrow();
 		ObjectNode latestMetadata = Json.parseObject(latest.metadata());
@@ -693,7 +693,7 @@ public class PypiHandler extends FormatHandler {
 		if (canonical == null) {
 			return version;
 		}
-		for (PackageVersionEntity existing : this.services.packages().versions(repository.name(), normalized)) {
+		for (PackageVersionEntity existing : this.services.packages().versions(repository.id(), normalized)) {
 			if (sameVersion(existing.version(), canonical)) {
 				return existing.version();
 			}
@@ -747,7 +747,7 @@ public class PypiHandler extends FormatHandler {
 	 * @return true if the file has a signature
 	 */
 	private boolean serveSignature(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull RepositoryEntity repository, @NonNull String fileName) throws Exception {
-		FileEntity file = this.services.artifacts().get(repository.name(), "packages/" + fileName.substring(0, fileName.length() - SIGNATURE.length()));
+		FileEntity file = this.services.artifacts().get(repository.id(), "packages/" + fileName.substring(0, fileName.length() - SIGNATURE.length()));
 		byte[] signature = file == null ? null : signature(file);
 		if (signature == null) {
 			return false;
@@ -825,7 +825,7 @@ public class PypiHandler extends FormatHandler {
 			throw HttpError.badRequest("File name " + fileName + " does not match project " + name + " " + declaredVersion);
 		}
 		String path = "packages/" + fileName;
-		FileEntity existing = this.services.artifacts().get(repository.name(), path);
+		FileEntity existing = this.services.artifacts().get(repository.id(), path);
 		if (existing != null && !repository.allowRedeploy()) {
 			throw HttpError.conflict("File already exists: " + fileName);
 		}
@@ -871,11 +871,11 @@ public class PypiHandler extends FormatHandler {
 			
 			this.services.artifacts().transaction(work -> {
 				// Checked again inside the transaction, the file may have been uploaded since the check above
-				if (!repository.allowRedeploy() && this.services.artifacts().get(work, repository.name(), path) != null) {
+				if (!repository.allowRedeploy() && this.services.artifacts().get(work, repository.id(), path) != null) {
 					throw HttpError.conflict("File already exists: " + fileName);
 				}
-				this.services.artifacts().put(work, repository.name(), path, blob, "application/octet-stream", normalized, version, Json.write(fileMetadata), username(principal));
-				this.services.packages().upsert(work, repository.name(), normalized, version, Json.write(versionMetadata), username(principal));
+				this.services.artifacts().put(work, repository.id(), path, blob, "application/octet-stream", normalized, version, Json.write(fileMetadata), username(principal));
+				this.services.packages().upsert(work, repository.id(), normalized, version, Json.write(versionMetadata), username(principal));
 				return null;
 			});
 			return path;
@@ -895,13 +895,13 @@ public class PypiHandler extends FormatHandler {
 	 * @throws HttpError 400 if the repository requires signatures and the file has no valid one
 	 */
 	private void requireSignature(@NonNull RepositoryEntity repository, @NonNull String fileName, @NonNull StoredBlob blob, byte @Nullable [] signature) throws SqlException {
-		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return;
 		}
 		if (signature == null) {
 			throw HttpError.badRequest(fileName + " has no signature (gpg_signature, twine upload --sign), the repository requires a valid signature of a trusted key");
 		}
-		SignatureCheck.Signature result = this.services.signatures().verifyDetached(repository.name(), blob.sha256(), signature);
+		SignatureCheck.Signature result = this.services.signatures().verifyDetached(repository.id(), blob.sha256(), signature);
 		if (result.statusValue() != SignatureStatus.VALID) {
 			throw HttpError.badRequest(fileName + (result.statusValue() == SignatureStatus.UNKNOWN_KEY ? " is signed by a key the repository does not trust" + (result.keyFingerprint() == null ? "" : " (" + result.keyFingerprint() + ")")
 				: " has an invalid signature" + (result.detail() == null ? "" : ": " + result.detail())) + ", the repository requires a valid signature of a trusted key");
@@ -915,7 +915,7 @@ public class PypiHandler extends FormatHandler {
 	 * @throws HttpError 403 if the repository requires signatures and the file has no valid one
 	 */
 	private void requireServable(@NonNull RepositoryEntity repository, @NonNull FileEntity file) throws SqlException {
-		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return;
 		}
 		SignatureCheck check = this.services.signatures().checkDetached(file, signature(file), null);
@@ -930,7 +930,7 @@ public class PypiHandler extends FormatHandler {
 	 */
 	@NonNull
 	private List<FileEntity> servable(@NonNull RepositoryEntity repository, @NonNull List<FileEntity> files) throws SqlException {
-		if (files.isEmpty() || this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (files.isEmpty() || this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return files;
 		}
 		List<SignatureService.Detached> detached = new ArrayList<>();
@@ -938,7 +938,7 @@ public class PypiHandler extends FormatHandler {
 			byte[] signature = signature(file);
 			detached.add(new SignatureService.Detached(file, signature == null ? null : TrustedKey.sha256Hex(signature), () -> signature, null));
 		}
-		Map<String, SignatureCheck> checks = this.services.signatures().checkAll(repository.name(), "packages/", detached);
+		Map<String, SignatureCheck> checks = this.services.signatures().checkAll(repository.id(), "packages/", detached);
 		return files.stream().filter(file -> checks.get(file.path()) != null && checks.get(file.path()).valid()).toList();
 	}
 	
@@ -961,11 +961,11 @@ public class PypiHandler extends FormatHandler {
 	@NonNull
 	public List<FileSignature> signatures(@NonNull RepositoryAccess access, @NonNull String packageName, @NonNull String version) throws Exception {
 		RepositoryEntity repository = access.repository();
-		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF || !access.allowsVersion(AccessLevel.READ, packageName, version)) {
+		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.id()) == SignatureService.Policy.OFF || !access.allowsVersion(AccessLevel.READ, packageName, version)) {
 			return List.of();
 		}
 		List<FileSignature> result = new ArrayList<>();
-		for (FileEntity file : this.services.artifacts().listByVersion(repository.name(), packageName, version)) {
+		for (FileEntity file : this.services.artifacts().listByVersion(repository.id(), packageName, version)) {
 			result.add(new FileSignature(file.path(), this.services.signatures().checkDetached(file, signature(file), null), false));
 		}
 		result.sort(Comparator.comparing(FileSignature::path));
@@ -975,15 +975,15 @@ public class PypiHandler extends FormatHandler {
 	@Override
 	@NonNull
 	public SignatureSummary verifySignatures(@NonNull RepositoryEntity repository) throws Exception {
-		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF) {
+		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.id()) == SignatureService.Policy.OFF) {
 			return new SignatureSummary(0, 0);
 		}
 		List<SignatureService.Detached> files = new ArrayList<>();
-		for (FileEntity file : this.services.artifacts().list(repository.name(), "packages/")) {
+		for (FileEntity file : this.services.artifacts().list(repository.id(), "packages/")) {
 			byte[] signature = signature(file);
 			files.add(new SignatureService.Detached(file, signature == null ? null : TrustedKey.sha256Hex(signature), () -> signature, null));
 		}
-		Map<String, SignatureCheck> checks = this.services.signatures().checkAll(repository.name(), "packages/", files);
+		Map<String, SignatureCheck> checks = this.services.signatures().checkAll(repository.id(), "packages/", files);
 		return new SignatureSummary(checks.size(), (int) checks.values().stream().filter(SignatureCheck::valid).count());
 	}
 	
@@ -1023,7 +1023,7 @@ public class PypiHandler extends FormatHandler {
 		form.put("pyversion", wheel && parts.length >= 5 ? parts[parts.length - 3] : "source");
 		
 		String path = "packages/" + fileName;
-		FileEntity existing = this.services.artifacts().get(upload.repository().name(), path);
+		FileEntity existing = this.services.artifacts().get(upload.repository().id(), path);
 		if (existing != null && existing.sha256().equals(file.blob().sha256())) {
 			return new Upload.Result(normalize(form.get("name")), this.releaseVersion(upload.repository(), normalize(form.get("name")), form.get("version")), List.of(path), false);
 		}

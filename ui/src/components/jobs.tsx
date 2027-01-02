@@ -2,12 +2,13 @@ import {type FormEvent, type ReactNode, useEffect, useRef, useState} from 'react
 import {api} from '../api';
 import {formatDate, formatRelative} from '../format';
 import {type Async, useAsync} from '../hooks';
-import {href, useRoute} from '../router';
+import {href, useRoute, repositoryHref} from '../router';
 import {useSession} from '../session';
 import type {Job} from '../types';
 import {Icon} from './icons';
 import {Select} from './Select';
 import {Badge, Button, Card, errorText, Toggle} from './ui';
+import {repositoryRef} from '../types';
 
 /** The longest interval the server accepts, a week. */
 export const MAX_INTERVAL_MINUTES = 7 * 24 * 60;
@@ -266,7 +267,7 @@ export function JobRepositories({job, empty, limit = 8}: { job: Job; empty: stri
 	return (
 		<span className="job-repositories">
 			{job.repositories.slice(0, job.repositories.length - hidden).map(repository => (
-				<a key={repository.name} className="job-repository" href={`${href('repositories', repository.name)}?tab=settings`}>
+				<a key={repositoryRef(repository)} className="job-repository" href={`${repositoryHref(repositoryRef(repository))}?tab=settings`}>
 					<span>{repository.name}</span>
 					{repository.dryRun === true && <Badge tone="warning">dry run</Badge>}
 				</a>

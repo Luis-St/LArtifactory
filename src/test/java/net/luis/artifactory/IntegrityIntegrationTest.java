@@ -140,7 +140,7 @@ class IntegrityIntegrationTest {
 	}
 
 	private JsonNode problems(String repository) throws Exception {
-		return Json.parse(this.expect(200, "GET", "/api/repositories/" + repository + "/integrity", this.admin, null).body());
+		return Json.parse(this.expect(200, "GET", TestRepositories.path(this.client, this.base, this.admin, repository) + "/integrity", this.admin, null).body());
 	}
 
 	private static JsonNode problem(JsonNode problems, String path) {
@@ -192,7 +192,7 @@ class IntegrityIntegrationTest {
 		assertEquals(1, Json.parse(this.expect(200, "PATCH", path, this.admin, "{\"active\":true}").body()).get("payloads").size());
 		assertEquals(0, Json.parse(this.expect(200, "PATCH", path, this.admin, "{\"payloads\":[]}").body()).get("payloads").size());
 		this.expect(204, "DELETE", path, this.admin, null);
-		this.expect(204, "DELETE", "/api/repositories/hook-repo", this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/generic/hook-repo", this.admin, null);
 	}
 
 	@Test
@@ -213,14 +213,14 @@ class IntegrityIntegrationTest {
 		this.expect(201, this.sendBytes("PUT", "/generic/int-other/digest.txt", digest));
 
 		// The repository settings of the job only appear while it is enabled, and never for virtual repositories, which store nothing
-		assertFalse(keys(Json.parse(this.expect(200, "GET", "/api/repositories/int-local/settings", this.admin, null).body())).contains("jobs.integrity.enabled"));
+		assertFalse(keys(Json.parse(this.expect(200, "GET", "/api/repositories/generic/int-local/settings", this.admin, null).body())).contains("jobs.integrity.enabled"));
 		this.expect(200, "PATCH", "/api/settings", this.admin, "{\"jobs.integrity.enabled\":true}");
-		Set<String> local = keys(Json.parse(this.expect(200, "GET", "/api/repositories/int-local/settings", this.admin, null).body()));
+		Set<String> local = keys(Json.parse(this.expect(200, "GET", "/api/repositories/generic/int-local/settings", this.admin, null).body()));
 		assertTrue(local.contains("jobs.integrity.enabled"), local.toString());
 		assertFalse(local.contains("integrity.repair"), "only remote repositories repair cached files");
-		assertFalse(keys(Json.parse(this.expect(200, "GET", "/api/repositories/int-virtual/settings", this.admin, null).body())).contains("jobs.integrity.enabled"));
-		this.expect(400, "PATCH", "/api/repositories/int-virtual/settings", this.admin, "{\"jobs.integrity.enabled\":true}");
-		this.expect(200, "PATCH", "/api/repositories/int-other/settings", this.admin, "{\"jobs.integrity.enabled\":false}");
+		assertFalse(keys(Json.parse(this.expect(200, "GET", "/api/repositories/generic/int-virtual/settings", this.admin, null).body())).contains("jobs.integrity.enabled"));
+		this.expect(400, "PATCH", "/api/repositories/generic/int-virtual/settings", this.admin, "{\"jobs.integrity.enabled\":true}");
+		this.expect(200, "PATCH", "/api/repositories/generic/int-other/settings", this.admin, "{\"jobs.integrity.enabled\":false}");
 
 		// The job lists the repositories it is switched on for, without a dry run, which the integrity check does not have
 		Set<String> enabled = new HashSet<>();
@@ -284,12 +284,12 @@ class IntegrityIntegrationTest {
 
 		// Restoring the content and verifying it again resolves the problem, deleting a file removes it with its problem
 		Files.write(blob(sha256(digest)), digest);
-		JsonNode verified = Json.parse(this.expect(200, "POST", "/api/repositories/int-local/integrity/repair", this.admin, "{\"path\":\"digest.txt\",\"action\":\"verify\"}").body());
+		JsonNode verified = Json.parse(this.expect(200, "POST", "/api/repositories/generic/int-local/integrity/repair", this.admin, "{\"path\":\"digest.txt\",\"action\":\"verify\"}").body());
 		assertTrue(verified.get("problem").isNull(), verified.toString());
-		this.expect(400, "POST", "/api/repositories/int-local/integrity/repair", this.admin, "{\"path\":\"size.txt\",\"action\":\"refetch\"}");
-		this.expect(400, "POST", "/api/repositories/int-local/integrity/repair", this.admin, "{\"path\":\"size.txt\",\"action\":\"explode\"}");
-		this.expect(404, "POST", "/api/repositories/int-local/integrity/repair", this.admin, "{\"path\":\"nothing.txt\",\"action\":\"verify\"}");
-		JsonNode deleted = Json.parse(this.expect(200, "POST", "/api/repositories/int-local/integrity/repair", this.admin, "{\"path\":\"missing.txt\",\"action\":\"delete\"}").body());
+		this.expect(400, "POST", "/api/repositories/generic/int-local/integrity/repair", this.admin, "{\"path\":\"size.txt\",\"action\":\"refetch\"}");
+		this.expect(400, "POST", "/api/repositories/generic/int-local/integrity/repair", this.admin, "{\"path\":\"size.txt\",\"action\":\"explode\"}");
+		this.expect(404, "POST", "/api/repositories/generic/int-local/integrity/repair", this.admin, "{\"path\":\"nothing.txt\",\"action\":\"verify\"}");
+		JsonNode deleted = Json.parse(this.expect(200, "POST", "/api/repositories/generic/int-local/integrity/repair", this.admin, "{\"path\":\"missing.txt\",\"action\":\"delete\"}").body());
 		assertTrue(deleted.get("problem").isNull());
 		this.expect(404, "GET", "/generic/int-local/missing.txt", this.admin, null);
 		assertEquals(1, this.problems("int-local").size());
@@ -315,22 +315,22 @@ class IntegrityIntegrationTest {
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"int-versions\",\"type\":\"maven\"}");
 		this.expect(201, "PUT", "/maven/int-versions/net/example/lib/1.0/lib-1.0.jar", this.admin, "jar");
 		this.expect(201, "PUT", "/maven/int-versions/net/example/lib/1.0/lib-1.0.pom", this.admin, "<project/>");
-		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/repositories/int-versions/packages", this.admin, null).body()).size());
-		this.expect(200, "POST", "/api/repositories/int-versions/integrity/repair", this.admin, "{\"path\":\"net/example/lib/1.0/lib-1.0.jar\",\"action\":\"delete\"}");
-		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/repositories/int-versions/packages", this.admin, null).body()).size(), "the version keeps its other file");
-		this.expect(200, "POST", "/api/repositories/int-versions/integrity/repair", this.admin, "{\"path\":\"net/example/lib/1.0/lib-1.0.pom\",\"action\":\"delete\"}");
-		assertEquals(0, Json.parse(this.expect(200, "GET", "/api/repositories/int-versions/packages", this.admin, null).body()).size(), "a version without files is deleted");
+		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/repositories/maven/int-versions/packages", this.admin, null).body()).size());
+		this.expect(200, "POST", "/api/repositories/maven/int-versions/integrity/repair", this.admin, "{\"path\":\"net/example/lib/1.0/lib-1.0.jar\",\"action\":\"delete\"}");
+		assertEquals(1, Json.parse(this.expect(200, "GET", "/api/repositories/maven/int-versions/packages", this.admin, null).body()).size(), "the version keeps its other file");
+		this.expect(200, "POST", "/api/repositories/maven/int-versions/integrity/repair", this.admin, "{\"path\":\"net/example/lib/1.0/lib-1.0.pom\",\"action\":\"delete\"}");
+		assertEquals(0, Json.parse(this.expect(200, "GET", "/api/repositories/maven/int-versions/packages", this.admin, null).body()).size(), "a version without files is deleted");
 	}
 
 	@Test
 	void cachedFilesOfRemoteRepositoriesAreFetchedAgain() throws Exception {
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"int-remote\",\"type\":\"maven\",\"remote\":{\"url\":\"" + this.upstreamUrl + "/maven\",\"cacheEnabled\":true}}");
 		this.expect(200, "PATCH", "/api/settings", this.admin, "{\"jobs.integrity.enabled\":true}");
-		assertTrue(keys(Json.parse(this.expect(200, "GET", "/api/repositories/int-remote/settings", this.admin, null).body())).contains("integrity.repair"));
+		assertTrue(keys(Json.parse(this.expect(200, "GET", "/api/repositories/maven/int-remote/settings", this.admin, null).body())).contains("integrity.repair"));
 		assertArrayEquals(UPSTREAM_JAR, this.expect(200, "GET", "/maven/int-remote/" + JAR, this.admin, null).body().getBytes(StandardCharsets.UTF_8));
 
 		// Without automatic repairs the damaged cached file is reported and can be fetched again by hand
-		this.expect(200, "PATCH", "/api/repositories/int-remote/settings", this.admin, "{\"integrity.repair\":false}");
+		this.expect(200, "PATCH", "/api/repositories/maven/int-remote/settings", this.admin, "{\"integrity.repair\":false}");
 		Files.write(blob(sha256(UPSTREAM_JAR)), "THE UPSTREAM JAR".getBytes(StandardCharsets.UTF_8));
 		this.server.services().database().from(net.luis.artifactory.database.Tables.BLOB_CHECKS).delete().where(
 			net.luis.utils.io.database.Sql.isNull(net.luis.artifactory.database.Tables.BLOB_CHECK_SHA256).not()).execute();
@@ -338,12 +338,12 @@ class IntegrityIntegrationTest {
 		JsonNode problem = problem(this.problems("int-remote"), JAR);
 		assertNotNull(problem);
 		assertTrue(problem.get("refetchable").asBoolean());
-		JsonNode repaired = Json.parse(this.expect(200, "POST", "/api/repositories/int-remote/integrity/repair", this.admin, "{\"path\":\"" + JAR + "\",\"action\":\"refetch\"}").body());
+		JsonNode repaired = Json.parse(this.expect(200, "POST", "/api/repositories/maven/int-remote/integrity/repair", this.admin, "{\"path\":\"" + JAR + "\",\"action\":\"refetch\"}").body());
 		assertTrue(repaired.get("problem").isNull(), repaired.toString());
 		assertArrayEquals(UPSTREAM_JAR, Files.readAllBytes(blob(sha256(UPSTREAM_JAR))), "the blob is restored with the upstream content");
 
 		// With automatic repairs the check fetches it again as soon as it found the damage
-		this.expect(200, "PATCH", "/api/repositories/int-remote/settings", this.admin, "{\"integrity.repair\":null}");
+		this.expect(200, "PATCH", "/api/repositories/maven/int-remote/settings", this.admin, "{\"integrity.repair\":null}");
 		Files.delete(blob(sha256(UPSTREAM_JAR)));
 		this.server.services().database().from(net.luis.artifactory.database.Tables.BLOB_CHECKS).delete().where(
 			net.luis.utils.io.database.Sql.isNull(net.luis.artifactory.database.Tables.BLOB_CHECK_SHA256).not()).execute();

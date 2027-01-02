@@ -50,7 +50,7 @@ public final class AccessResolver {
 		List<RepositoryAccess.Restricted> restricted = new ArrayList<>();
 		for (GrantEntity grant : this.grants) {
 			AccessLevel level = AccessLevel.parse(grant.level());
-			if (level == null || (!grant.repository().equals(repository.name()) && !"*".equals(grant.repository()))) {
+			if (level == null || (!grant.repository().equals(repository.id()) && !"*".equals(grant.repository()))) {
 				continue;
 			}
 			if (cap != null) {

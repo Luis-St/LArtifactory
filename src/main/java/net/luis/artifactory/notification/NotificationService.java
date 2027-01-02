@@ -202,12 +202,16 @@ public class NotificationService {
 			}
 		}
 		if (!repositories.isEmpty()) {
-			List<String> readable = this.readableRepositories(principal).stream().map(RepositoryEntity::name).toList();
+			List<RepositoryEntity> readable = this.readableRepositories(principal);
+			Set<String> ids = new LinkedHashSet<>();
 			for (String repository : repositories) {
-				if (repository == null || !readable.contains(repository)) {
+				List<String> matching = repository == null ? List.of() : readable.stream().filter(entity -> entity.isReferredBy(repository)).map(RepositoryEntity::id).toList();
+				if (matching.isEmpty()) {
 					throw HttpError.badRequest("No such repository: " + repository);
 				}
+				ids.addAll(matching);
 			}
+			repositories = ids;
 		}
 		return new MailNotificationEntity(id, principal.username(), name, request.active() == null || request.active(), Json.write(events.values()),
 			all ? null : String.join(",", repositories), Boolean.TRUE.equals(request.ownChanges()), createdAt, description, types.isEmpty() ? null : String.join(",", types));
@@ -230,8 +234,8 @@ public class NotificationService {
 		List<String> repositories = notification.repositoryList();
 		List<String> types = notification.repositoryTypeList();
 		// The samples name a repository the notification is about
-		String repository = !repositories.isEmpty() ? repositories.getFirst()
-			: this.readableRepositories(principal).stream().filter(entity -> types.contains(entity.type())).map(RepositoryEntity::name).findFirst().orElse(null);
+		RepositoryEntity repository = this.readableRepositories(principal).stream().filter(entity -> repositories.isEmpty() ? types.contains(entity.type()) : repositories.contains(entity.id()))
+			.findFirst().orElse(null);
 		List<NotificationMails.Entry> entries = NotificationRule.eventsOf(notification).stream().map(NotificationEvent::event).filter(available::contains)
 			.map(event -> WebhookPayloads.sample(event, repository))
 			.map(event -> new NotificationMails.Entry(event, NotificationRule.text(event.values(), "actor"), NotificationRule.text(event.values(), "source"))).toList();
@@ -309,7 +313,7 @@ public class NotificationService {
 		}
 		Map<String, RepositoryEntity> known = new HashMap<>();
 		for (RepositoryEntity repository : this.repositories.list()) {
-			known.put(repository.name(), repository);
+			known.put(repository.id(), repository);
 		}
 		Map<String, UserSecurityEntity> addresses = this.users.allSecurity();
 		List<Pending> events;
@@ -343,22 +347,23 @@ public class NotificationService {
 	 */
 	@NonNull
 	private List<NotificationMails.Entry> entriesOf(@NonNull String username, @NonNull List<NotificationRule> rules, @NonNull List<Pending> events, @NonNull Map<String, RepositoryEntity> known) throws SqlException {
-		List<Pending> chosen = events.stream().filter(entry -> rules.stream().anyMatch(rule -> rule.matches(entry.event(), entry.actor(), known.get(entry.event().repository())))).toList();
+		List<Pending> chosen = events.stream().filter(entry -> rules.stream().anyMatch(rule -> rule.matches(entry.event(), entry.actor(), known.get(entry.event().repositoryId())))).toList();
 		UserEntity user = chosen.isEmpty() ? null : this.users.get(username);
 		if (user == null) {
 			return List.of();
 		}
 		AccessResolver resolver = this.auth.resolver(new Principal(user.username(), user.admin(), null));
 		Map<String, RepositoryAccess> access = new HashMap<>();
-		known.values().forEach(repository -> access.put(repository.name(), resolver.access(repository)));
+		known.values().forEach(repository -> access.put(repository.id(), resolver.access(repository)));
 		List<NotificationMails.Entry> entries = new ArrayList<>();
 		for (Pending entry : chosen) {
 			WebhookEvent event = entry.event();
-			if (!user.admin() && (ADMIN_EVENTS.contains(event.type()) || !NotificationRule.visible(access.get(event.repository()), event))) {
+			if (!user.admin() && (ADMIN_EVENTS.contains(event.type()) || !NotificationRule.visible(access.get(event.repositoryId()), event))) {
 				continue;
 			}
 			String source = NotificationRule.text(event.values(), "source");
-			RepositoryAccess sourceAccess = source == null ? null : access.get(source);
+			RepositoryAccess sourceAccess = source == null ? null : access.values().stream()
+				.filter(candidate -> candidate.repository().name().equals(source) && candidate.repository().type().equals(event.repositoryType())).findFirst().orElse(null);
 			// The name of the repository a version came from is only told to users that can read it
 			boolean tellSource = user.admin() || sourceAccess != null && sourceAccess.allowsAny(AccessLevel.READ);
 			entries.add(new NotificationMails.Entry(event, entry.actor(), tellSource ? source : null));

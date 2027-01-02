@@ -252,7 +252,7 @@ public class GoHandler extends FormatHandler {
 	private Listing list(@NonNull RepositoryEntity repository, @NonNull RepositoryClass kind, @Nullable Principal principal, @NonNull String module) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
-				List<PackageVersionEntity> versions = this.services.packages().versions(repository.name(), module);
+				List<PackageVersionEntity> versions = this.services.packages().versions(repository.id(), module);
 				if (versions.isEmpty()) {
 					return new Listing(null, 404);
 				}
@@ -298,7 +298,7 @@ public class GoHandler extends FormatHandler {
 		switch (kind) {
 			case LOCAL -> {
 				Map<String, String> infos = new HashMap<>();
-				for (PackageVersionEntity version : this.services.packages().versions(repository.name(), module)) {
+				for (PackageVersionEntity version : this.services.packages().versions(repository.id(), module)) {
 					infos.put(version.version(), version.metadata());
 				}
 				String latest = GoModule.latest(infos.keySet());
@@ -345,7 +345,7 @@ public class GoHandler extends FormatHandler {
 						  @NonNull String version, @NonNull String extension) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
-				FileEntity file = this.services.artifacts().get(repository.name(), filePath(module, version, extension));
+				FileEntity file = this.services.artifacts().get(repository.id(), filePath(module, version, extension));
 				if (file == null) {
 					return 404;
 				}
@@ -394,7 +394,7 @@ public class GoHandler extends FormatHandler {
 		try {
 			return URI.create(remote.url().replaceAll("/+$", "") + "/" + GoModule.escape(module) + "/" + endpoint);
 		} catch (IllegalArgumentException e) {
-			throw HttpError.of(502, "Invalid upstream url of " + remote.repository());
+			throw HttpError.of(502, "Invalid upstream url of " + this.services.repositories().reference(remote.repository()));
 		}
 	}
 
@@ -479,7 +479,7 @@ public class GoHandler extends FormatHandler {
 		if (length > GoModule.MAX_ZIP_SIZE + (ctx.isMultipartFormData() ? GoModule.MAX_GO_MOD_SIZE + BodyReader.MAX_JSON_BODY : 0)) {
 			throw HttpError.payloadTooLarge();
 		}
-		this.services.artifacts().requireQuota(repository.name(), null, length);
+		this.services.artifacts().requireQuota(repository.id(), null, length);
 
 		byte[] uploadedMod = null;
 		byte[] uploadedInfo = null;
@@ -533,7 +533,7 @@ public class GoHandler extends FormatHandler {
 			if (!stored) {
 				this.release(repository, blobs);
 			}
-			return new Published(stored, stored ? info : Json.parseObject(Objects.requireNonNull(this.services.packages().get(repository.name(), module, version)).metadata()));
+			return new Published(stored, stored ? info : Json.parseObject(Objects.requireNonNull(this.services.packages().get(repository.id(), module, version)).metadata()));
 		} catch (InvalidModuleException e) {
 			this.release(repository, blobs);
 			throw HttpError.badRequest(e.getMessage());
@@ -729,16 +729,16 @@ public class GoHandler extends FormatHandler {
 						  @NonNull StoredBlob info, @NonNull String metadata, @Nullable String createdBy) throws SqlException {
 		try {
 			return this.services.artifacts().transaction(work -> {
-				if (this.services.packages().get(work, repository.name(), module, version) != null) {
+				if (this.services.packages().get(work, repository.id(), module, version) != null) {
 					if (this.isStored(repository, module, version, zip)) {
 						return false;
 					}
 					throw HttpError.conflict("Version " + version + " of " + module + " already exists, published versions are immutable");
 				}
-				this.services.artifacts().insert(work, repository.name(), filePath(module, version, "zip"), zip, ZIP_TYPE, module, version, null, createdBy);
-				this.services.artifacts().insertCompanion(work, repository.name(), filePath(module, version, "mod"), mod, MOD_TYPE, module, version, createdBy);
-				this.services.artifacts().insertCompanion(work, repository.name(), filePath(module, version, "info"), info, INFO_TYPE, module, version, createdBy);
-				this.services.packages().create(work, repository.name(), module, version, metadata, createdBy);
+				this.services.artifacts().insert(work, repository.id(), filePath(module, version, "zip"), zip, ZIP_TYPE, module, version, null, createdBy);
+				this.services.artifacts().insertCompanion(work, repository.id(), filePath(module, version, "mod"), mod, MOD_TYPE, module, version, createdBy);
+				this.services.artifacts().insertCompanion(work, repository.id(), filePath(module, version, "info"), info, INFO_TYPE, module, version, createdBy);
+				this.services.packages().create(work, repository.id(), module, version, metadata, createdBy);
 				return true;
 			});
 		} catch (SqlException e) {
@@ -754,7 +754,7 @@ public class GoHandler extends FormatHandler {
 	}
 
 	private boolean isStored(@NonNull RepositoryEntity repository, @NonNull String module, @NonNull String version, @NonNull StoredBlob zip) throws SqlException {
-		FileEntity existing = this.services.artifacts().get(repository.name(), filePath(module, version, "zip"));
+		FileEntity existing = this.services.artifacts().get(repository.id(), filePath(module, version, "zip"));
 		return existing != null && existing.sha256().equals(zip.sha256());
 	}
 
@@ -770,8 +770,8 @@ public class GoHandler extends FormatHandler {
 	private void delete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String module, @NonNull String version) throws Exception {
 		this.authorize(ctx, repository, AccessLevel.DELETE, module);
 		boolean deleted = this.services.artifacts().transaction(work -> {
-			boolean removed = this.services.packages().delete(work, repository.name(), module, version);
-			removed |= this.services.artifacts().deleteVersion(work, repository.name(), module, version) > 0;
+			boolean removed = this.services.packages().delete(work, repository.id(), module, version);
+			removed |= this.services.artifacts().deleteVersion(work, repository.id(), module, version) > 0;
 			return removed;
 		});
 		if (!deleted) {

@@ -86,7 +86,7 @@ cp "$NUGET_DIR/consumer/Consumer.csproj" "$NUGET_DIR/consumer/Program.cs" "$NUGE
 sed "s#$SOURCE#$VIRTUAL_SOURCE#" "$NUGET_DIR/consumer/nuget.config" > "$NUGET_DIR/consumer-virtual/nuget.config"
 cd "$NUGET_DIR/consumer-virtual" || return
 check_equals "dotnet run restores 1.1.0 through the virtual feed" "hello from TestLib 1.1.0" "$(NUGET_PACKAGES="$NUGET_DIR/virtual-packages" dotnet run -p:TestLibVersion=1.1.0 2>&1 | tail -n 1)"
-check_contains "cached package is listed in the remote feed" '"name":"lartifactory.testlib"' "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/nuget-remote/packages")"
+check_contains "cached package is listed in the remote feed" '"name":"lartifactory.testlib"' "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/nuget/nuget-remote/packages")"
 check_status "push to the virtual feed is rejected" 405 -X PUT -H "X-NuGet-ApiKey: $CI_TOKEN" --data-binary "@$NUGET_DIR/out/LArtifactory.TestLib.1.0.0.nupkg" "$ARTIFACTORY_URL/nuget/nuget-virtual/v3/package"
 
 # Unlist
@@ -98,7 +98,7 @@ check_contains "unlisted version can still be restored" "1.1.0" "$(curl -sS "${A
 check_status "relist 1.1.0" 200 -X POST -H "X-NuGet-ApiKey: $CI_TOKEN" "$FEED/v3/package/LArtifactory.TestLib/1.1.0"
 check_equals "search shows 1.1.0 again" "1.1.0" "$(json_get "$(curl -sS "${AUTH[@]}" "$FEED/v3/query?q=testlib")" "data['data'][0]['version']")"
 
-PACKAGES="$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/nuget-local/packages")"
+PACKAGES="$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/nuget/nuget-local/packages")"
 check_contains "package api lists the package" '"name":"lartifactory.testlib"' "$PACKAGES"
 
 cd "$TEST_DIR" || return

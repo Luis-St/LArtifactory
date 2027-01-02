@@ -42,6 +42,15 @@ export function href(...segments: string[]): string {
 	return '#/' + segments.map(encodeURIComponent).join('/');
 }
 
+/**
+ * A page of a repository.
+ *
+ * @param repository The reference of the repository, type/name
+ */
+export function repositoryHref(repository: string, ...segments: string[]): string {
+	return href('repositories', ...repository.split('/'), ...segments);
+}
+
 export function navigate(target: string): void {
 	window.location.hash = target.startsWith('#') ? target.substring(1) : target;
 }
@@ -50,5 +59,5 @@ export function navigate(target: string): void {
  * The page of one version of a package.
  */
 export function versionHref(repository: string, pkg: string, version: string): string {
-	return href('repositories', repository, 'packages', pkg, 'versions', version);
+	return repositoryHref(repository, 'packages', pkg, 'versions', version);
 }

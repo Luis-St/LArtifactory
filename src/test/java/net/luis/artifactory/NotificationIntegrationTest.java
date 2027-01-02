@@ -154,7 +154,7 @@ class NotificationIntegrationTest {
 		
 		this.expect(204, "POST", path + "/test", "reader", null);
 		assertTrue(this.mailsOf("reader").contains("This is a test"), this.mailsOf("reader"));
-		assertTrue(this.mailsOf("reader").contains("promoted to files"), "a repository of the type");
+		assertTrue(this.mailsOf("reader").contains("promoted to generic/files"), "a repository of the type");
 		this.expect(429, "POST", path + "/test", "reader", null);
 		this.expect(204, "DELETE", path, "reader", null);
 		this.expect(404, "GET", path, "reader", null);
@@ -178,14 +178,14 @@ class NotificationIntegrationTest {
 		this.expect(201, "POST", "/api/repositories", "admin", "{\"name\":\"fresh-npm\",\"type\":\"npm\"}");
 		this.expect(201, "POST", "/api/repositories", "admin", "{\"name\":\"fresh\",\"type\":\"generic\"}");
 		// The admin gets the last event, the mails of the others belong to the same or an earlier run
-		this.await(() -> this.mailsOf("admin").contains("Repository fresh created"));
+		this.await(() -> this.mailsOf("admin").contains("Repository generic/fresh created"));
 		this.await(() -> this.mailsOf("reader").contains("closed/second.txt") && this.mailsOf("partial").contains("open/own.txt"));
 		String reader = this.mailsOf("reader");
 		assertTrue(reader.contains("open/first.txt\n  by admin"), reader);
 		assertEquals(reader.indexOf("open/first.txt"), reader.lastIndexOf("open/first.txt"), "an event two notifications react to is listed once");
 		assertFalse(reader.contains("third.txt"), "no access to the repository");
 		assertFalse(reader.contains("own.txt"), "own changes are left out");
-		assertTrue(this.mailsOf("partial").contains("Artifact deleted from files"), this.mailsOf("partial"));
+		assertTrue(this.mailsOf("partial").contains("Artifact deleted from generic/files"), this.mailsOf("partial"));
 		assertFalse(this.mailsOf("partial").contains("second.txt"), "the grant does not cover the path");
 		assertTrue(this.mailsOf("admin").contains("third.txt"), "own changes are included");
 		assertFalse(this.mailsOf("admin").contains("first.txt"), "the notification without a limit is disabled");
@@ -207,7 +207,7 @@ class NotificationIntegrationTest {
 		this.expect(201, "POST", SETTINGS, "admin", body("Generic", "\"events\":[{\"event\":\"artifact.published\"}],\"repositoryTypes\":[\"generic\"],\"ownChanges\":true"));
 		this.expect(201, "POST", "/api/repositories", "admin", "{\"name\":\"later\",\"type\":\"generic\"}");
 		this.expect(201, "PUT", "/generic/later/new.txt", "admin", "6");
-		this.await(() -> this.mailsOf("admin").contains("published in later"));
+		this.await(() -> this.mailsOf("admin").contains("published in generic/later"));
 		
 		this.expect(204, "DELETE", "/api/users/partial", "admin", null);
 		assertNull(this.server.services().notifications().get("partial", partial), "deleted with the user");

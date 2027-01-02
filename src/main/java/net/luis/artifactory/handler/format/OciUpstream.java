@@ -181,11 +181,11 @@ final class OciUpstream {
 			String base = challenge.get("realm");
 			realm = URI.create(base + (base.contains("?") ? "&" : "?") + query);
 		} catch (IllegalArgumentException e) {
-			LOGGER.warn("Invalid token realm {} of the upstream of {}", challenge.get("realm"), remote.repository());
+			LOGGER.warn("Invalid token realm {} of the upstream of {}", challenge.get("realm"), this.services.repositories().reference(remote.repository()));
 			return null;
 		}
 		if (!UpstreamPolicy.isHttp(realm) || ("https".equalsIgnoreCase(upstream.getScheme()) && !"https".equalsIgnoreCase(realm.getScheme()))) {
-			LOGGER.warn("Not requesting the token realm {} of the upstream of {}, it is no https url", realm, remote.repository());
+			LOGGER.warn("Not requesting the token realm {} of the upstream of {}, it is no https url", realm, this.services.repositories().reference(remote.repository()));
 			return null;
 		}
 		boolean credentials = remote.username() != null && !remote.username().isBlank();
@@ -196,12 +196,12 @@ final class OciUpstream {
 		JsonNode root;
 		try (response) {
 			if (response.status() != 200) {
-				LOGGER.warn("The token realm {} of the upstream of {} answered with {}", realm.getHost(), remote.repository(), response.status());
+				LOGGER.warn("The token realm {} of the upstream of {} answered with {}", realm.getHost(), this.services.repositories().reference(remote.repository()), response.status());
 				return null;
 			}
 			root = Json.parse(response.body().readNBytes(MAX_TOKEN_RESPONSE));
 		} catch (IOException | JacksonException e) {
-			LOGGER.warn("Failed to read the token of the upstream of {}: {}", remote.repository(), e.getMessage());
+			LOGGER.warn("Failed to read the token of the upstream of {}: {}", this.services.repositories().reference(remote.repository()), e.getMessage());
 			return null;
 		}
 		String token = Json.text(root, "token");

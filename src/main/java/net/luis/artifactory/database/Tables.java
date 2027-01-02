@@ -63,7 +63,8 @@ public final class Tables {
 	public static final SqlColumn<SessionEntity, String> SESSION_TOKEN_ID = SESSIONS.column("token_id", SqlTypes.STRING.configure(SqlParameter.length(36)), SessionEntity::tokenId);
 	
 	public static final SqlTable<RepositoryEntity> REPOSITORIES = SqlTable.create(RepositoryEntity.class, "repositories");
-	public static final SqlColumn<RepositoryEntity, String> REPOSITORY_NAME = REPOSITORIES.column("name", SqlTypes.STRING.configure(SqlParameter.length(64)), RepositoryEntity::name, col -> col.primaryKey().notNull());
+	public static final SqlColumn<RepositoryEntity, String> REPOSITORY_ID = REPOSITORIES.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), RepositoryEntity::id, col -> col.primaryKey().notNull());
+	public static final SqlColumn<RepositoryEntity, String> REPOSITORY_NAME = REPOSITORIES.column("name", SqlTypes.STRING.configure(SqlParameter.length(64)), RepositoryEntity::name, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RepositoryEntity, String> REPOSITORY_TYPE = REPOSITORIES.column("type", SqlTypes.STRING.configure(SqlParameter.length(16)), RepositoryEntity::type, SqlColumnBuilder::notNull);
 	public static final SqlColumn<RepositoryEntity, String> REPOSITORY_DESCRIPTION = REPOSITORIES.column("description", SqlTypes.TEXT, RepositoryEntity::description);
 	public static final SqlColumn<RepositoryEntity, Boolean> REPOSITORY_PUBLIC_READ = REPOSITORIES.column("public_read", SqlTypes.BOOLEAN, RepositoryEntity::publicRead, SqlColumnBuilder::notNull);
@@ -159,7 +160,7 @@ public final class Tables {
 	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_ID = WEBHOOK_DELIVERIES.column("id", SqlTypes.STRING.configure(SqlParameter.length(36)), WebhookDeliveryEntity::id, col -> col.primaryKey().notNull());
 	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_WEBHOOK = WEBHOOK_DELIVERIES.column("webhook_id", SqlTypes.STRING.configure(SqlParameter.length(36)), WebhookDeliveryEntity::webhookId, SqlColumnBuilder::notNull);
 	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_EVENT = WEBHOOK_DELIVERIES.column("event", SqlTypes.STRING.configure(SqlParameter.length(64)), WebhookDeliveryEntity::event, SqlColumnBuilder::notNull);
-	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_REPOSITORY = WEBHOOK_DELIVERIES.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), WebhookDeliveryEntity::repository);
+	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_REPOSITORY = WEBHOOK_DELIVERIES.column("repository", SqlTypes.STRING.configure(SqlParameter.length(96)), WebhookDeliveryEntity::repository);
 	public static final SqlColumn<WebhookDeliveryEntity, Boolean> DELIVERY_SUCCESS = WEBHOOK_DELIVERIES.column("success", SqlTypes.BOOLEAN, WebhookDeliveryEntity::success, SqlColumnBuilder::notNull);
 	public static final SqlColumn<WebhookDeliveryEntity, Long> DELIVERY_STATUS = WEBHOOK_DELIVERIES.column("status_code", SqlTypes.LONG, WebhookDeliveryEntity::statusCode, SqlColumnBuilder::notNull);
 	public static final SqlColumn<WebhookDeliveryEntity, String> DELIVERY_ERROR = WEBHOOK_DELIVERIES.column("error", SqlTypes.TEXT, WebhookDeliveryEntity::error);
@@ -170,7 +171,7 @@ public final class Tables {
 	public static final SqlColumn<AuditEntity, Instant> AUDIT_TIMESTAMP = AUDIT_LOG.column("timestamp", SqlTypes.INSTANT.configure(SqlParameter.fractional(6)), AuditEntity::timestamp, SqlColumnBuilder::notNull);
 	public static final SqlColumn<AuditEntity, String> AUDIT_ACTOR = AUDIT_LOG.column("actor", SqlTypes.STRING.configure(SqlParameter.length(128)), AuditEntity::actor);
 	public static final SqlColumn<AuditEntity, String> AUDIT_ACTION = AUDIT_LOG.column("action", SqlTypes.STRING.configure(SqlParameter.length(64)), AuditEntity::action, SqlColumnBuilder::notNull);
-	public static final SqlColumn<AuditEntity, String> AUDIT_REPOSITORY = AUDIT_LOG.column("repository", SqlTypes.STRING.configure(SqlParameter.length(64)), AuditEntity::repository);
+	public static final SqlColumn<AuditEntity, String> AUDIT_REPOSITORY = AUDIT_LOG.column("repository", SqlTypes.STRING.configure(SqlParameter.length(96)), AuditEntity::repository);
 	public static final SqlColumn<AuditEntity, String> AUDIT_TARGET = AUDIT_LOG.column("target", SqlTypes.STRING.configure(SqlParameter.length(1024)), AuditEntity::target);
 	public static final SqlColumn<AuditEntity, String> AUDIT_IP = AUDIT_LOG.column("ip", SqlTypes.STRING.configure(SqlParameter.length(64)), AuditEntity::ip);
 	public static final SqlColumn<AuditEntity, String> AUDIT_DETAIL = AUDIT_LOG.column("detail", SqlTypes.TEXT, AuditEntity::detail);

@@ -99,7 +99,7 @@ public abstract class FormatHandler {
 	 */
 	@NonNull
 	protected RepositoryClass classOf(@NonNull RepositoryEntity repository) throws SqlException {
-		return this.services.repositories().classOf(repository.name());
+		return this.services.repositories().classOf(repository.id());
 	}
 	
 	/**
@@ -111,9 +111,9 @@ public abstract class FormatHandler {
 	protected List<RepositoryAccess> members(@NonNull RepositoryEntity repository, @Nullable Principal principal) throws SqlException {
 		AccessResolver resolver = this.services.auth().resolver(principal);
 		List<RepositoryAccess> members = new ArrayList<>();
-		for (VirtualMemberEntity member : this.services.repositories().virtualMembers(repository.name())) {
-			RepositoryEntity memberRepository = this.services.repositories().get(member.member());
-			if (memberRepository == null || !memberRepository.type().equals(repository.type()) || this.services.repositories().classOf(memberRepository.name()) == RepositoryClass.VIRTUAL) {
+		for (VirtualMemberEntity member : this.services.repositories().virtualMembers(repository.id())) {
+			RepositoryEntity memberRepository = this.services.repositories().byId(member.member());
+			if (memberRepository == null || !memberRepository.type().equals(repository.type()) || this.services.repositories().classOf(memberRepository.id()) == RepositoryClass.VIRTUAL) {
 				continue;
 			}
 			RepositoryAccess access = resolver.access(memberRepository);
@@ -139,7 +139,7 @@ public abstract class FormatHandler {
 	 */
 	@NonNull
 	protected RemoteConfigEntity remoteConfig(@NonNull RepositoryEntity repository) throws SqlException {
-		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.name());
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(repository.id());
 		if (remote == null) {
 			throw HttpError.notFound("Remote repository " + repository.name() + " has no upstream");
 		}
@@ -249,11 +249,11 @@ public abstract class FormatHandler {
 	@NonNull
 	protected PromotedVersion planPromotion(@NonNull Promotion promotion, @NonNull String packageName, @NonNull String version) throws Exception {
 		RepositoryEntity source = promotion.source().repository();
-		PackageVersionEntity entity = this.services.packages().get(source.name(), packageName, version);
+		PackageVersionEntity entity = this.services.packages().get(source.id(), packageName, version);
 		if (entity == null || !promotion.source().allowsVersion(AccessLevel.READ, packageName, version)) {
 			throw HttpError.notFound("No such version " + packageName + " " + version + " in repository " + source.name());
 		}
-		List<FileEntity> files = this.services.artifacts().listByVersion(source.name(), packageName, version);
+		List<FileEntity> files = this.services.artifacts().listByVersion(source.id(), packageName, version);
 		if (files.isEmpty()) {
 			throw HttpError.conflict("Version " + packageName + " " + version + " has no stored files in repository " + source.name() + (promotion.sourceKind() == RepositoryClass.REMOTE ? ", it is not cached" : ""));
 		}
@@ -316,7 +316,7 @@ public abstract class FormatHandler {
 			}
 			FileEntity current = this.services.artifacts().get(work, source.repository(), source.path());
 			if (current == null || !current.sha256().equals(source.sha256())) {
-				throw HttpError.conflict(source.path() + " changed in repository " + source.repository() + " while it was promoted, promote it again");
+				throw HttpError.conflict(source.path() + " changed in repository " + promotion.source().repository().name() + " while it was promoted, promote it again");
 			}
 		}
 	}
@@ -346,7 +346,7 @@ public abstract class FormatHandler {
 		boolean changed = false;
 		boolean replaced = false;
 		for (PromotedFile file : plan.files()) {
-			FileEntity existing = this.services.artifacts().get(work, target.name(), file.path());
+			FileEntity existing = this.services.artifacts().get(work, target.id(), file.path());
 			if (existing != null && existing.sha256().equals(file.blob().sha256())) {
 				continue;
 			}
@@ -354,18 +354,18 @@ public abstract class FormatHandler {
 				String subject = plan.packageName() == null ? file.path() : plan.packageName() + " " + plan.version();
 				throw HttpError.conflict(subject + " already exists in repository " + target.name() + " with other content, released versions are immutable");
 			}
-			this.services.artifacts().copy(work, target.name(), file.path(), file.blob(), file.contentType(), file.packageName(), file.version(), file.metadata(), username, existing != null);
+			this.services.artifacts().copy(work, target.id(), file.path(), file.blob(), file.contentType(), file.packageName(), file.version(), file.metadata(), username, existing != null);
 			changed = true;
 			replaced |= existing != null;
 		}
 		if (plan.packageName() != null && plan.version() != null && plan.metadata() != null) {
-			boolean created = this.services.packages().ensure(work, target.name(), plan.packageName(), plan.version(), plan.metadata(), username);
+			boolean created = this.services.packages().ensure(work, target.id(), plan.packageName(), plan.version(), plan.metadata(), username);
 			if (!created && replaced) {
-				this.services.packages().updateMetadata(work, target.name(), plan.packageName(), plan.version(), plan.metadata());
+				this.services.packages().updateMetadata(work, target.id(), plan.packageName(), plan.version(), plan.metadata());
 			}
 			// A yanked or unlisted version stays yanked, it is not resolved by new builds in the target either
 			if (created && plan.entity() != null && plan.entity().yanked()) {
-				this.services.packages().setYanked(work, target.name(), plan.packageName(), plan.version(), true);
+				this.services.packages().setYanked(work, target.id(), plan.packageName(), plan.version(), true);
 			}
 			changed |= created;
 		}
@@ -385,7 +385,7 @@ public abstract class FormatHandler {
 	 * Deletes a moved version from the source, its files, the version and the tags that point to it.<br>
 	 */
 	protected void removePromoted(@NonNull UnitOfWork work, @NonNull Promotion promotion, @NonNull PromotedVersion plan) throws SqlException {
-		String source = promotion.source().repository().name();
+		String source = promotion.source().repository().id();
 		String packageName = Objects.requireNonNull(plan.packageName());
 		String version = Objects.requireNonNull(plan.version());
 		this.services.packages().delete(work, source, packageName, version);

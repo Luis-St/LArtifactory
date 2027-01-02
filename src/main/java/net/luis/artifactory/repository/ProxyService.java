@@ -11,6 +11,7 @@ import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.function.UnaryOperator;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.zip.GZIPInputStream;
@@ -41,17 +42,20 @@ public class ProxyService {
 	
 	private final HttpClient httpClient;
 	private final long maxBytes;
+	private final UnaryOperator<String> names;
 	
 	public ProxyService(long maxBytes) {
-		this(maxBytes, null);
+		this(maxBytes, null, UnaryOperator.identity());
 	}
 	
 	/**
 	 * @param upstreamProxy The http proxy of the upstream requests, null to connect directly.
 	 * The proxy of the JVM ({@code https.proxyHost}) is never used: a proxy resolves the host itself, so the {@link UpstreamPolicy} could not pin the checked addresses
 	 * and a configured proxy has to refuse internal addresses on its own
+	 * @param names Returns the readable form of a repository id for the log
 	 */
-	public ProxyService(long maxBytes, @Nullable InetSocketAddress upstreamProxy) {
+	public ProxyService(long maxBytes, @Nullable InetSocketAddress upstreamProxy, @NonNull UnaryOperator<String> names) {
+		this.names = Objects.requireNonNull(names, "Names must not be null");
 		this.maxBytes = maxBytes;
 		// Redirects are followed by hand, so every hop is checked against the upstream policy and the credentials stay with the upstream
 		this.httpClient = HttpClient.newBuilder()
@@ -156,7 +160,7 @@ public class ProxyService {
 		try {
 			for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
 				if (!UpstreamPolicy.allows(upstream, current)) {
-					LOGGER.warn("Not requesting {} for repository {}, the host is not allowed for the upstream {}", current, remote.repository(), remote.url());
+					LOGGER.warn("Not requesting {} for repository {}, the host is not allowed for the upstream {}", current, this.names.apply(remote.repository()), remote.url());
 					return null;
 				}
 				HttpResponse<InputStream> response = this.httpClient.send(this.request(remote, upstream, uri, current, method, headers, authorization), HttpResponse.BodyHandlers.ofInputStream());
@@ -181,13 +185,13 @@ public class ProxyService {
 				}
 				return this.response(remote, current, response);
 			}
-			LOGGER.warn("Too many redirects for {} of repository {}", uri, remote.repository());
+			LOGGER.warn("Too many redirects for {} of repository {}", uri, this.names.apply(remote.repository()));
 			return null;
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			return null;
 		} catch (Exception e) {
-			LOGGER.warn("Failed to fetch {} from upstream of {} ({})", current, remote.repository(), remote.url(), e);
+			LOGGER.warn("Failed to fetch {} from upstream of {} ({})", current, this.names.apply(remote.repository()), remote.url(), e);
 			return null;
 		}
 	}
@@ -224,7 +228,7 @@ public class ProxyService {
 		long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
 		if (length > this.maxBytes) {
 			response.body().close();
-			LOGGER.warn("Upstream artifact {} from {} exceeds the max size ({} > {})", uri, remote.repository(), length, this.maxBytes);
+			LOGGER.warn("Upstream artifact {} from {} exceeds the max size ({} > {})", uri, this.names.apply(remote.repository()), length, this.maxBytes);
 			return null;
 		}
 		String encoding = response.headers().firstValue("Content-Encoding").orElse("identity").strip().toLowerCase(Locale.ROOT);
@@ -235,7 +239,7 @@ public class ProxyService {
 			length = -1;
 		} else if (!"identity".equals(encoding)) {
 			body.close();
-			LOGGER.warn("Upstream {} of {} answered with the unsupported content encoding {}", uri, remote.repository(), encoding);
+			LOGGER.warn("Upstream {} of {} answered with the unsupported content encoding {}", uri, this.names.apply(remote.repository()), encoding);
 			return null;
 		}
 		String contentType = response.headers().firstValue("Content-Type").orElse(null);

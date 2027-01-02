@@ -66,7 +66,7 @@ if command -v gpg > /dev/null; then
 fi
 curl -sS -u "lat-ci:$CI_TOKEN" -o "$DEB_DIR/downloaded.deb" "$REPO_URL/pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_amd64.deb"
 check "downloaded package matches uploaded package" cmp "$DEB_DIR/lat-test-app_2.0.0-1_amd64.deb" "$DEB_DIR/downloaded.deb"
-check_contains "package api lists the package" '"lat-test-app"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian-local/packages")"
+check_contains "package api lists the package" '"lat-test-app"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian/debian-local/packages")"
 
 # Packages dpkg can not install are rejected with 400 instead of failing with 500 or being accepted
 head -c 200 "$DEB_DIR/lat-test-lib_1.0.0-1_all.deb" > "$DEB_DIR/truncated.deb"
@@ -101,7 +101,7 @@ check_status "the arm64 index is served by hash" 200 -u "lat-reader:$READER_TOKE
 
 # A repository with architecture independent packages only
 INDEP_URL="$ARTIFACTORY_URL/debian/debian-indep"
-api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/debian-indep"
+api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/debian/debian-indep"
 check_status "create debian repository debian-indep" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
 	-X POST "$ARTIFACTORY_URL/api/repositories" -d '{"name":"debian-indep","type":"debian"}'
 build_deb lat-test-indep 1.0-1 all
@@ -144,7 +144,7 @@ check_contains "remote index lists the packages of the upstream" "lat-test-app" 
 check_contains "virtual index lists the packages of the remote member" "Filename: pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_amd64.deb" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$VIRTUAL_URL/dists/stable/main/binary-amd64/Packages")"
 curl -sS -u "lat-reader:$READER_TOKEN" -o "$DEB_DIR/downloaded-virtual.deb" "$VIRTUAL_URL/pool/stable/main/l/lat-test-app/lat-test-app_2.0.0-1_amd64.deb"
 check "package downloaded through the virtual repository matches the uploaded package" cmp "$DEB_DIR/lat-test-app_2.0.0-1_amd64.deb" "$DEB_DIR/downloaded-virtual.deb"
-check_contains "downloaded package is cached in the remote repository" '"lat-test-app"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian-remote/packages")"
+check_contains "downloaded package is cached in the remote repository" '"lat-test-app"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian/debian-remote/packages")"
 check_status "upload to the virtual repository is rejected" 405 -u "lat-ci:$CI_TOKEN" -T "$DEB_DIR/lat-test-lib_1.0.0-1_all.deb" "$VIRTUAL_URL/pool/stable/main/"
 if [[ -n "$APT_CONTAINER" ]]; then
 	cat > "$DEB_DIR/virtual.sh" <<-EOF
@@ -163,21 +163,21 @@ check_status "admin deletes a package file" 204 -H "Authorization: Bearer $ADMIN
 check_not_contains "deleted package is removed from the index" "_arm64.deb" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$REPO_URL/dists/stable/main/binary-arm64/Packages")"
 check_status "InRelease is modified since its date after a delete" 200 -u "lat-reader:$READER_TOKEN" -H "If-Modified-Since: $LAST_MODIFIED" "$REPO_URL/dists/stable/InRelease"
 check_status "the previous arm64 index is still served by hash" 200 -u "lat-reader:$READER_TOKEN" "$OLD_BY_HASH"
-check_status "admin deletes the newest library version with the management api" 204 -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "$ARTIFACTORY_URL/api/repositories/debian-local/packages?package=lat-test-lib&version=1.1.0-1"
+check_status "admin deletes the newest library version with the management api" 204 -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "$ARTIFACTORY_URL/api/repositories/debian/debian-local/packages?package=lat-test-lib&version=1.1.0-1"
 if [[ -n "$APT_CONTAINER" ]]; then
 	check "apt sees the deleted version after an update" \
 		docker exec "$APT_CONTAINER" bash -c 'apt-get -o Acquire::http::Proxy=false update && apt-cache madison lat-test-lib | tee /dev/stderr | grep -q "1.0.0-1 | http" && ! apt-cache madison lat-test-lib | grep -q "1.1.0-1 | http"'
 	docker stop "$APT_CONTAINER" > /dev/null
 fi
-check_status "admin deletes a package version with the management api" 204 -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "$ARTIFACTORY_URL/api/repositories/debian-local/packages?package=lat-test-lib&version=1.0.0-1"
+check_status "admin deletes a package version with the management api" 204 -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "$ARTIFACTORY_URL/api/repositories/debian/debian-local/packages?package=lat-test-lib&version=1.0.0-1"
 check_status "a distribution without packages is gone" 404 -u "lat-reader:$READER_TOKEN" "$REPO_URL/dists/testing/InRelease"
 
 # A redeploy of a version with an epoch replaces the file of the version without epoch, and that version with it
-check_status "admin allows redeploys" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH -d '{"allowRedeploy":true}' "$ARTIFACTORY_URL/api/repositories/debian-local"
+check_status "admin allows redeploys" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH -d '{"allowRedeploy":true}' "$ARTIFACTORY_URL/api/repositories/debian/debian-local"
 build_deb lat-test-epoch 1.0 amd64
 build_deb lat-test-epoch 1:1.0 amd64
 check_status "upload a version without epoch" 201 -u "lat-ci:$CI_TOKEN" -T "$DEB_DIR/lat-test-epoch_1.0_amd64.deb" "$REPO_URL/pool/stable/main/"
 check_status "redeploy the same file name with an epoch" 201 -u "lat-ci:$CI_TOKEN" -T "$DEB_DIR/lat-test-epoch_1:1.0_amd64.deb" "$REPO_URL/pool/stable/main/"
-EPOCH_PACKAGE="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian-local/packages/lat-test-epoch")"
+EPOCH_PACKAGE="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/debian/debian-local/packages/lat-test-epoch")"
 check_contains "the package lists the version with epoch" '"1:1.0"' "$EPOCH_PACKAGE"
 check_not_contains "the replaced version without epoch is gone" '"version":"1.0"' "$EPOCH_PACKAGE"

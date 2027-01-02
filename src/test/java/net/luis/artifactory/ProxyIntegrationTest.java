@@ -230,10 +230,10 @@ class ProxyIntegrationTest {
 		assertEquals(404, this.send("GET", "/npm/npm-remote/@team/uplib/-/uplib-9.0.0.tgz", this.admin, null).statusCode(), "a tarball the packument does not link");
 
 		// The cached tarball is a version of the remote registry and can be deleted
-		JsonNode listed = Json.parse(this.expect(200, "GET", "/api/repositories/npm-remote/packages", this.admin, null).body());
+		JsonNode listed = Json.parse(this.expect(200, "GET", "/api/repositories/npm/npm-remote/packages", this.admin, null).body());
 		assertEquals("@team/uplib", listed.get(0).get("name").asString());
 		assertEquals("1.0.0", listed.get(0).get("versions").get(0).get("version").asString());
-		this.expect(204, "DELETE", "/api/repositories/npm-remote/packages?package=@team/uplib&version=1.0.0", this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/npm/npm-remote/packages?package=@team/uplib&version=1.0.0", this.admin, null);
 		assertEquals(30, this.sendBytes("GET", "/npm/npm-remote/@team/uplib/-/uplib-1.0.0.tgz", this.admin).body().length, "a deleted cached tarball is fetched again");
 
 		// Remote and virtual registries are read only, signing in still works
@@ -253,7 +253,7 @@ class ProxyIntegrationTest {
 		assertEquals("shared", search.get("objects").get(0).get("package").get("name").asString());
 
 		// Stale fallback: the upstream rejects the credentials, the stored packument is served
-		this.expect(200, "PATCH", "/api/repositories/npm-remote", this.admin, "{\"remote\":{\"url\":\"" + this.base + "/npm/npm-up\",\"password\":\"wrong-password\"}}");
+		this.expect(200, "PATCH", "/api/repositories/npm/npm-remote", this.admin, "{\"remote\":{\"url\":\"" + this.base + "/npm/npm-up\",\"password\":\"wrong-password\"}}");
 		assertEquals(200, this.send("GET", "/npm/npm-remote/@team%2fuplib", this.admin, null).statusCode(), "the stale packument is served");
 	}
 
@@ -309,7 +309,7 @@ class ProxyIntegrationTest {
 		assertFalse(fileRequests.isEmpty());
 		assertTrue(fileRequests.stream().allMatch(request -> request.host().startsWith("127.0.0.1") && request.authorization() == null), "another host never gets the credentials");
 
-		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/pypi-remote/packages", this.admin, null).body());
+		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/pypi/pypi-remote/packages", this.admin, null).body());
 		assertEquals("demo-pkg", packages.get(0).get("name").asString());
 		assertTrue(this.expect(200, "GET", "/pypi/pypi-remote/simple/", this.admin, null).body().contains("demo-pkg/"), "the project list lists cached projects");
 		assertEquals(405, this.send("POST", "/pypi/pypi-remote/", this.admin, "{}").statusCode());
@@ -384,7 +384,7 @@ class ProxyIntegrationTest {
 		}
 		assertTrue(left.sent().await(20, TimeUnit.SECONDS));
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-		while (!this.expect(200, "GET", "/api/repositories/pypi-stream/files", this.admin, null).body().contains("left-1.0-py3-none-any.whl") && System.nanoTime() < deadline) {
+		while (!this.expect(200, "GET", "/api/repositories/pypi/pypi-stream/files", this.admin, null).body().contains("left-1.0-py3-none-any.whl") && System.nanoTime() < deadline) {
 			Thread.sleep(50);
 		}
 		assertArrayEquals(wheel, this.sendBytes("GET", "/pypi/pypi-stream/packages/stream-pkg/left-1.0-py3-none-any.whl", this.admin).body());
@@ -441,7 +441,7 @@ class ProxyIntegrationTest {
 		assertEquals(404, this.send("GET", "/nuget/nuget-remote/v3-flatcontainer/demo.lib/3.0.0/demo.lib.3.0.0.nupkg", this.admin, null).statusCode(), "a version the flat container does not list");
 		JsonNode search = Json.parse(this.expect(200, "GET", "/nuget/nuget-remote/v3/query?q=demo", this.admin, null).body());
 		assertEquals(feed + "/v3/registration/demo.lib/index.json", search.get("data").get(0).get("registration").asString());
-		JsonNode cached = Json.parse(this.expect(200, "GET", "/api/repositories/nuget-remote/packages/demo.lib", this.admin, null).body());
+		JsonNode cached = Json.parse(this.expect(200, "GET", "/api/repositories/nuget/nuget-remote/packages/demo.lib", this.admin, null).body());
 		assertEquals("1.0.0", cached.get("versions").get(0).get("version").asString());
 		assertEquals(405, this.sendBytes("PUT", "/nuget/nuget-remote/v3/package", this.admin, package1).statusCode());
 
@@ -473,7 +473,7 @@ class ProxyIntegrationTest {
 		this.serve("/dl/demo-crate/0.2.0/" + "0".repeat(64) + ".crate", "application/octet-stream", crate);
 		this.serve("/cargo-api/api/v1/crates", "application/json", "{\"crates\":[{\"name\":\"demo-crate\",\"max_version\":\"0.2.0\",\"description\":\"demo\"},{\"name\":\"other\",\"max_version\":\"1.0.0\"}],\"meta\":{\"total\":2}}");
 		this.expect(201, "POST", "/api/repositories", this.admin, "{\"name\":\"cargo-remote\",\"type\":\"cargo\",\"remote\":{\"url\":\"sparse+" + this.upstreamUrl + "/cargo\",\"cacheEnabled\":true}}");
-		assertEquals(this.upstreamUrl + "/cargo", Json.parse(this.expect(200, "GET", "/api/repositories/cargo-remote", this.admin, null).body()).get("remote").get("url").asString(), "the sparse+ prefix is dropped");
+		assertEquals(this.upstreamUrl + "/cargo", Json.parse(this.expect(200, "GET", "/api/repositories/cargo/cargo-remote", this.admin, null).body()).get("remote").get("url").asString(), "the sparse+ prefix is dropped");
 
 		JsonNode config = Json.parse(this.expect(200, "GET", "/cargo/cargo-remote/index/config.json", this.admin, null).body());
 		assertEquals(this.base + "/cargo/cargo-remote/api/v1/crates", config.get("dl").asString());

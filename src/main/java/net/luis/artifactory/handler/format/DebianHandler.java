@@ -278,7 +278,7 @@ public class DebianHandler extends FormatHandler {
 	private boolean servePool(@NonNull Context ctx, @NonNull RepositoryAccess access, @NonNull RepositoryClass kind, @NonNull String path) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
-				FileEntity file = this.services.artifacts().get(access.repository().name(), path);
+				FileEntity file = this.services.artifacts().get(access.repository().id(), path);
 				if (file == null || !access.allows(AccessLevel.READ, file.packageName())) {
 					return false;
 				}
@@ -389,8 +389,8 @@ public class DebianHandler extends FormatHandler {
 	@Nullable
 	private Snapshot snapshot(@NonNull RepositoryEntity repository, @NonNull String distribution) throws Exception {
 		String prefix = "pool/" + distribution + "/";
-		String key = repository.name() + "\0" + distribution;
-		List<FileState> states = this.services.artifacts().states(repository.name(), prefix);
+		String key = repository.id() + "\0" + distribution;
+		List<FileState> states = this.services.artifacts().states(repository.id(), prefix);
 		if (states.isEmpty()) {
 			this.snapshots.remove(key);
 			this.locks.remove(key);
@@ -402,7 +402,7 @@ public class DebianHandler extends FormatHandler {
 		}
 		synchronized (this.locks.computeIfAbsent(key, _ -> new Object())) {
 			// Read again inside the lock, so a request that saw an older state can not replace newer indexes with older ones
-			List<FileEntity> files = this.services.artifacts().list(repository.name(), prefix);
+			List<FileEntity> files = this.services.artifacts().list(repository.id(), prefix);
 			if (files.isEmpty()) {
 				this.snapshots.remove(key);
 				return null;
@@ -448,15 +448,15 @@ public class DebianHandler extends FormatHandler {
 	 * Drops the indexes of repositories that were deleted, requests to them never reach this handler again.<br>
 	 */
 	private void pruneDeletedRepositories() throws SqlException {
-		Set<String> names = new HashSet<>();
+		Set<String> ids = new HashSet<>();
 		for (String key : this.snapshots.keySet()) {
-			names.add(key.substring(0, key.indexOf('\0')));
+			ids.add(key.substring(0, key.indexOf('\0')));
 		}
-		for (String name : names) {
-			if (this.services.repositories().get(name) == null) {
-				this.snapshots.keySet().removeIf(key -> key.startsWith(name + "\0"));
-				this.locks.keySet().removeIf(key -> key.startsWith(name + "\0"));
-				REPOSITORY_LOCKS.remove(name);
+		for (String id : ids) {
+			if (this.services.repositories().byId(id) == null) {
+				this.snapshots.keySet().removeIf(key -> key.startsWith(id + "\0"));
+				this.locks.keySet().removeIf(key -> key.startsWith(id + "\0"));
+				REPOSITORY_LOCKS.remove(id);
 			}
 		}
 	}
@@ -483,7 +483,7 @@ public class DebianHandler extends FormatHandler {
 			try {
 				entry = packagesEntry(control, file);
 			} catch (InvalidPackageException e) {
-				LOGGER.warn("Skipping {} of repository {} in the Debian index: {}", file.path(), repository.name(), e.getMessage());
+				LOGGER.warn("Skipping {} of repository {} in the Debian index: {}", file.path(), repository.reference(), e.getMessage());
 				continue;
 			}
 			entries.computeIfAbsent(component, _ -> new TreeMap<>());
@@ -582,13 +582,13 @@ public class DebianHandler extends FormatHandler {
 			MemberIndex index = this.memberIndex(member.repository(), distribution);
 			if (index != null) {
 				members.add(index);
-				state.append(member.repository().name()).append('\0').append(index.state()).append('\n');
+				state.append(member.repository().id()).append('\0').append(index.state()).append('\n');
 			}
 		}
 		if (members.isEmpty()) {
 			throw HttpError.notFound("No such distribution: " + distribution);
 		}
-		String key = repository.name() + "\0" + distribution + "\0" + String.join(",", members.stream().map(member -> member.repository().name()).toList());
+		String key = repository.id() + "\0" + distribution + "\0" + String.join(",", members.stream().map(member -> member.repository().id()).toList());
 		String fingerprint = hex("SHA-256", state.toString().getBytes(StandardCharsets.UTF_8));
 		Snapshot current = this.snapshots.get(key);
 		if (current == null || !current.fingerprint().equals(fingerprint)) {
@@ -618,7 +618,7 @@ public class DebianHandler extends FormatHandler {
 			DebianIndex.Release release = DebianIndex.parseRelease(new String(snapshot.files().get("Release"), StandardCharsets.UTF_8));
 			return new MemberIndex(member, "local:" + snapshot.fingerprint(), release, snapshot, null, null);
 		}
-		RemoteConfigEntity remote = this.services.repositories().remoteConfig(member.name());
+		RemoteConfigEntity remote = this.services.repositories().remoteConfig(member.id());
 		if (remote == null) {
 			return null;
 		}
@@ -626,7 +626,7 @@ public class DebianHandler extends FormatHandler {
 			DebianRemote.UpstreamRelease release = this.remote.release(member, remote, distribution);
 			return release == null ? null : new MemberIndex(member, "remote:" + hex("SHA-256", release.text().getBytes(StandardCharsets.UTF_8)), release.index(), null, remote, release);
 		} catch (HttpError e) {
-			LOGGER.warn("Leaving member {} out of the indexes of {}: {}", member.name(), distribution, e.getMessage());
+			LOGGER.warn("Leaving member {} out of the indexes of {}: {}", member.reference(), distribution, e.getMessage());
 			return null;
 		}
 	}
@@ -757,7 +757,7 @@ public class DebianHandler extends FormatHandler {
 				stored = this.store(repository, path, blob, packageName, version, fileMetadata(distribution, component, architecture, control), versionMetadata(control), username(principal));
 			} catch (SqlException e) {
 				// A concurrent upload of the same path committed first, identical content is not a conflict
-				FileEntity winner = SqlErrors.isUniqueViolation(e) ? this.services.artifacts().get(repository.name(), path) : null;
+				FileEntity winner = SqlErrors.isUniqueViolation(e) ? this.services.artifacts().get(repository.id(), path) : null;
 				if (winner == null || !winner.sha256().equals(blob.sha256())) {
 					throw e;
 				}
@@ -829,9 +829,9 @@ public class DebianHandler extends FormatHandler {
 	 */
 	@Override
 	public Promotion.@NonNull Result promote(@NonNull Promotion promotion) throws Exception {
-		String target = promotion.target().repository().name();
-		String source = promotion.source().repository().name();
-		// Locked in the order of the names, so two promotions in opposite directions can not wait for each other
+		String target = promotion.target().repository().id();
+		String source = promotion.source().repository().id();
+		// Locked in the order of the ids, so two promotions in opposite directions can not wait for each other
 		Object first = REPOSITORY_LOCKS.computeIfAbsent(target.compareTo(source) <= 0 ? target : source, _ -> new Object());
 		Object second = REPOSITORY_LOCKS.computeIfAbsent(target.compareTo(source) <= 0 ? source : target, _ -> new Object());
 		synchronized (first) {
@@ -856,9 +856,9 @@ public class DebianHandler extends FormatHandler {
 	 * @return false if the identical file is already stored
 	 */
 	private boolean store(@NonNull RepositoryEntity repository, @NonNull String path, @NonNull StoredBlob blob, @NonNull String packageName, @NonNull String version, @NonNull String fileMetadata, @NonNull String versionMetadata, @Nullable String createdBy) throws SqlException {
-		synchronized (REPOSITORY_LOCKS.computeIfAbsent(repository.name(), _ -> new Object())) {
+		synchronized (REPOSITORY_LOCKS.computeIfAbsent(repository.id(), _ -> new Object())) {
 			return this.services.artifacts().transaction(work -> {
-				FileEntity existing = this.services.artifacts().get(work, repository.name(), path);
+				FileEntity existing = this.services.artifacts().get(work, repository.id(), path);
 				if (existing != null && existing.sha256().equals(blob.sha256())) {
 					return false;
 				}
@@ -866,13 +866,13 @@ public class DebianHandler extends FormatHandler {
 					throw HttpError.conflict("Package already exists: " + path);
 				}
 				if (existing == null) {
-					this.services.artifacts().insert(work, repository.name(), path, blob, CONTENT_TYPE, packageName, version, fileMetadata, createdBy);
+					this.services.artifacts().insert(work, repository.id(), path, blob, CONTENT_TYPE, packageName, version, fileMetadata, createdBy);
 				} else {
-					this.services.artifacts().put(work, repository.name(), path, blob, CONTENT_TYPE, packageName, version, fileMetadata, createdBy);
+					this.services.artifacts().put(work, repository.id(), path, blob, CONTENT_TYPE, packageName, version, fileMetadata, createdBy);
 					// The epoch is not part of the file name, a redeploy of 1:1.0 replaces the file of 1.0 and that version goes with it
 					this.deleteVersionWithoutFiles(work, repository, existing);
 				}
-				this.services.packages().upsert(work, repository.name(), packageName, version, versionMetadata, createdBy);
+				this.services.packages().upsert(work, repository.id(), packageName, version, versionMetadata, createdBy);
 				return true;
 			});
 		}
@@ -882,22 +882,22 @@ public class DebianHandler extends FormatHandler {
 	 * Deletes the version of a removed file once no file of it is left, the version is shared by architectures and distributions.<br>
 	 */
 	private void deleteVersionWithoutFiles(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull FileEntity file) throws SqlException {
-		if (file.packageName() != null && file.version() != null && this.services.artifacts().listByVersion(work, repository.name(), file.packageName(), file.version()).isEmpty()) {
-			this.services.packages().delete(work, repository.name(), file.packageName(), file.version());
+		if (file.packageName() != null && file.version() != null && this.services.artifacts().listByVersion(work, repository.id(), file.packageName(), file.version()).isEmpty()) {
+			this.services.packages().delete(work, repository.id(), file.packageName(), file.version());
 		}
 	}
 	
 	private void delete(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String path) throws Exception {
 		RepositoryAccess access = this.authorizeAny(ctx, repository, AccessLevel.DELETE);
 		boolean deleted;
-		synchronized (REPOSITORY_LOCKS.computeIfAbsent(repository.name(), _ -> new Object())) {
+		synchronized (REPOSITORY_LOCKS.computeIfAbsent(repository.id(), _ -> new Object())) {
 			deleted = this.services.artifacts().transaction(work -> {
-				FileEntity file = this.services.artifacts().get(work, repository.name(), path);
+				FileEntity file = this.services.artifacts().get(work, repository.id(), path);
 				if (file == null) {
 					return false;
 				}
 				access.requireFound(AccessLevel.DELETE, file.packageName(), HttpError::notFound);
-				this.services.artifacts().delete(work, repository.name(), path);
+				this.services.artifacts().delete(work, repository.id(), path);
 				this.deleteVersionWithoutFiles(work, repository, file);
 				return true;
 			});

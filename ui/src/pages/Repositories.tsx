@@ -5,9 +5,9 @@ import {Badge, Button, Empty, ErrorBox, errorText, Field, Modal, PageHeader, Sea
 import {formatBytes, formatDate, formatNumber, formatRelative} from '../format';
 import {loadSummary} from '../inventory';
 import {useAsync} from '../hooks';
-import {href, navigate} from '../router';
+import {navigate, repositoryHref} from '../router';
 import {useSession} from '../session';
-import {canAdminister, IMMUTABLE_TYPES, MUTABLE_TAGS_HINT, parseTagPatterns, PROXYABLE_TYPES, type Repository, REPOSITORY_TYPES, type RepositoryClass, type RepositorySummary, type RepositoryType, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT, visibleTypes} from '../types';
+import {canAdminister, IMMUTABLE_TYPES, MUTABLE_TAGS_HINT, parseTagPatterns, PROXYABLE_TYPES, type Repository, REPOSITORY_TYPES, type RepositoryClass, type RepositorySummary, type RepositoryType, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT, visibleTypes, repositoryRef} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging} from '../components/paging';
@@ -92,10 +92,10 @@ export function Repositories() {
 							</thead>
 							<tbody>
 							{visible.map(repository => (
-								<tr key={repository.name} className="clickable" onClick={() => navigate(href('repositories', repository.name))}>
+								<tr key={repositoryRef(repository)} className="clickable" onClick={() => navigate(repositoryHref(repositoryRef(repository)))}>
 									<td>
 									<span className="cell-inline">
-										<a className="strong nowrap" href={href('repositories', repository.name)} onClick={event => event.stopPropagation()}>{repository.name}</a>
+										<a className="strong nowrap" href={repositoryHref(repositoryRef(repository))} onClick={event => event.stopPropagation()}>{repository.name}</a>
 										{repository.kind !== 'LOCAL' && <Badge tone="accent">{repository.kind.toLowerCase()}</Badge>}
 									</span>
 									</td>
@@ -140,12 +140,12 @@ function RepositoryCards({repositories, inventory}: { repositories: Repository[]
 	return (
 		<div className="repo-grid">
 			{repositories.map(repository => {
-				const content = inventory?.find(entry => entry.name === repository.name);
+				const content = inventory?.find(entry => entry.name === repository.name && entry.type === repository.type);
 				const size = content?.size;
 				const lastUpload = content?.lastUpload;
 				const count = repository.type === 'generic' ? content?.files : content?.packages;
 				return (
-					<a key={repository.name} className="repo-card" href={href('repositories', repository.name)} style={{'--badge': TYPE_INFO[repository.type].color} as React.CSSProperties}>
+					<a key={repositoryRef(repository)} className="repo-card" href={repositoryHref(repositoryRef(repository))} style={{'--badge': TYPE_INFO[repository.type].color} as React.CSSProperties}>
 						<div className="repo-card-head">
 							<TypeIcon type={repository.type} size={34}/>
 							<div className="repo-card-title">
@@ -222,7 +222,7 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 				members: kind === 'VIRTUAL' ? members : undefined,
 			});
 			notify(`Repository ${repository.name} created`);
-			navigate(href('repositories', repository.name) + '?tab=setup');
+			navigate(repositoryHref(repositoryRef(repository)) + '?tab=setup');
 		} catch (e) {
 			setError(errorText(e));
 			setBusy(false);
@@ -288,7 +288,7 @@ function CreateRepositoryDialog({onClose}: { onClose: () => void }) {
 							? <span className="muted small">No other {type} repositories to group yet</span>
 							: <div className="checkbox-list">
 								{candidates.map(repo => (
-									<label key={repo.name}>
+									<label key={repositoryRef(repo)}>
 										<input type="checkbox" checked={members.includes(repo.name)} onChange={() => toggleMember(repo.name)}/>
 										<span>{repo.name}</span>
 										{repo.kind === 'REMOTE' && <Badge tone="accent">remote</Badge>}

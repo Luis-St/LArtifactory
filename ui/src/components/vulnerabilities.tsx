@@ -2,12 +2,12 @@ import {type ReactNode, useEffect, useState} from 'react';
 import {api} from '../api';
 import {formatDate, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
-import {href, versionHref} from '../router';
+import {versionHref, repositoryHref} from '../router';
 import {useSession} from '../session';
-import {canAdminister, type Repository, SCANNED_TYPES, type Severity, type VulnerabilityFinding, type VulnerabilitySummary} from '../types';
+import {canAdminister, type Repository, SCANNED_TYPES, type Severity, type VulnerabilityFinding, type VulnerabilitySummary, repositoryRef} from '../types';
 import {Pagination, useServerPaging} from './paging';
 import {Select} from './Select';
-import {Badge, Button, Card, Empty, ErrorBox, errorText, SearchField, Spinner, Toggle} from './ui';
+import {Badge, Button, Card, Empty, ErrorBox, errorText, SearchField, Spinner, Toggle, TYPE_INFO} from './ui';
 
 const TONES: Record<Severity, 'danger' | 'warning' | 'neutral'> = {critical: 'danger', high: 'danger', medium: 'warning', low: 'neutral', unknown: 'neutral'};
 
@@ -62,7 +62,7 @@ function Aliases({aliases}: { aliases: string[] }) {
  */
 export function VulnerabilitiesCard({repository, packageName, version}: { repository: Repository; packageName: string; version: string }) {
 	const {principal, notify} = useSession();
-	const result = useAsync(() => api.versionVulnerabilities(repository.name, packageName, version), [repository.name, packageName, version]);
+	const result = useAsync(() => api.versionVulnerabilities(repositoryRef(repository), packageName, version), [repository.id, packageName, version]);
 	const [data, setData] = useState(result.data);
 	const [scanning, setScanning] = useState(false);
 	useEffect(() => setData(result.data), [result.data]);
@@ -83,7 +83,7 @@ export function VulnerabilitiesCard({repository, packageName, version}: { reposi
 	const scan = async () => {
 		setScanning(true);
 		try {
-			setData(await api.scanVulnerabilities(repository.name, packageName, version));
+			setData(await api.scanVulnerabilities(repositoryRef(repository), packageName, version));
 			notify('Version scanned');
 		} catch (e) {
 			notify(errorText(e), 'error');
@@ -177,7 +177,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 		const timer = setTimeout(() => setQuery(search.trim()), 250);
 		return () => clearTimeout(timer);
 	}, [search]);
-	const scope = repository?.name ?? selected;
+	const scope = repository ? repositoryRef(repository) : selected;
 	const {offset, limit, paging} = useServerPaging([scope, severity, state, query, latest]);
 	const page = useAsync(() => api.vulnerabilities({repository: scope || undefined, severity: severity || undefined, state, q: query || undefined, latest: latest || undefined}, {offset, limit}),
 		[scope, severity, state, query, latest, offset, limit]);
@@ -189,7 +189,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 				<SearchField placeholder="Filter by package, component or id…" value={search} onChange={setSearch}/>
 				{!repository && candidates.length > 0 && (
 					<Select label="Repository" value={selected} onChange={setSelected} options={[{value: '', label: 'All repositories'},
-						...candidates.map(entry => ({value: entry.name, label: entry.name, hint: entry.kind === 'VIRTUAL' ? 'virtual' : entry.kind === 'REMOTE' ? 'remote' : undefined}))]}/>
+						...candidates.map(entry => ({value: repositoryRef(entry), label: entry.name, hint: TYPE_INFO[entry.type].label + (entry.kind === 'LOCAL' ? '' : `, ${entry.kind.toLowerCase()}`)}))]}/>
 				)}
 				<Select label="Severity" value={severity} onChange={setSeverity} options={SEVERITY_FILTERS}/>
 				<Select label="State" value={state} onChange={setState} options={STATES}/>
@@ -228,12 +228,12 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 									</div>
 								</td>
 								<td className="shrink"><SeverityBadge severity={finding.severity} score={finding.score} vector={finding.vector}/></td>
-								<td className="vulnerability-package"><a className="name strong" href={href('repositories', finding.repository, 'packages', finding.packageName)}>{breakAfterColon(finding.packageName)}</a>
+								<td className="vulnerability-package"><a className="name strong" href={repositoryHref(finding.repository, 'packages', finding.packageName)}>{breakAfterColon(finding.packageName)}</a>
 									{finding.component && <div className="muted small">in {finding.component}</div>}</td>
 								<td className="nowrap"><a className="link mono small" href={versionHref(finding.repository, finding.packageName, finding.version)} title={finding.version}>{isDigest(finding.version) ? shortDigest(finding.version) : finding.version}</a></td>
 								{!repository && (
 									<td className="nowrap small">
-										<a className="link" href={href('repositories', finding.repository)}>{finding.repository}</a>
+										<a className="link" href={repositoryHref(finding.repository)}>{finding.repository}</a>
 									</td>
 								)}
 								<td className="small">{finding.summary}</td>

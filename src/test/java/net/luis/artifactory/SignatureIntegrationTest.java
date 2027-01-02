@@ -129,15 +129,15 @@ class SignatureIntegrationTest {
 	}
 
 	private void settings(String repository, String body) throws Exception {
-		this.expect(200, "PATCH", "/api/repositories/" + repository + "/settings", this.admin, body);
+		this.expect(200, "PATCH", TestRepositories.path(this.client, this.base, this.admin, repository) + "/settings", this.admin, body);
 	}
 
 	private JsonNode trust(String repository, String key) throws Exception {
-		return Json.parse(this.expect(201, "POST", "/api/repositories/" + repository + "/trusted-keys", this.admin, "{\"key\":" + json(key) + "}").body());
+		return Json.parse(this.expect(201, "POST", TestRepositories.path(this.client, this.base, this.admin, repository) + "/trusted-keys", this.admin, "{\"key\":" + json(key) + "}").body());
 	}
 
 	private JsonNode signatures(String repository, String packageName, String version) throws Exception {
-		return Json.parse(this.expect(200, "GET", "/api/repositories/" + repository + "/signatures?package=" + query(packageName) + "&version=" + query(version), this.admin, null).body());
+		return Json.parse(this.expect(200, "GET", TestRepositories.path(this.client, this.base, this.admin, repository) + "/signatures?package=" + query(packageName) + "&version=" + query(version), this.admin, null).body());
 	}
 
 	private static JsonNode file(JsonNode signatures, String path) {
@@ -159,7 +159,7 @@ class SignatureIntegrationTest {
 		this.repository("{\"name\":\"sig-plain\",\"type\":\"maven\"}");
 		this.repository("{\"name\":\"sig-pypi-scope\",\"type\":\"pypi\"}");
 		this.settings("sig-sign", "{\"signing.enabled\":true}");
-		this.expect(400, "PATCH", "/api/repositories/sig-pypi-scope/settings", this.admin, "{\"signing.enabled\":true}");
+		this.expect(400, "PATCH", "/api/repositories/pypi/sig-pypi-scope/settings", this.admin, "{\"signing.enabled\":true}");
 
 		byte[] jar = utf8("the jar");
 		this.expect(201, this.sendBytes("PUT", "/maven/sig-sign/" + JAR, this.admin, jar));
@@ -170,7 +170,7 @@ class SignatureIntegrationTest {
 		assertEquals(SignatureStatus.VALID, verified.statusValue(), verified.detail());
 		assertEquals(signature, this.expect(200, "GET", "/maven/sig-sign/" + JAR + ".asc", this.admin, null).body(), "the signature is made once and stored");
 		assertEquals(hex("SHA-1", utf8(signature)), this.expect(200, "GET", "/maven/sig-sign/" + JAR + ".asc.sha1", this.admin, null).body());
-		JsonNode key = Json.parse(this.expect(200, "GET", "/api/repositories/sig-sign/signing-key", this.admin, null).body());
+		JsonNode key = Json.parse(this.expect(200, "GET", "/api/repositories/maven/sig-sign/signing-key", this.admin, null).body());
 		assertEquals(verified.keyFingerprint(), key.get("fingerprint").asString());
 		assertEquals("public.key", key.get("path").asString());
 		assertTrue(file(this.signatures("sig-sign", "net.example:lib", "1.0.0"), JAR).get("serverSigned").asBoolean());
@@ -186,7 +186,7 @@ class SignatureIntegrationTest {
 		// A promoted version is signed by the target, the uploaded signature is promoted with it
 		this.repository("{\"name\":\"sig-sign-target\",\"type\":\"maven\"}");
 		this.settings("sig-sign-target", "{\"signing.enabled\":true}");
-		this.expect(200, "POST", "/api/repositories/sig-sign/promote", this.admin, "{\"target\":\"sig-sign-target\",\"packageName\":\"net.example:lib\",\"version\":\"1.0.0\"}");
+		this.expect(200, "POST", "/api/repositories/maven/sig-sign/promote", this.admin, "{\"target\":\"sig-sign-target\",\"packageName\":\"net.example:lib\",\"version\":\"1.0.0\"}");
 		// The promoted file is created anew, its signature is dated at the promotion and verifies with the same key
 		String promoted = this.expect(200, "GET", "/maven/sig-sign-target/" + JAR + ".asc", this.admin, null).body();
 		assertEquals(SignatureStatus.VALID, OpenPgpVerifier.verifyArtifact(new ByteArrayInputStream(jar), utf8(promoted), OpenPgpVerifier.publicKeys(publicKey)).statusValue());
@@ -196,7 +196,7 @@ class SignatureIntegrationTest {
 		this.expect(201, this.sendBytes("PUT", "/maven/sig-plain/" + JAR, this.admin, jar));
 		this.expect(404, "GET", "/maven/sig-plain/" + JAR + ".asc", this.admin, null);
 		this.expect(404, "GET", "/maven/sig-plain/public.key", this.admin, null);
-		this.expect(404, "GET", "/api/repositories/sig-plain/signing-key", this.admin, null);
+		this.expect(404, "GET", "/api/repositories/maven/sig-plain/signing-key", this.admin, null);
 		assertEquals(0, this.signatures("sig-plain", "net.example:lib", "1.0.0").get("files").size());
 	}
 
@@ -207,7 +207,7 @@ class SignatureIntegrationTest {
 		JsonNode added = this.trust("sig-require", this.alice.armoredPublicKey());
 		assertEquals(this.alice.fingerprint(), added.get(0).get("fingerprint").asString());
 		assertEquals("LArtifactory Maven artifact signing key", added.get(0).get("userIds").get(0).asString());
-		this.expect(400, "POST", "/api/repositories/sig-require/trusted-keys", this.admin, "{\"key\":" + json(this.cosignKey()) + "}");
+		this.expect(400, "POST", "/api/repositories/maven/sig-require/trusted-keys", this.admin, "{\"key\":" + json(this.cosignKey()) + "}");
 
 		// Maven deploys the artifact before its signature, the artifact is stored but only served with a valid signature
 		byte[] jar = utf8("required jar");
@@ -241,9 +241,9 @@ class SignatureIntegrationTest {
 		assertEquals("unknown-key", file(this.signatures("sig-require", "net.example:lib", "2.0.0"), otherJar).get("check").get("status").asString());
 		this.trust("sig-require", this.mallory.armoredPublicKey());
 		this.expect(200, "GET", "/maven/sig-require/" + otherJar, this.admin, null);
-		this.expect(204, "DELETE", "/api/repositories/sig-require/trusted-keys/" + this.mallory.fingerprint(), this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/maven/sig-require/trusted-keys/" + this.mallory.fingerprint(), this.admin, null);
 		this.expect(403, "GET", "/maven/sig-require/" + otherJar, this.admin, null);
-		this.expect(404, "DELETE", "/api/repositories/sig-require/trusted-keys/" + this.mallory.fingerprint(), this.admin, null);
+		this.expect(404, "DELETE", "/api/repositories/maven/sig-require/trusted-keys/" + this.mallory.fingerprint(), this.admin, null);
 		// A changed artifact does not match its signature
 		this.expect(201, this.sendBytes("PUT", "/maven/sig-require/net/example/lib/3.0.0/lib-3.0.0.jar", this.admin, other));
 		this.expect(201, this.sendBytes("PUT", "/maven/sig-require/net/example/lib/3.0.0/lib-3.0.0.jar.asc", this.admin, sign(this.alice, jar)));
@@ -263,9 +263,9 @@ class SignatureIntegrationTest {
 		// A promotion into the repository needs the signatures as well
 		this.repository("{\"name\":\"sig-staging\",\"type\":\"maven\"}");
 		this.expect(201, this.sendBytes("PUT", "/maven/sig-staging/net/example/staged/1.0.0/staged-1.0.0.jar", this.admin, uiJar));
-		this.expect(400, "POST", "/api/repositories/sig-staging/promote", this.admin, "{\"target\":\"sig-require\",\"packageName\":\"net.example:staged\",\"version\":\"1.0.0\"}");
+		this.expect(400, "POST", "/api/repositories/maven/sig-staging/promote", this.admin, "{\"target\":\"sig-require\",\"packageName\":\"net.example:staged\",\"version\":\"1.0.0\"}");
 		this.expect(201, this.sendBytes("PUT", "/maven/sig-staging/net/example/staged/1.0.0/staged-1.0.0.jar.asc", this.admin, sign(this.alice, uiJar)));
-		this.expect(200, "POST", "/api/repositories/sig-staging/promote", this.admin, "{\"target\":\"sig-require\",\"packageName\":\"net.example:staged\",\"version\":\"1.0.0\"}");
+		this.expect(200, "POST", "/api/repositories/maven/sig-staging/promote", this.admin, "{\"target\":\"sig-require\",\"packageName\":\"net.example:staged\",\"version\":\"1.0.0\"}");
 		this.expect(200, "GET", "/maven/sig-require/net/example/staged/1.0.0/staged-1.0.0.jar", this.admin, null);
 
 		// The verify policy records the result and serves every file
@@ -317,20 +317,20 @@ class SignatureIntegrationTest {
 		// A promotion of an unsigned file from a repository without policy is refused, a signed one is promoted with its signature
 		byte[] unsigned = utf8("staged unsigned");
 		this.expect(200, this.twine("sig-pypi-staging", "staged", "1.0", unsigned, null));
-		HttpResponse<String> refused = this.expect(400, "POST", "/api/repositories/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"1.0\"}");
+		HttpResponse<String> refused = this.expect(400, "POST", "/api/repositories/pypi/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"1.0\"}");
 		assertTrue(refused.body().contains("has no signature"), refused.body());
 		this.expect(404, "GET", "/pypi/sig-pypi-release/packages/staged-1.0.tar.gz", this.reader, null);
 		byte[] foreign = utf8("staged foreign");
 		this.expect(200, this.twine("sig-pypi-staging", "staged", "2.0", foreign, sign(this.mallory, foreign)));
-		this.expect(400, "POST", "/api/repositories/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"2.0\"}");
+		this.expect(400, "POST", "/api/repositories/pypi/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"2.0\"}");
 		byte[] signed = utf8("staged signed");
 		this.expect(200, this.twine("sig-pypi-staging", "staged", "3.0", signed, sign(this.alice, signed)));
-		this.expect(200, "POST", "/api/repositories/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"3.0\"}");
+		this.expect(200, "POST", "/api/repositories/pypi/sig-pypi-staging/promote", this.admin, "{\"target\":\"sig-pypi-release\",\"packageName\":\"staged\",\"version\":\"3.0\"}");
 		assertEquals("staged signed", this.expect(200, "GET", "/pypi/sig-pypi-release/packages/staged-3.0.tar.gz", this.reader, null).body());
 		assertTrue(this.expect(200, "GET", "/pypi/sig-pypi-release/simple/staged/", this.reader, null).body().contains("staged-3.0.tar.gz"));
 
 		// A file whose key was removed is refused again
-		this.expect(204, "DELETE", "/api/repositories/sig-pypi-release/trusted-keys/" + this.alice.fingerprint(), this.admin, null);
+		this.expect(204, "DELETE", "/api/repositories/pypi/sig-pypi-release/trusted-keys/" + this.alice.fingerprint(), this.admin, null);
 		this.expect(403, "GET", "/pypi/sig-pypi-release/packages/staged-3.0.tar.gz", this.reader, null);
 	}
 
@@ -400,7 +400,7 @@ class SignatureIntegrationTest {
 		JsonNode added = this.trust("sig-oci", this.cosignKey());
 		assertEquals("cosign", added.get(0).get("kind").asString());
 		String fingerprint = added.get(0).get("fingerprint").asString();
-		this.expect(400, "POST", "/api/repositories/sig-oci/trusted-keys", this.admin, "{\"key\":" + json(this.alice.armoredPublicKey()) + "}");
+		this.expect(400, "POST", "/api/repositories/oci/sig-oci/trusted-keys", this.admin, "{\"key\":" + json(this.alice.armoredPublicKey()) + "}");
 
 		// An image is pushed before cosign signs it, it is refused until the signature arrived
 		String signed = this.pushImage("sig-oci", "team/app", "1.0", "signed");
@@ -477,7 +477,7 @@ class SignatureIntegrationTest {
 		this.repository("{\"name\":\"sig-oci-target\",\"type\":\"oci\"}");
 		this.settings("sig-oci-target", "{\"signatures.policy\":\"require\"}");
 		this.trust("sig-oci-target", this.cosignKey());
-		this.expect(200, "POST", "/api/repositories/sig-oci/promote", this.admin, "{\"target\":\"sig-oci-target\",\"packageName\":\"team/app\",\"version\":\"1.0\"}");
+		this.expect(200, "POST", "/api/repositories/oci/sig-oci/promote", this.admin, "{\"target\":\"sig-oci-target\",\"packageName\":\"team/app\",\"version\":\"1.0\"}");
 		assertEquals(200, this.pull("sig-oci-target", "team/app", "1.0"));
 	}
 	@Test
@@ -562,7 +562,7 @@ class SignatureIntegrationTest {
 	}
 
 	private HttpResponse<String> upload(String repository, Map<String, String> fields, List<Part> files) throws IOException, InterruptedException {
-		return this.multipart("/api/repositories/" + repository + "/upload", fields, files);
+		return this.multipart(TestRepositories.path(this.client, this.base, this.admin, repository) + "/upload", fields, files);
 	}
 
 	private HttpResponse<String> twine(String fileName, byte[] content, byte[] signature) throws IOException, InterruptedException {

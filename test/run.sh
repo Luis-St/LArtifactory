@@ -27,11 +27,11 @@ check_status "admin credentials are valid" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" 
 declare -A REPOS=([generic]=generic-local [maven]=maven-releases [pypi]=pypi-local [npm]=npm-local [nuget]=nuget-local [cargo]=cargo-local [go]=go-local [oci]=oci-local [debian]=debian-local)
 for type in "${TYPES[@]}"; do
 	[[ -n "${REPOS[$type]:-}" ]] || continue
-	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/${REPOS[$type]}"
+	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type/${REPOS[$type]}"
 	check_status "create $type repository ${REPOS[$type]}" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
 		-X POST "$ARTIFACTORY_URL/api/repositories" -d "{\"name\":\"${REPOS[$type]}\",\"type\":\"$type\",\"description\":\"test repository\"}"
 done
-api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/maven-snapshots"
+api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/maven/maven-snapshots"
 check_status "create maven repository maven-snapshots" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
 	-X POST "$ARTIFACTORY_URL/api/repositories" -d '{"name":"maven-snapshots","type":"maven"}'
 check_status "creating a duplicate repository conflicts" 409 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \

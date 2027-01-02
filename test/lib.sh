@@ -122,8 +122,8 @@ create_proxies() {
 	local type="$1"
 	local url="$2"
 	local fields="${3:-}"
-	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type-virtual"
-	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type-remote"
+	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type/$type-virtual"
+	api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/$type/$type-remote"
 	check_status "create remote $type repository $type-remote" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories" \
 		-d "{\"name\":\"$type-remote\",\"type\":\"$type\",\"remote\":{\"url\":\"$url\",\"cacheEnabled\":true,\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"$fields}}"
 	check_status "create virtual $type repository $type-virtual" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories" \

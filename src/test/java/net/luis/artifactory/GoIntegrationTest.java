@@ -159,10 +159,10 @@ class GoIntegrationTest {
 		assertEquals(404, this.send("GET", "/go/go-local/sumdb/sum.golang.org/supported", this.admin, null).statusCode());
 
 		// The version is the package, the zip, the go.mod and the info are its files
-		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go-local/packages?q=greeter", this.admin, null).body());
+		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go/go-local/packages?q=greeter", this.admin, null).body());
 		assertEquals(MODULE, packages.get(0).get("name").asString());
 		assertEquals(3, packages.get(0).get("versions").size());
-		JsonNode files = Json.parse(this.expect(200, "GET", "/api/repositories/go-local/files?prefix=" + MODULE + "/@v/v1.0.0.", this.admin, null).body());
+		JsonNode files = Json.parse(this.expect(200, "GET", "/api/repositories/go/go-local/files?prefix=" + MODULE + "/@v/v1.0.0.", this.admin, null).body());
 		assertEquals(3, files.size());
 	}
 
@@ -212,7 +212,7 @@ class GoIntegrationTest {
 		assertEquals(404, this.send("GET", "/go/go-remote/example.com/missing/@v/list", this.admin, null).statusCode());
 		assertEquals(404, this.send("GET", path + "/@v/v2.0.0.zip", this.admin, null).statusCode());
 		assertEquals(405, this.upload("go-remote", "example.com/cached", "v1.1.0", greeterZip("example.com/cached", "v1.1.0", "x")).statusCode());
-		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go-remote/packages", this.admin, null).body());
+		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go/go-remote/packages", this.admin, null).body());
 		assertEquals("example.com/cached", packages.get(0).get("name").asString(), "cached versions are listed like published ones");
 
 		// The cached files stay once the upstream deleted the version, released versions never change
@@ -299,7 +299,7 @@ class GoIntegrationTest {
 		assertEquals(404, this.send("GET", "/go/go-team/example.com/secret/lib/@v/v1.0.0.zip", bob, null).statusCode());
 		this.expect(201, this.upload("go-team", "example.com/team/lib/v2", "v2.0.0", greeterZip("example.com/team/lib/v2", "v2.0.0", "v2"), bob));
 		assertEquals(403, this.upload("go-team", "example.com/secret/lib", "v1.1.0", greeterZip("example.com/secret/lib", "v1.1.0", "x"), bob).statusCode());
-		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go-team/packages", bob, null).body());
+		JsonNode packages = Json.parse(this.expect(200, "GET", "/api/repositories/go/go-team/packages", bob, null).body());
 		List<String> names = new ArrayList<>();
 		for (JsonNode node : packages) {
 			names.add(node.get("name").asString());

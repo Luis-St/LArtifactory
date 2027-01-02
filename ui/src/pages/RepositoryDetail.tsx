@@ -8,10 +8,10 @@ import {Badge, Button, Card, ConfirmDialog, CopyButton, Empty, ErrorBox, errorTe
 import {compareVersions, fileName, formatBytes, formatDate, formatDownloads, formatNumber, formatRelative, isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
 import {latestLabel} from '../inventory';
-import {href, navigate, versionHref} from '../router';
+import {href, navigate, versionHref, repositoryHref} from '../router';
 import {useSession} from '../session';
 import {ociImage, setupSnippets} from '../setup';
-import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, MUTABLE_TAGS_HINT, parseTagPatterns, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT} from '../types';
+import {canAdminister, type FileEntry, IMMUTABLE_TYPES, includesLevel, MUTABLE_TAGS_HINT, parseTagPatterns, type Package, type Permission, type Repository, type Setting, UPSTREAM_EXAMPLES, UPSTREAM_HINTS, UPSTREAM_KEY_HINT, repositoryRef, repositoryName} from '../types';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
 import {Pagination, usePaging, useServerPaging} from '../components/paging';
@@ -40,17 +40,17 @@ function clientUrl(repository: Repository): string {
 	}
 }
 
-export function RepositoryDetail({name, params}: { name: string; params: URLSearchParams }) {
+export function RepositoryDetail({reference, params}: { reference: string; params: URLSearchParams }) {
 	const {principal} = useSession();
-	const repository = useAsync(() => api.repository(name), [name]);
+	const repository = useAsync(() => api.repository(reference), [reference]);
 	// Counts and sizes are aggregated by the server, the page only loads the packages and folders it shows
-	const summary = useAsync(() => api.summary(name).then(result => result.repositories[0]), [name]);
+	const summary = useAsync(() => api.summary(reference).then(result => result.repositories[0]), [reference]);
 	const admin = canAdminister(principal);
 	
 	const isGeneric = repository.data?.type === 'generic';
 	const requested = params.get('tab') as Tab | null;
 	const tab: Tab = requested ?? (isGeneric ? 'files' : 'packages');
-	const setTab = (id: Tab) => navigate(`${href('repositories', name)}?tab=${id}`);
+	const setTab = (id: Tab) => navigate(`${repositoryHref(reference)}?tab=${id}`);
 	
 	if (repository.loading && !repository.data) {
 		return <Spinner/>;
@@ -58,7 +58,7 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 	if (repository.error || !repository.data) {
 		return (
 			<>
-				<PageHeader crumbs={[{label: 'Repositories', href: href('repositories')}, {label: name}]} title={name}/>
+				<PageHeader crumbs={[{label: 'Repositories', href: href('repositories')}, {label: repositoryName(reference)}]} title={repositoryName(reference)}/>
 				<ErrorBox error={repository.error ?? 'Repository not found'} onRetry={repository.reload}/>
 			</>
 		);
@@ -90,7 +90,7 @@ export function RepositoryDetail({name, params}: { name: string; params: URLSear
 							<CopyButton value={url} label="Copy url" iconOnly/>
 						</div>
 						{repo.kind === 'LOCAL' && includesLevel(repo.access, 'WRITE') && (
-							<a className="btn btn-primary" href={href('repositories', repo.name, 'upload')}><Icon name="upload" size={15}/>Upload</a>
+							<a className="btn btn-primary" href={repositoryHref(repositoryRef(repo), 'upload')}><Icon name="upload" size={15}/>Upload</a>
 						)}
 					</>
 				}
@@ -134,7 +134,7 @@ function PackageList({repository, selected, onChanged}: { repository: Repository
 		return () => clearTimeout(timer);
 	}, [search]);
 	const {offset, limit, paging} = useServerPaging([query]);
-	const packages = useAsync(() => api.packages(repository.name, {offset, limit}, query), [repository.name, query, offset, limit, reload]);
+	const packages = useAsync(() => api.packages(repositoryRef(repository), {offset, limit}, query), [repository.id, query, offset, limit, reload]);
 	const [expanded, setExpanded] = useState<string | null>(selected);
 	useEffect(() => {
 		if (selected) {
@@ -188,7 +188,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 	const {notify} = useSession();
 	const [deleting, setDeleting] = useState<{ version?: string } | null>(null);
 	// The files of a package are only loaded once it is opened
-	const detail = useAsync(() => (open ? api.pkg(repository.name, pkg.name) : Promise.resolve(null)), [open, repository.name, pkg.name]);
+	const detail = useAsync(() => (open ? api.pkg(repositoryRef(repository), pkg.name) : Promise.resolve(null)), [open, repository.id, pkg.name]);
 	const files = detail.data?.files ?? [];
 	// Cached versions of a remote repository can be deleted as well, they are fetched from the upstream again on the next request
 	const canDelete = includesLevel(repository.access, 'DELETE') && repository.kind !== 'VIRTUAL';
@@ -231,7 +231,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 						{versions.map(version => {
 							const versionFiles = files.filter(file => file.version === version.version);
 							return (
-								<tr key={version.version} className="clickable" title="Open this version" onClick={() => navigate(versionHref(repository.name, pkg.name, version.version))}>
+								<tr key={version.version} className="clickable" title="Open this version" onClick={() => navigate(versionHref(repositoryRef(repository), pkg.name, version.version))}>
 									<td className="shrink">
 										<span className="cell-inline">
 											<span className={`mono${version.yanked ? ' strike' : ''}`} title={version.version}>{versionLabel(version.version)}</span>
@@ -275,7 +275,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 						</tbody>
 					</table>
 					<div className="package-footer">
-						<a className="btn btn-secondary btn-small" href={href('repositories', repository.name, 'packages', pkg.name)}>Package details<Icon name="chevron-right" size={14}/></a>
+						<a className="btn btn-secondary btn-small" href={repositoryHref(repositoryRef(repository), 'packages', pkg.name)}>Package details<Icon name="chevron-right" size={14}/></a>
 						<span className="muted small">Click a version to open it, a file to download it.</span>
 						<div className="toolbar-spacer"/>
 						{canDelete && <Button small variant="ghost" className="danger-text" onClick={() => setDeleting({})}><Icon name="trash" size={15}/>Delete package</Button>}
@@ -289,7 +289,7 @@ function PackageRow({repository, pkg, open, onToggle, onChanged}: { repository: 
 						? <>Delete <strong>{pkg.name} {versionLabel(deleting.version)}</strong> and its files from <strong>{repository.name}</strong>? Clients depending on it will break.</>
 						: <>Delete <strong>{pkg.name}</strong> with all {pkg.versions.length} versions from <strong>{repository.name}</strong>?</>}
 					onConfirm={async () => {
-						await api.deletePackage(repository.name, pkg.name, deleting.version);
+						await api.deletePackage(repositoryRef(repository), pkg.name, deleting.version);
 						notify(deleting.version ? `Deleted ${pkg.name} ${versionLabel(deleting.version)}` : `Deleted ${pkg.name}`);
 						onChanged();
 					}}
@@ -347,7 +347,7 @@ export function FileBrowser({repository, files, root = '', rootLabel, onChanged}
 	// Files and folders of a generic repository are promoted by path, the other types promote versions on their version page
 	const canPromote = !files && principal !== null && repository.type === 'generic' && repository.kind !== 'VIRTUAL';
 	const [reload, setReload] = useState(0);
-	const tree = useAsync(() => (files ? Promise.resolve(null) : api.tree(repository.name, prefix)), [files, repository.name, prefix, reload]);
+	const tree = useAsync(() => (files ? Promise.resolve(null) : api.tree(repositoryRef(repository), prefix)), [files, repository.id, prefix, reload]);
 	// Files of a generic repository and cached files of a path based remote repository are deleted one by one, packages are deleted as a whole
 	const pathBased = repository.type === 'maven' || repository.type === 'generic';
 	const canDelete = includesLevel(repository.access, 'DELETE') && ((repository.kind === 'REMOTE' && pathBased) || (repository.kind === 'LOCAL' && repository.type === 'generic'));
@@ -542,7 +542,7 @@ function EmptyWithSetup({repository, title, text}: { repository: Repository; tit
 					<p className="muted">{text} Replace <code>&lt;token&gt;</code> with an <a className="link" href={`${href('tokens')}?new=1`}>access token</a>.</p>
 				</div>
 			</div>
-			<SnippetTabs key={repository.name} snippets={setupSnippets(repository, principal?.username ?? 'user')}/>
+			<SnippetTabs key={repositoryRef(repository)} snippets={setupSnippets(repository, principal?.username ?? 'user')}/>
 		</div>
 	);
 }
@@ -555,7 +555,7 @@ function Setup({repository}: { repository: Repository }) {
 				Replace <code>&lt;token&gt;</code> with an <a className="link" href={href('tokens')}>access token</a>.
 				{repository.publicRead && ' Downloads work without credentials because the repository is public.'}
 			</p>
-			<SnippetTabs key={repository.name} snippets={setupSnippets(repository, principal?.username ?? 'user')}/>
+			<SnippetTabs key={repositoryRef(repository)} snippets={setupSnippets(repository, principal?.username ?? 'user')}/>
 			{(repository.type === 'maven' || repository.type === 'debian') && <SigningKeyCard key={`key-${repository.name}`} repository={repository}/>}
 		</div>
 	);
@@ -580,7 +580,7 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
 		setBusy(true);
 		setError(undefined);
 		try {
-			await api.updateRepository(repository.name, {description, publicRead, allowRedeploy: allowRedeploy && !IMMUTABLE_TYPES.includes(repository.type),
+			await api.updateRepository(repositoryRef(repository), {description, publicRead, allowRedeploy: allowRedeploy && !IMMUTABLE_TYPES.includes(repository.type),
 				mutableTags: showTags && tagsChanged ? tagPatterns : undefined});
 			notify('Repository settings saved');
 			onSaved();
@@ -626,7 +626,7 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
 					title="Delete repository"
 					message={<>Delete <strong>{repository.name}</strong> with all its content?</>}
 					onConfirm={async () => {
-						await api.deleteRepository(repository.name);
+						await api.deleteRepository(repositoryRef(repository));
 						notify(`Repository ${repository.name} deleted`);
 						navigate(href('repositories'));
 					}}
@@ -642,7 +642,7 @@ function Settings({repository, used, onSaved}: { repository: Repository; used: n
  */
 function RepositorySettings({repository, used, onSaved}: { repository: Repository; used: number | undefined; onSaved: () => void }) {
 	const {notify} = useSession();
-	const settings = useAsync(() => api.repositorySettings(repository.name), [repository.name]);
+	const settings = useAsync(() => api.repositorySettings(repositoryRef(repository)), [repository.id]);
 	// The settings of a job per repository are grouped by the name of the job, its status line links to the page where it is switched on for the instance
 	const jobs = useAsync(() => api.jobs(), []);
 	const [current, setCurrent] = useState<Setting[]>();
@@ -660,7 +660,7 @@ function RepositorySettings({repository, used, onSaved}: { repository: Repositor
 				<Fragment key={group}>
 				{jobs.data?.filter(job => job.perRepository && job.label === group).map(job => <JobBanner key={job.name} job={job} link/>)}
 				<SettingsCard title={group} settings={entries} onSave={async changes => {
-					setCurrent(await api.updateRepositorySettings(repository.name, changes));
+					setCurrent(await api.updateRepositorySettings(repositoryRef(repository), changes));
 					notify(`${group} settings saved`);
 					onSaved();
 				}}>
@@ -694,7 +694,7 @@ function RemoteSettings({repository, remote, onSaved}: { repository: Repository;
 		setError(undefined);
 		try {
 			// An empty key removes it, an unchanged key is not sent
-			await api.updateRepository(repository.name, {remote: {url: url.trim(), cacheEnabled, ...changes, ...(keyChanged ? {upstreamKey: upstreamKey.trim()} : {})}});
+			await api.updateRepository(repositoryRef(repository), {remote: {url: url.trim(), cacheEnabled, ...changes, ...(keyChanged ? {upstreamKey: upstreamKey.trim()} : {})}});
 			notify(message);
 			setPassword('');
 			onSaved();
@@ -764,7 +764,7 @@ function MemberSettings({repository, onSaved}: { repository: Repository; onSaved
 		setBusy(true);
 		setError(undefined);
 		try {
-			await api.updateRepository(repository.name, {members});
+			await api.updateRepository(repositoryRef(repository), {members});
 			notify('Members saved');
 			onSaved();
 		} catch (e) {
@@ -784,7 +784,7 @@ function MemberSettings({repository, onSaved}: { repository: Repository; onSaved
 						{members.map((member, index) => (
 							<tr key={member}>
 								<td className="shrink muted">{index + 1}</td>
-								<td><a className="link" href={href('repositories', member)}>{member}</a></td>
+								<td><a className="link" href={repositoryHref(repositoryRef({type: repository.type, name: member}))}>{member}</a></td>
 								<td className="actions">
 									<Button small variant="ghost" className="btn-icon" title="Move up" aria-label={`Move ${member} up`} disabled={index === 0} onClick={() => move(index, -1)}><Icon name="arrow-up" size={15}/></Button>
 									<Button small variant="ghost" className="btn-icon" title="Move down" aria-label={`Move ${member} down`} disabled={index === members.length - 1} onClick={() => move(index, 1)}><Icon name="arrow-down"
@@ -809,7 +809,7 @@ function MemberSettings({repository, onSaved}: { repository: Repository; onSaved
 
 function RepositoryAccess({repository}: { repository: Repository }) {
 	const {notify} = useSession();
-	const permissions = useAsync(() => Promise.all([api.permissions({repository: repository.name}), api.permissions({repository: '*'})]), [repository.name]);
+	const permissions = useAsync(() => Promise.all([api.permissions({repository: repositoryRef(repository)}), api.permissions({repository: '*'})]), [repository.id]);
 	const users = useAsync(() => api.users(), []);
 	
 	const revoke = async (permission: Permission) => {

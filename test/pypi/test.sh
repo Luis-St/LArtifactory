@@ -63,13 +63,13 @@ check "pip installs lartifactory-test-pkg==1.0.0 through the virtual repository"
 check_equals "package installed through the virtual repository works" "hello from lartifactory-test-pkg 1.0.0" "$("$PYPI_DIR/consumer/bin/python" -c 'import lartifactory_test_pkg; print(lartifactory_test_pkg.hello())')"
 check "pip downloads the 1.1.0 wheel through the remote repository" "$PYPI_DIR/consumer/bin/pip" download --disable-pip-version-check -q --index-url "$SCHEME://lat-reader:$READER_TOKEN@$HOST_PORT/pypi/pypi-remote/simple/" --trusted-host "$HOST" --only-binary :all: --no-deps -d "$PYPI_DIR/remote-downloads" "lartifactory-test-pkg==1.1.0"
 check "wheel of the remote repository matches the uploaded wheel" cmp "$PYPI_DIR/package/dist/lartifactory_test_pkg-1.1.0-py3-none-any.whl" "$PYPI_DIR/remote-downloads/lartifactory_test_pkg-1.1.0-py3-none-any.whl"
-check_contains "cached files are listed in the remote repository" '"name":"lartifactory-test-pkg"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/pypi-remote/packages")"
+check_contains "cached files are listed in the remote repository" '"name":"lartifactory-test-pkg"' "$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/pypi/pypi-remote/packages")"
 check_fails "twine upload to the virtual repository is rejected" "$TWINE" upload --non-interactive --repository-url "$ARTIFACTORY_URL/pypi/pypi-virtual/" -u __token__ -p "$CI_TOKEN" dist/*
 
 # List and delete
-PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/pypi-local/packages")"
+PACKAGES="$(curl -sS -u "lat-reader:$READER_TOKEN" "$ARTIFACTORY_URL/api/repositories/pypi/pypi-local/packages")"
 check_contains "package api lists the project" '"name":"lartifactory-test-pkg"' "$PACKAGES"
-check_status "admin deletes version 1.0.0" 204 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$ARTIFACTORY_URL/api/repositories/pypi-local/packages?package=lartifactory-test-pkg&version=1.0.0"
+check_status "admin deletes version 1.0.0" 204 -H "Authorization: Bearer $ADMIN_TOKEN" -X DELETE "$ARTIFACTORY_URL/api/repositories/pypi/pypi-local/packages?package=lartifactory-test-pkg&version=1.0.0"
 check_not_contains "deleted version is gone from the index" "1.0.0" "$(curl -sS -u "lat-reader:$READER_TOKEN" "$REPO_URL/simple/lartifactory-test-pkg/")"
 
 cd "$TEST_DIR" || return

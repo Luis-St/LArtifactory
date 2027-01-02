@@ -81,15 +81,15 @@ public final class RemoteCacheExpiryJob {
 			CacheExpiryPolicy policy;
 			try {
 				policy = CacheExpiryPolicy.builder()
-					.maxIdleDays(Objects.requireNonNullElse(context.repositorySetting(repository.name(), MAX_IDLE), CacheExpiryPolicy.DEFAULT_MAX_IDLE_DAYS))
-					.maxSize(Objects.requireNonNullElse(context.repositorySetting(repository.name(), MAX_SIZE), 0L))
-					.dryRun(!Boolean.FALSE.equals(context.repositorySetting(repository.name(), DRY_RUN)))
+					.maxIdleDays(Objects.requireNonNullElse(context.repositorySetting(repository.id(), MAX_IDLE), CacheExpiryPolicy.DEFAULT_MAX_IDLE_DAYS))
+					.maxSize(Objects.requireNonNullElse(context.repositorySetting(repository.id(), MAX_SIZE), 0L))
+					.dryRun(!Boolean.FALSE.equals(context.repositorySetting(repository.id(), DRY_RUN)))
 					.build();
 			} catch (IllegalArgumentException e) {
 				RetentionJobs.skipped(summary, repository, e);
 				continue;
 			}
-			summary.repository(repository.name(), policy.dryRun());
+			summary.repository(repository.reference(), policy.dryRun());
 			if (policy.limited()) {
 				expire(services, context, repository, policy, summary);
 			}
@@ -98,7 +98,7 @@ public final class RemoteCacheExpiryJob {
 	}
 
 	private static void expire(@NonNull Services services, @NonNull JobContext context, @NonNull RepositoryEntity repository, @NonNull CacheExpiryPolicy policy, @NonNull RetentionSummary summary) throws Exception {
-		String name = repository.name();
+		String name = repository.id();
 		List<FileEntity> files = services.artifacts().list(name, "").stream().filter(file -> mayExpire(repository, file)).toList();
 		// The downloads recorded before the accesses were tracked count as well, an access of a file since then is always also in the accesses
 		Map<DownloadStatisticsService.Key, DownloadStats> statistics = services.downloads().files(files);
@@ -121,7 +121,7 @@ public final class RemoteCacheExpiryJob {
 			if (!policy.dryRun() && !delete(services, repository, byPath.get(file.path()), detail)) {
 				continue;
 			}
-			summary.deleted(name, file.path(), file.size());
+			summary.deleted(repository.reference(), file.path(), file.size());
 		}
 	}
 
@@ -131,7 +131,7 @@ public final class RemoteCacheExpiryJob {
 	 * @return Whether the file was deleted, false if it is gone or was cached again since it was selected
 	 */
 	private static boolean delete(@NonNull Services services, @NonNull RepositoryEntity repository, @NonNull FileEntity selected, @NonNull String detail) throws Exception {
-		String name = repository.name();
+		String name = repository.id();
 		return services.artifacts().transaction(work -> {
 			FileEntity current = services.artifacts().get(work, name, selected.path());
 			if (current == null || !current.createdAt().equals(selected.createdAt()) || !services.artifacts().deleteCached(work, name, selected.path())) {

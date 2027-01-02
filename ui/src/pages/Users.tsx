@@ -5,10 +5,11 @@ import {Avatar, Badge, Button, ConfirmDialog, Empty, ErrorBox, errorText, Field,
 import {grantLabel} from '../components/grants';
 import {formatDate} from '../format';
 import {useAsync} from '../hooks';
-import {href, navigate} from '../router';
+import {href, navigate, repositoryHref} from '../router';
 import {useSession} from '../session';
 import type {AccessLevel, User} from '../types';
 import {SortHeader, useSort} from '../components/sort';
+import {repositoryName} from '../types';
 
 export function Users() {
 	const {principal, notify} = useSession();
@@ -246,7 +247,7 @@ function AccessDialog({username, onClose}: { username: string; onClose: () => vo
 								<tbody>
 								{access.data.repositories.map(repository => (
 									<tr key={repository.repository}>
-										<td><span className="cell-inline"><TypeBadge type={repository.type}/><a className="link" href={href('repositories', repository.repository)}>{repository.repository}</a></span></td>
+										<td><span className="cell-inline"><TypeBadge type={repository.type}/><a className="link" href={repositoryHref(repository.repository)}>{repositoryName(repository.repository)}</a></span></td>
 										<td>{repository.level ? <Badge tone={levelTone(repository.level)}>{repository.level}</Badge> : <span className="faint">Only patterns</span>}</td>
 										<td>
 											<div className="access-sources">

@@ -15,7 +15,7 @@ import java.util.Optional;
  * </p>
  *
  * @param name The name of the table
- * @param repositoryColumn The column with the name of the repository a row belongs to, null for a table of the instance
+ * @param repositoryColumn The column with the id of the repository a row belongs to, null for a table of the instance
  * @param instance Whether the table is only part of a full backup, e.g. the users, even if it has a repository column like the scoped webhooks
  * @param content Whether the rows are content of the repository, which a remote repository only carries with its cached content
  * @param part The option that adds the table to a backup, null if it is always part of it
@@ -38,7 +38,7 @@ public record BackupTable(@NonNull String name, @Nullable String repositoryColum
 		instance("user_groups"),
 		instance("group_members"),
 		instance("instance_settings"),
-		configuration("repositories", "name", null),
+		configuration("repositories", "id", null),
 		configuration("repository_kinds", "repository", null),
 		configuration("remote_repositories", "repository", null),
 		configuration("virtual_members", "repository", null),

@@ -180,13 +180,13 @@ class RetentionIntegrationTest {
 			}
 		}
 
-		HttpResponse<String> rejected = this.send("PATCH", "/api/repositories/oci-local/settings", "{\"jobs.version-retention.enabled\":true}");
+		HttpResponse<String> rejected = this.send("PATCH", "/api/repositories/oci/oci-local/settings", "{\"jobs.version-retention.enabled\":true}");
 		assertEquals(400, rejected.statusCode(), rejected.body());
 		assertTrue(rejected.body().contains("does not apply"), rejected.body());
-		assertEquals(400, this.send("PATCH", "/api/repositories/npm-local/settings", "{\"jobs.version-retention.snapshot-builds\":1}").statusCode());
-		assertEquals(400, this.send("PATCH", "/api/repositories/npm-group/settings", "{\"jobs.version-retention.enabled\":true}").statusCode());
-		assertEquals(400, this.send("PATCH", "/api/repositories/files-local/settings", "{\"jobs.version-retention.keep-patterns\":\"1.0 2.0\"}").statusCode());
-		assertEquals(400, this.send("PATCH", "/api/repositories/npm-local/settings", "{\"jobs.version-retention.keep-patterns\":\"1.0 2.0\"}").statusCode(), "the patterns are validated");
+		assertEquals(400, this.send("PATCH", "/api/repositories/npm/npm-local/settings", "{\"jobs.version-retention.snapshot-builds\":1}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/npm/npm-group/settings", "{\"jobs.version-retention.enabled\":true}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/generic/files-local/settings", "{\"jobs.version-retention.keep-patterns\":\"1.0 2.0\"}").statusCode());
+		assertEquals(400, this.send("PATCH", "/api/repositories/npm/npm-local/settings", "{\"jobs.version-retention.keep-patterns\":\"1.0 2.0\"}").statusCode(), "the patterns are validated");
 	}
 
 	@Test
@@ -206,21 +206,21 @@ class RetentionIntegrationTest {
 		String referrer = this.pushManifest(null, this.manifest(config, shared, tagged, "signature"));
 		String young = this.pushManifest(null, this.manifest(config, shared, null, "young"));
 		this.age("oci-local", 10);
-		this.sql("UPDATE files SET created_at = now() WHERE repository = 'oci-local' AND path = 'app/manifests/sha256/" + young.substring(7) + "'");
-		this.sql("UPDATE package_versions SET created_at = now() WHERE repository = 'oci-local' AND version = '" + young + "'");
+		this.sql("UPDATE files SET created_at = now() WHERE repository = (SELECT id FROM repositories WHERE name = 'oci-local') AND path = 'app/manifests/sha256/" + young.substring(7) + "'");
+		this.sql("UPDATE package_versions SET created_at = now() WHERE repository = (SELECT id FROM repositories WHERE name = 'oci-local') AND version = '" + young + "'");
 
-		assertEquals(200, this.send("PATCH", "/api/repositories/oci-local/settings", "{\"jobs.oci-untagged-cleanup.enabled\":true}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci/oci-local/settings", "{\"jobs.oci-untagged-cleanup.enabled\":true}").statusCode());
 		JsonNode dryRun = this.runJob("oci-untagged-cleanup");
 		assertTrue(dryRun.get("success").asBoolean(), dryRun.toString());
 		String summary = dryRun.get("summary").asString();
-		assertTrue(summary.contains("oci-local (dry run): 1 "), summary);
+		assertTrue(summary.contains("oci/oci-local (dry run): 1 "), summary);
 		assertTrue(summary.contains("app@" + untagged.substring(0, 19)), summary);
 		assertEquals(200, this.send("GET", "/v2/oci-local/app/manifests/" + untagged, null).statusCode(), "a dry run deletes nothing");
 
-		assertEquals(200, this.send("PATCH", "/api/repositories/oci-local/settings", "{\"jobs.oci-untagged-cleanup.dry-run\":false}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci/oci-local/settings", "{\"jobs.oci-untagged-cleanup.dry-run\":false}").statusCode());
 		JsonNode run = this.runJob("oci-untagged-cleanup");
 		assertTrue(run.get("success").asBoolean(), run.toString());
-		assertTrue(run.get("summary").asString().contains("oci-local: 1 "), run.toString());
+		assertTrue(run.get("summary").asString().contains("oci/oci-local: 1 "), run.toString());
 		assertTrue(run.get("summary").asString().contains("The blob garbage collection of the cleaned repositories deleted 1 unreferenced blobs"), run.toString());
 		assertEquals(404, this.send("GET", "/v2/oci-local/app/manifests/" + untagged, null).statusCode());
 		for (String kept : List.of(tagged, child, indexDigest, referrer, young)) {
@@ -240,7 +240,7 @@ class RetentionIntegrationTest {
 			assertEquals(201, this.send("PUT", "/npm/npm-local/lib", npmPublishBody("lib", version)).statusCode());
 		}
 		assertEquals(200, this.send("PUT", "/npm/npm-local/-/package/lib/dist-tags/stable", "\"1.0.0\"").statusCode());
-		assertEquals(200, this.send("PATCH", "/api/repositories/npm-local/settings",
+		assertEquals(200, this.send("PATCH", "/api/repositories/npm/npm-local/settings",
 			"{\"jobs.version-retention.enabled\":true,\"jobs.version-retention.keep-last\":1,\"jobs.version-retention.keep-patterns\":\"1.2.*\"}").statusCode());
 
 		assertEquals(Boolean.TRUE, this.jobRepositories("version-retention").get("npm-local"), "the job lists the repository it is switched on for, in a dry run");
@@ -248,7 +248,7 @@ class RetentionIntegrationTest {
 		assertTrue(dryRun.get("summary").asString().contains("npm-local (dry run): 2 "), dryRun.toString());
 		assertEquals(5, this.versions("npm-local", "lib").size(), "a dry run deletes nothing");
 
-		assertEquals(200, this.send("PATCH", "/api/repositories/npm-local/settings", "{\"jobs.version-retention.dry-run\":false}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/npm/npm-local/settings", "{\"jobs.version-retention.dry-run\":false}").statusCode());
 		assertEquals(Boolean.FALSE, this.jobRepositories("version-retention").get("npm-local"));
 		JsonNode run = this.runJob("version-retention");
 		assertTrue(run.get("success").asBoolean(), run.toString());
@@ -271,9 +271,9 @@ class RetentionIntegrationTest {
 		}
 		assertEquals(201, this.send("PUT", folder + "0.9-SNAPSHOT/lib-0.9-20250101.120000-1.jar", "stale").statusCode());
 		assertEquals(201, this.send("PUT", folder + "0.5/lib-0.5.jar", "release").statusCode());
-		this.sql("UPDATE files SET created_at = now() - interval '40 days' WHERE repository = 'maven-local' AND (version = '0.9-SNAPSHOT' OR version = '0.5')");
-		this.sql("UPDATE package_versions SET created_at = now() - interval '40 days' WHERE repository = 'maven-local' AND (version = '0.9-SNAPSHOT' OR version = '0.5')");
-		assertEquals(200, this.send("PATCH", "/api/repositories/maven-local/settings",
+		this.sql("UPDATE files SET created_at = now() - interval '40 days' WHERE repository = (SELECT id FROM repositories WHERE name = 'maven-local') AND (version = '0.9-SNAPSHOT' OR version = '0.5')");
+		this.sql("UPDATE package_versions SET created_at = now() - interval '40 days' WHERE repository = (SELECT id FROM repositories WHERE name = 'maven-local') AND (version = '0.9-SNAPSHOT' OR version = '0.5')");
+		assertEquals(200, this.send("PATCH", "/api/repositories/maven/maven-local/settings",
 			"{\"jobs.version-retention.enabled\":true,\"jobs.version-retention.dry-run\":false,\"jobs.version-retention.snapshot-builds\":2}").statusCode());
 
 		JsonNode run = this.runJob("version-retention");
@@ -299,12 +299,12 @@ class RetentionIntegrationTest {
 		}
 		this.server.services().downloads().flush();
 		this.age("files-remote", 40);
-		this.sql("UPDATE download_stats SET last_downloaded_at = now() - interval '40 days' WHERE repository = 'files-remote'");
-		this.sql("UPDATE cache_accesses SET last_accessed_at = now() - interval '40 days' WHERE repository = 'files-remote'");
+		this.sql("UPDATE download_stats SET last_downloaded_at = now() - interval '40 days' WHERE repository = (SELECT id FROM repositories WHERE name = 'files-remote')");
+		this.sql("UPDATE cache_accesses SET last_accessed_at = now() - interval '40 days' WHERE repository = (SELECT id FROM repositories WHERE name = 'files-remote')");
 		assertEquals(200, this.send("GET", "/generic/files-remote/a.txt", null).statusCode());
 		assertEquals(200, this.send("HEAD", "/generic/files-remote/c.txt", null).statusCode());
 		
-		assertEquals(200, this.send("PATCH", "/api/repositories/files-remote/settings", "{\"jobs.remote-cache-expiry.enabled\":true,\"jobs.remote-cache-expiry.dry-run\":false}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/generic/files-remote/settings", "{\"jobs.remote-cache-expiry.enabled\":true,\"jobs.remote-cache-expiry.dry-run\":false}").statusCode());
 		JsonNode run = this.runJob("remote-cache-expiry");
 		assertTrue(run.get("success").asBoolean(), run.toString());
 		assertTrue(run.get("summary").asString().startsWith("Deleted 1 cached files"), run.toString());
@@ -313,12 +313,12 @@ class RetentionIntegrationTest {
 		
 		assertEquals("content of b.txt", this.send("GET", "/generic/files-remote/b.txt", null).body(), "an expired file is fetched again");
 		this.server.services().downloads().flush();
-		for (String statement : List.of("UPDATE download_stats SET last_downloaded_at = now() - interval '%s' WHERE repository = 'files-remote' AND path = '%s'",
-			"UPDATE cache_accesses SET last_accessed_at = now() - interval '%s' WHERE repository = 'files-remote' AND path = '%s'")) {
+		for (String statement : List.of("UPDATE download_stats SET last_downloaded_at = now() - interval '%s' WHERE repository = (SELECT id FROM repositories WHERE name = 'files-remote') AND path = '%s'",
+			"UPDATE cache_accesses SET last_accessed_at = now() - interval '%s' WHERE repository = (SELECT id FROM repositories WHERE name = 'files-remote') AND path = '%s'")) {
 			this.sql(String.format(statement, "2 days", "a.txt"));
 			this.sql(String.format(statement, "1 day", "c.txt"));
 		}
-		assertEquals(200, this.send("PATCH", "/api/repositories/files-remote/settings", "{\"jobs.remote-cache-expiry.max-idle\":0,\"jobs.remote-cache-expiry.max-size\":16}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/generic/files-remote/settings", "{\"jobs.remote-cache-expiry.max-idle\":0,\"jobs.remote-cache-expiry.max-size\":16}").statusCode());
 		run = this.runJob("remote-cache-expiry");
 		assertTrue(run.get("summary").asString().contains("files-remote: 2 (32 B) a.txt, c.txt"), run.toString());
 		assertEquals(Set.of("b.txt"), this.cachedFiles(), "the least recently used files are evicted");
@@ -337,7 +337,7 @@ class RetentionIntegrationTest {
 		this.age("oci-repush", 10);
 		this.pushManifest("oci-repush", null, this.manifest(config, layer, null, "repushed"));
 		
-		assertEquals(200, this.send("PATCH", "/api/repositories/oci-repush/settings", "{\"jobs.oci-untagged-cleanup.enabled\":true,\"jobs.oci-untagged-cleanup.dry-run\":false}").statusCode());
+		assertEquals(200, this.send("PATCH", "/api/repositories/oci/oci-repush/settings", "{\"jobs.oci-untagged-cleanup.enabled\":true,\"jobs.oci-untagged-cleanup.dry-run\":false}").statusCode());
 		JsonNode run = this.runJob("oci-untagged-cleanup");
 		assertTrue(run.get("summary").asString().contains("oci-repush: 1 "), run.toString());
 		assertEquals(404, this.send("GET", "/v2/oci-repush/app/manifests/" + forgotten, null).statusCode());
@@ -349,7 +349,7 @@ class RetentionIntegrationTest {
 		assertEquals(201, this.sendBytes("PUT", "/debian/deb-local/pool/old/main/upload.deb", null, deb("tool", "1.0-1")).statusCode());
 		assertEquals(201, this.sendBytes("PUT", "/debian/deb-local/pool/stable/main/upload.deb", null, deb("tool", "1.0-1")).statusCode());
 		assertEquals(201, this.sendBytes("PUT", "/debian/deb-local/pool/stable/main/upload.deb", null, deb("tool", "2.0-1")).statusCode());
-		assertEquals(200, this.send("PATCH", "/api/repositories/deb-local/settings",
+		assertEquals(200, this.send("PATCH", "/api/repositories/debian/deb-local/settings",
 			"{\"jobs.version-retention.enabled\":true,\"jobs.version-retention.dry-run\":false,\"jobs.version-retention.keep-last\":1}").statusCode());
 		
 		JsonNode run = this.runJob("version-retention");
@@ -372,12 +372,12 @@ class RetentionIntegrationTest {
 		// Written past the validation, like a value stored before the validation of the patterns was stricter
 		for (String setting : List.of("jobs.version-retention.enabled', 'true", "jobs.version-retention.dry-run', 'false", "jobs.version-retention.keep-last', '1",
 			"jobs.version-retention.keep-patterns', '1.0 2.0")) {
-			this.sql("INSERT INTO repository_settings (repository, setting_key, setting_value, updated_at) VALUES ('npm-broken', '" + setting + "', now())");
+			this.sql("INSERT INTO repository_settings (repository, setting_key, setting_value, updated_at) VALUES ((SELECT id FROM repositories WHERE name = 'npm-broken'), '" + setting + "', now())");
 		}
-		this.server.services().repositorySettings().evict("npm-broken");
+		this.server.services().repositorySettings().evict(this.id("npm-broken"));
 		JsonNode run = this.runJob("version-retention");
 		assertTrue(run.get("success").asBoolean(), run.toString());
-		assertTrue(run.get("summary").asString().contains("Skipped npm-broken, its settings are invalid"), run.toString());
+		assertTrue(run.get("summary").asString().contains("Skipped npm/npm-broken, its settings are invalid"), run.toString());
 		assertEquals(Set.of("1.0.0", "2.0.0"), this.versions("npm-broken", "broken"), "a broken keep pattern never means keeping nothing");
 	}
 	
@@ -417,14 +417,14 @@ class RetentionIntegrationTest {
 		CompletableFuture<Void> deletion = CompletableFuture.runAsync(() -> {
 			try {
 				services.artifacts().transaction(work -> {
-					services.packages().lockVersions(work, "maven-race", packageName);
+					services.packages().lockVersions(work, this.id("maven-race"), packageName);
 					locked.countDown();
 					waited.set(this.awaitLockWait());
-					for (FileEntity file : services.artifacts().listByVersion(work, "maven-race", packageName, "1.0")) {
-						services.artifacts().delete(work, "maven-race", file.path());
+					for (FileEntity file : services.artifacts().listByVersion(work, this.id("maven-race"), packageName, "1.0")) {
+						services.artifacts().delete(work, this.id("maven-race"), file.path());
 					}
-					if (services.artifacts().listByVersion(work, "maven-race", packageName, "1.0").isEmpty()) {
-						services.packages().delete(work, "maven-race", packageName, "1.0");
+					if (services.artifacts().listByVersion(work, this.id("maven-race"), packageName, "1.0").isEmpty()) {
+						services.packages().delete(work, this.id("maven-race"), packageName, "1.0");
 					}
 					return null;
 				});
@@ -443,8 +443,8 @@ class RetentionIntegrationTest {
 		deletion.get(30, TimeUnit.SECONDS);
 		assertEquals(201, upload.get(30, TimeUnit.SECONDS).statusCode());
 		assertTrue(waited.get(), "the upload waits for the lock of the version until the deletion is committed");
-		assertNotNull(services.packages().get("maven-race", packageName, "1.0"), "the upload recreates the version it waited for");
-		assertEquals(List.of("org/example/race/1.0/race-1.0.pom"), services.artifacts().listByVersion("maven-race", packageName, "1.0").stream().map(FileEntity::path).toList());
+		assertNotNull(services.packages().get(this.id("maven-race"), packageName, "1.0"), "the upload recreates the version it waited for");
+		assertEquals(List.of("org/example/race/1.0/race-1.0.pom"), services.artifacts().listByVersion(this.id("maven-race"), packageName, "1.0").stream().map(FileEntity::path).toList());
 	}
 	
 	@Test
@@ -455,8 +455,8 @@ class RetentionIntegrationTest {
 		assertEquals(201, this.send("PUT", folder + "1.0/job-1.0.jar", "old").statusCode());
 		assertEquals(201, this.send("PUT", folder + "2.0/job-2.0.jar", "new").statusCode());
 		this.age("maven-race-job", 40);
-		this.sql("UPDATE package_versions SET created_at = now() WHERE repository = 'maven-race-job' AND version = '2.0'");
-		assertEquals(200, this.send("PATCH", "/api/repositories/maven-race-job/settings",
+		this.sql("UPDATE package_versions SET created_at = now() WHERE repository = (SELECT id FROM repositories WHERE name = 'maven-race-job') AND version = '2.0'");
+		assertEquals(200, this.send("PATCH", "/api/repositories/maven/maven-race-job/settings",
 			"{\"jobs.version-retention.enabled\":true,\"jobs.version-retention.dry-run\":false,\"jobs.version-retention.keep-last\":1}").statusCode());
 		Services services = this.server.services();
 		StoredBlob blob = services.artifacts().upload("sources".getBytes(StandardCharsets.UTF_8));
@@ -466,8 +466,8 @@ class RetentionIntegrationTest {
 		CompletableFuture<Void> upload = CompletableFuture.runAsync(() -> {
 			try {
 				services.artifacts().transaction(work -> {
-					services.artifacts().put(work, "maven-race-job", "org/example/job/1.0/job-1.0-sources.jar", blob, "application/java-archive", packageName, "1.0", null, "admin");
-					services.packages().ensure(work, "maven-race-job", packageName, "1.0", "{}", "admin");
+					services.artifacts().put(work, this.id("maven-race-job"), "org/example/job/1.0/job-1.0-sources.jar", blob, "application/java-archive", packageName, "1.0", null, "admin");
+					services.packages().ensure(work, this.id("maven-race-job"), packageName, "1.0", "{}", "admin");
 					recorded.countDown();
 					try {
 						release.await(30, TimeUnit.SECONDS);
@@ -489,11 +489,11 @@ class RetentionIntegrationTest {
 		JsonNode run = this.awaitRun("version-retention", previous);
 		assertTrue(run.get("success").asBoolean(), run.toString());
 		assertTrue(waited, "the job waits for the lock the upload holds on the version");
-		List<FileEntity> files = services.artifacts().listByVersion("maven-race-job", packageName, "1.0");
-		boolean kept = services.packages().get("maven-race-job", packageName, "1.0") != null;
+		List<FileEntity> files = services.artifacts().listByVersion(this.id("maven-race-job"), packageName, "1.0");
+		boolean kept = services.packages().get(this.id("maven-race-job"), packageName, "1.0") != null;
 		assertEquals(kept, !files.isEmpty(), "a file is never left without its version: " + files);
 		assertFalse(kept, "the job read the files after the upload was committed and deleted the version with all of them");
-		assertNotNull(services.packages().get("maven-race-job", packageName, "2.0"));
+		assertNotNull(services.packages().get(this.id("maven-race-job"), packageName, "2.0"));
 	}
 	
 	/**
@@ -522,8 +522,8 @@ class RetentionIntegrationTest {
 	 * Sets the creation time of all files and versions of a repository back.<br>
 	 */
 	private void age(String repository, int days) throws SQLException {
-		this.sql("UPDATE files SET created_at = now() - interval '" + days + " days' WHERE repository = '" + repository + "'");
-		this.sql("UPDATE package_versions SET created_at = now() - interval '" + days + " days' WHERE repository = '" + repository + "'");
+		this.sql("UPDATE files SET created_at = now() - interval '" + days + " days' WHERE repository = (SELECT id FROM repositories WHERE name = '" + repository + "')");
+		this.sql("UPDATE package_versions SET created_at = now() - interval '" + days + " days' WHERE repository = (SELECT id FROM repositories WHERE name = '" + repository + "')");
 	}
 
 	private void sql(String statement) throws SQLException {
@@ -586,20 +586,24 @@ class RetentionIntegrationTest {
 	}
 
 	private JsonNode settings(String repository) throws Exception {
-		HttpResponse<String> response = this.send("GET", "/api/repositories/" + repository + "/settings", null);
+		HttpResponse<String> response = this.send("GET", TestRepositories.path(this.client, this.base, ADMIN, repository) + "/settings", null);
 		assertEquals(200, response.statusCode(), response.body());
 		return Json.parse(response.body());
 	}
 
+	private String id(String repository) throws SqlException {
+		return Objects.requireNonNull(this.server.services().repositories().resolve(repository)).id();
+	}
+
 	private Set<String> versions(String repository, String packageName) throws Exception {
 		Set<String> versions = new HashSet<>();
-		Json.parse(this.send("GET", "/api/repositories/" + repository + "/packages/" + packageName, null).body()).get("versions").forEach(version -> versions.add(version.get("version").asString()));
+		Json.parse(this.send("GET", TestRepositories.path(this.client, this.base, ADMIN, repository) + "/packages/" + packageName, null).body()).get("versions").forEach(version -> versions.add(version.get("version").asString()));
 		return versions;
 	}
 
 	private Set<String> cachedFiles() throws Exception {
 		Set<String> files = new HashSet<>();
-		Json.parse(this.send("GET", "/api/repositories/files-remote/tree", null).body()).get("files").forEach(file -> files.add(file.get("path").asString()));
+		Json.parse(this.send("GET", "/api/repositories/generic/files-remote/tree", null).body()).get("files").forEach(file -> files.add(file.get("path").asString()));
 		return files;
 	}
 

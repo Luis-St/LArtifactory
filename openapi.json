@@ -2088,12 +2088,19 @@
         }
       }
     },
-    "/api/repositories/{name}" : {
+    "/api/repositories/{type}/{name}" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "Get a repository",
         "operationId" : "getRepository",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2129,6 +2136,13 @@
         "summary" : "Update a repository",
         "operationId" : "updateRepository",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2163,6 +2177,13 @@
         "summary" : "Delete a repository with all its content",
         "operationId" : "deleteRepository",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2177,13 +2198,20 @@
         }
       }
     },
-    "/api/repositories/{name}/documents" : {
+    "/api/repositories/{type}/{name}/documents" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "The README and the LICENSE of a package version, or of a folder of a generic repository",
         "description" : "The documents are extracted from the files of the version on the first request and kept until its files change, the format is markdown for Markdown files and text for everything else, a document longer than 256 KiB is cut off",
         "operationId" : "getDocuments",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2236,12 +2264,19 @@
         }
       }
     },
-    "/api/repositories/{name}/files" : {
+    "/api/repositories/{type}/{name}/files" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "List the files of a repository",
         "operationId" : "listFiles",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2298,12 +2333,19 @@
         }
       }
     },
-    "/api/repositories/{name}/integrity" : {
+    "/api/repositories/{type}/{name}/integrity" : {
       "get" : {
         "tags" : [ "Integrity" ],
         "summary" : "List the files of a repository whose stored content does not match their record (admin)",
         "operationId" : "listRepositoryIntegrityProblems",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2375,13 +2417,20 @@
         }
       }
     },
-    "/api/repositories/{name}/integrity/repair" : {
+    "/api/repositories/{type}/{name}/integrity/repair" : {
       "post" : {
         "tags" : [ "Integrity" ],
         "summary" : "Repair a file the integrity check reported (admin)",
         "description" : "verify reads the file again now, refetch fetches a cached file of a remote repository from the upstream again (Maven and generic repositories restore it right away, the other formats drop the cached copy so the next request fetches it), delete deletes the file. The repair is recorded in the audit log",
         "operationId" : "repairIntegrityProblem",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2442,12 +2491,19 @@
         }
       }
     },
-    "/api/repositories/{name}/packages" : {
+    "/api/repositories/{type}/{name}/packages" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "List the packages and versions of a repository",
         "operationId" : "listPackages",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2508,6 +2564,13 @@
         "summary" : "Delete a package version (or the whole package if no version is given) including its files",
         "operationId" : "deletePackage",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2535,12 +2598,19 @@
         }
       }
     },
-    "/api/repositories/{name}/packages/{package}" : {
+    "/api/repositories/{type}/{name}/packages/{package}" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "Get one package of a repository with its versions, tags and files",
         "operationId" : "getPackage",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2580,13 +2650,20 @@
         }
       }
     },
-    "/api/repositories/{name}/promote" : {
+    "/api/repositories/{type}/{name}/promote" : {
       "post" : {
         "tags" : [ "Repositories" ],
         "summary" : "Copy or move package versions into a local repository of the same type",
         "description" : "Requires READ on the versions of the source (and DELETE for a move) and WRITE on them in the target. The versions are promoted in one transaction with their files, metadata and tags, a file the target stores with other content is a conflict unless the target allows redeploys. A remote source promotes its cached versions, versions are only moved out of a local repository. A generic repository promotes a file or a folder (path, targetPath), a Debian package can be moved into another distribution and component, which a cached package of a remote repository needs",
         "operationId" : "promote",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "description" : "The source repository",
@@ -2668,13 +2745,20 @@
         }
       }
     },
-    "/api/repositories/{name}/settings" : {
+    "/api/repositories/{type}/{name}/settings" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "List the settings of a repository with their values (admin)",
         "description" : "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance and apply to the class and type of the repository",
         "operationId" : "listRepositorySettings",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2714,6 +2798,13 @@
         "description" : "The body is a json object of the new values by setting key, null resets a setting to its default value, e.g. {\"storage.max-size\": null} removes the storage quota",
         "operationId" : "updateRepositorySettings",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2770,13 +2861,20 @@
         }
       }
     },
-    "/api/repositories/{name}/signatures" : {
+    "/api/repositories/{type}/{name}/signatures" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "The signature status of the files of a version",
         "description" : "Each signed file (a Maven artifact, a PyPI distribution, an OCI manifest) with the result of the verification against the trusted keys of the repository (valid, invalid, unknown-key, unsigned or unverified), the signatures with their key fingerprint, and whether the server serves a signature of its own",
         "operationId" : "getSignatures",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2822,13 +2920,20 @@
         }
       }
     },
-    "/api/repositories/{name}/signing-key" : {
+    "/api/repositories/{type}/{name}/signing-key" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "The public key the server signs the content of a repository with",
         "description" : "The key that signs the indexes of a Debian repository, or the artifacts of a Maven repository that signs its artifacts, 404 for every other repository",
         "operationId" : "getSigningKey",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2860,12 +2965,19 @@
         }
       }
     },
-    "/api/repositories/{name}/tree" : {
+    "/api/repositories/{type}/{name}/tree" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "List the direct content of a folder of a repository",
         "operationId" : "listTree",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2894,12 +3006,19 @@
         }
       }
     },
-    "/api/repositories/{name}/trusted-keys" : {
+    "/api/repositories/{type}/{name}/trusted-keys" : {
       "get" : {
         "tags" : [ "Repositories" ],
         "summary" : "List the public keys a repository trusts for the verification of signatures (admin)",
         "operationId" : "listTrustedKeys",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -2949,6 +3068,13 @@
         "description" : "Maven and PyPI repositories trust armored OpenPGP public keys, OCI repositories PEM public keys of cosign and PEM certificates of Notation. Several keys can be added at once, a key the repository already trusts is kept. The files of the repository are verified again in the background",
         "operationId" : "addTrustedKeys",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -3002,13 +3128,20 @@
         }
       }
     },
-    "/api/repositories/{name}/trusted-keys/{fingerprint}" : {
+    "/api/repositories/{type}/{name}/trusted-keys/{fingerprint}" : {
       "delete" : {
         "tags" : [ "Repositories" ],
         "summary" : "Remove a public key a repository trusts (admin)",
         "description" : "The files of the repository are verified again in the background, signatures of the key become signatures of an unknown key",
         "operationId" : "removeTrustedKey",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -3040,13 +3173,20 @@
         }
       }
     },
-    "/api/repositories/{name}/upload" : {
+    "/api/repositories/{type}/{name}/upload" : {
       "post" : {
         "tags" : [ "Repositories" ],
         "summary" : "Upload artifacts to a local repository without a package client (web ui)",
         "description" : "A multipart/form-data request that publishes one version (or for generic repositories one file) like the protocol of the type. Fields per type: maven file, pom, extra0 with extra0.classifier and extra0.extension, groupId, artifactId, version and packaging (read from the pom or the pom.properties of the jar if missing, a minimal pom is generated without pom); generic file and path; pypi, npm (tag), nuget, cargo file; oci file (a docker save or OCI layout tarball), image and tags; debian file, distribution and component; go zip, module, version and optionally mod and info. 201 if something was stored, 200 if the identical files were already stored",
         "operationId" : "upload",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -3138,13 +3278,20 @@
         }
       }
     },
-    "/api/repositories/{name}/vulnerabilities" : {
+    "/api/repositories/{type}/{name}/vulnerabilities" : {
       "get" : {
         "tags" : [ "Vulnerabilities" ],
         "summary" : "The vulnerabilities of a package version",
         "description" : "The open and the resolved findings with their references, the time of the last scan and the OSV ecosystem the version was queried in. A virtual repository returns the findings of the version in its readable members",
         "operationId" : "getVersionVulnerabilities",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -3190,13 +3337,20 @@
         }
       }
     },
-    "/api/repositories/{name}/vulnerabilities/scan" : {
+    "/api/repositories/{type}/{name}/vulnerabilities/scan" : {
       "post" : {
         "tags" : [ "Vulnerabilities" ],
         "summary" : "Scan a package version for vulnerabilities now (admin)",
         "description" : "Asks OSV.dev for the vulnerabilities of the version right away, the scan has to be enabled for the instance and the repository",
         "operationId" : "scanVersionVulnerabilities",
         "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "name",
           "in" : "path",
           "required" : true,
@@ -4939,6 +5093,24 @@
       "Archived" : {
         "type" : "object",
         "properties" : {
+          "key" : {
+            "type" : "string"
+          },
+          "memberKeys" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "reference" : {
+            "type" : "string"
+          },
+          "isReferredBy" : {
+            "type" : "boolean"
+          },
+          "id" : {
+            "type" : "string"
+          },
           "name" : {
             "type" : "string"
           },
@@ -4953,8 +5125,15 @@
             "items" : {
               "type" : "string"
             }
+          },
+          "memberIds" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           }
-        }
+        },
+        "required" : [ "isReferredBy" ]
       },
       "BackupOptions" : {
         "type" : "object",
@@ -6509,6 +6688,9 @@
       "RepositoryResponse" : {
         "type" : "object",
         "properties" : {
+          "id" : {
+            "type" : "string"
+          },
           "name" : {
             "type" : "string"
           },
@@ -7642,6 +7824,9 @@
       "JobRepository" : {
         "type" : "object",
         "properties" : {
+          "id" : {
+            "type" : "string"
+          },
           "name" : {
             "type" : "string"
           },

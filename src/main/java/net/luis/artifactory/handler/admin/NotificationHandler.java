@@ -5,7 +5,6 @@ import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
 import net.luis.artifactory.auth.Principal;
 import net.luis.artifactory.database.entity.MailNotificationEntity;
-import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.request.NotificationActiveRequest;
 import net.luis.artifactory.dto.request.NotificationRequest;
 import net.luis.artifactory.dto.response.NotificationOptionsResponse;
@@ -49,9 +48,12 @@ public class NotificationHandler {
 		NotificationService notifications = this.services.notifications();
 		List<String> available = notifications.availableEvents(principal);
 		boolean all = entity.allRepositories();
-		List<String> readable = entity.repositoryList().isEmpty() ? List.of() : notifications.readableRepositories(principal).stream().map(RepositoryEntity::name).toList();
+		Map<String, String> readable = new HashMap<>();
+		if (!entity.repositoryList().isEmpty()) {
+			notifications.readableRepositories(principal).forEach(repository -> readable.put(repository.id(), repository.reference()));
+		}
 		return new NotificationResponse(entity.id(), entity.name(), entity.description(), entity.active(), notifications.eventsOf(entity).stream().filter(event -> available.contains(event.event())).toList(),
-			all ? null : entity.repositoryList().stream().filter(readable::contains).toList(), all ? null : entity.repositoryTypeList(), entity.ownChanges(), entity.createdAt());
+			all ? null : entity.repositoryList().stream().filter(readable::containsKey).map(readable::get).toList(), all ? null : entity.repositoryTypeList(), entity.ownChanges(), entity.createdAt());
 	}
 	
 	@OpenApi(

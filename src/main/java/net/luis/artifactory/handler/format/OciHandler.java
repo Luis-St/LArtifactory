@@ -341,13 +341,13 @@ public class OciHandler extends FormatHandler {
 		Instant threshold = Instant.now().minus(minAge);
 		int deleted = 0;
 		// Manifest pushes wait while the references are read and the blobs are deleted, the lock is reentrant for a caller that holds it already
-		Lock lock = referenceLock(repository.name());
+		Lock lock = referenceLock(repository.id());
 		lock.lock();
 		try {
 			Set<String> referenced = referencedDigests(services, repository);
-			for (FileEntity file : services.artifacts().list(repository.name(), "blobs/sha256/")) {
+			for (FileEntity file : services.artifacts().list(repository.id(), "blobs/sha256/")) {
 				String digest = "sha256:" + file.path().substring("blobs/sha256/".length());
-				if (file.createdAt().isBefore(threshold) && !referenced.contains(digest) && services.artifacts().delete(repository.name(), file.path())) {
+				if (file.createdAt().isBefore(threshold) && !referenced.contains(digest) && services.artifacts().delete(repository.id(), file.path())) {
 					deleted++;
 				}
 			}
@@ -401,8 +401,8 @@ public class OciHandler extends FormatHandler {
 	@NonNull
 	private static Set<String> referencedDigests(@NonNull Services services, @NonNull RepositoryEntity repository) throws SqlException {
 		Set<String> referenced = new HashSet<>();
-		List<String> images = services.packages().packageNames(repository.name());
-		for (List<PackageVersionEntity> versions : services.packages().versions(repository.name(), images).values()) {
+		List<String> images = services.packages().packageNames(repository.id());
+		for (List<PackageVersionEntity> versions : services.packages().versions(repository.id(), images).values()) {
 			for (PackageVersionEntity version : versions) {
 				Json.parseObject(version.metadata()).path("blobs").forEach(digest -> referenced.add(digest.asString()));
 			}
@@ -612,7 +612,7 @@ public class OciHandler extends FormatHandler {
 		SortedSet<String> names = new TreeSet<>();
 		if (this.classOf(repository) == RepositoryClass.VIRTUAL) {
 			for (RepositoryAccess member : this.members(repository, access.principal())) {
-				for (String image : this.services.packages().packageNames(member.repository().name())) {
+				for (String image : this.services.packages().packageNames(member.repository().id())) {
 					if (member.allows(AccessLevel.READ, image) && access.allows(AccessLevel.READ, image)) {
 						names.add(image);
 					}
@@ -620,7 +620,7 @@ public class OciHandler extends FormatHandler {
 			}
 			return names;
 		}
-		for (String image : this.services.packages().packageNames(repository.name())) {
+		for (String image : this.services.packages().packageNames(repository.id())) {
 			if (access.allows(AccessLevel.READ, image)) {
 				names.add(image);
 			}
@@ -724,7 +724,7 @@ public class OciHandler extends FormatHandler {
 	 * and the caller could push the same content again anyway.<br>
 	 */
 	private boolean requiresSignature(@NonNull RepositoryEntity repository, @Nullable Principal principal, @NonNull String image) throws SqlException {
-		if (this.services.signatures().policy(repository.name()) != SignatureService.Policy.REQUIRE) {
+		if (this.services.signatures().policy(repository.id()) != SignatureService.Policy.REQUIRE) {
 			return false;
 		}
 		return this.classOf(repository) != RepositoryClass.LOCAL || !this.services.auth().access(principal, repository).allows(AccessLevel.WRITE, image);
@@ -735,8 +735,8 @@ public class OciHandler extends FormatHandler {
 											 @Nullable String accept) throws Exception {
 		switch (kind) {
 			case LOCAL -> {
-				String digest = DIGEST.matcher(reference).matches() ? reference : this.services.packages().tags(repository.name(), image).get(reference);
-				FileEntity file = digest == null ? null : this.services.artifacts().get(repository.name(), manifestPath(image, digest));
+				String digest = DIGEST.matcher(reference).matches() ? reference : this.services.packages().tags(repository.id(), image).get(reference);
+				FileEntity file = digest == null ? null : this.services.artifacts().get(repository.id(), manifestPath(image, digest));
 				return file == null ? null : new ResolvedManifest(digest, file.contentType(), new RemoteContent.RemoteFile(file, true), null);
 			}
 			case REMOTE -> {
@@ -783,7 +783,7 @@ public class OciHandler extends FormatHandler {
 		}
 		String mediaType = mediaType(ctx.header("Content-Type"), manifest);
 		// The references are checked and the manifest is committed while no blob of the repository can be deleted
-		Lock lock = REFERENCE_LOCKS.get(repository.name()).readLock();
+		Lock lock = REFERENCE_LOCKS.get(repository.id()).readLock();
 		lock.lock();
 		try {
 			this.commitManifest(ctx, repository, image, reference, byDigest, principal, body, digest, manifest, mediaType);
@@ -848,7 +848,7 @@ public class OciHandler extends FormatHandler {
 	 */
 	@Nullable
 	private JsonNode storedManifest(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws SqlException {
-		FileEntity file = this.services.artifacts().get(work, repository.name(), manifestPath(image, digest));
+		FileEntity file = this.services.artifacts().get(work, repository.id(), manifestPath(image, digest));
 		if (file == null) {
 			return null;
 		}
@@ -872,7 +872,7 @@ public class OciHandler extends FormatHandler {
 	 * @throws HttpError 409 if the tag points to another manifest and may not be moved
 	 */
 	private boolean pointTag(@NonNull UnitOfWork work, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest, @Nullable String actor) throws SqlException {
-		String current = this.services.packages().claimTag(work, repository.name(), image, tag, digest);
+		String current = this.services.packages().claimTag(work, repository.id(), image, tag, digest);
 		if (current == null) {
 			this.announceTag(work, repository, image, tag, digest, actor);
 			return true;
@@ -884,7 +884,7 @@ public class OciHandler extends FormatHandler {
 			throw error(409, "DENIED", "Tag " + tag + " of " + image + " already exists in repository " + repository.name() + ", the repository does not allow redeploys and the tag matches none of its mutable tag patterns"
 				+ (OciSignatures.isSignatureTag(tag) ? ", a signature tag only accepts a manifest that keeps the signatures of the current one" : ""));
 		}
-		this.services.packages().setTag(work, repository.name(), image, tag, digest);
+		this.services.packages().setTag(work, repository.id(), image, tag, digest);
 		this.announceTag(work, repository, image, tag, digest, actor);
 		return true;
 	}
@@ -896,7 +896,7 @@ public class OciHandler extends FormatHandler {
 		if (OciSignatures.isSignatureTag(tag)) {
 			return;
 		}
-		work.afterCommit(() -> this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_TAGGED, repository.name(), image + ":" + tag)
+		work.afterCommit(() -> this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_TAGGED, repository, image + ":" + tag)
 			.with("package", image).with("tag", tag).with("digest", digest).with("actor", actor)));
 	}
 	
@@ -920,13 +920,13 @@ public class OciHandler extends FormatHandler {
 		ObjectNode metadata = this.validateReferences(work, repository, image, principal, manifest, mediaType);
 		metadata.put("size", blob.size());
 		String path = manifestPath(image, digest);
-		if (this.services.artifacts().get(work, repository.name(), path) == null) {
-			this.services.artifacts().put(work, repository.name(), path, blob, mediaType, image, digest, null, username(principal));
+		if (this.services.artifacts().get(work, repository.id(), path) == null) {
+			this.services.artifacts().put(work, repository.id(), path, blob, mediaType, image, digest, null, username(principal));
 		}
-		if (!this.services.packages().ensure(work, repository.name(), image, digest, Json.write(metadata), username(principal))) {
+		if (!this.services.packages().ensure(work, repository.id(), image, digest, Json.write(metadata), username(principal))) {
 			// A push of a stored manifest restarts its minimum age for the cleanup of untagged manifests, so an index pushed right after it can rely on it
 			metadata.put(PUSHED_AT, Instant.now().toString());
-			this.services.packages().updateMetadata(work, repository.name(), image, digest, Json.write(metadata));
+			this.services.packages().updateMetadata(work, repository.id(), image, digest, Json.write(metadata));
 		}
 		if (tag != null) {
 			this.pointTag(work, repository, image, tag, digest, username(principal));
@@ -949,7 +949,7 @@ public class OciHandler extends FormatHandler {
 			}
 			for (JsonNode child : manifests) {
 				String digest = this.requireDigest(Json.text(child, "digest", ""));
-				if (this.services.artifacts().get(work, repository.name(), manifestPath(image, digest)) == null) {
+				if (this.services.artifacts().get(work, repository.id(), manifestPath(image, digest)) == null) {
 					throw error(400, "MANIFEST_BLOB_UNKNOWN", "Referenced manifest " + digest + " is unknown, push it first");
 				}
 			}
@@ -960,7 +960,7 @@ public class OciHandler extends FormatHandler {
 			RepositoryAccess access = null;
 			for (String digest : referencedBlobs(manifest)) {
 				this.requireDigest(digest);
-				boolean known = this.services.artifacts().get(work, repository.name(), blobPath(digest)) != null;
+				boolean known = this.services.artifacts().get(work, repository.id(), blobPath(digest)) != null;
 				if (known) {
 					access = access == null ? this.services.auth().access(principal, repository) : access;
 					known = access.allows(AccessLevel.READ) || this.mayReference(access, image, digest);
@@ -988,7 +988,7 @@ public class OciHandler extends FormatHandler {
 			return true;
 		}
 		// One query for the manifests whose metadata names the digest, instead of one per image of the repository
-		for (PackageVersionEntity version : this.services.packages().versionsWithMetadataContaining(repository.name(), "\"" + digest + "\"")) {
+		for (PackageVersionEntity version : this.services.packages().versionsWithMetadataContaining(repository.id(), "\"" + digest + "\"")) {
 			if (access.allows(AccessLevel.READ, version.packageName()) && references(version, digest)) {
 				return true;
 			}
@@ -998,24 +998,24 @@ public class OciHandler extends FormatHandler {
 	
 	@NonNull
 	private static String uploadProofKey(@NonNull RepositoryEntity repository, @NonNull String image, @Nullable Principal principal, @NonNull String digest) {
-		return repository.name() + "\n" + image + "\n" + Objects.requireNonNullElse(username(principal), "") + "\n" + digest;
+		return repository.id() + "\n" + image + "\n" + Objects.requireNonNullElse(username(principal), "") + "\n" + digest;
 	}
 	
 	private void deleteManifest(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String reference) throws Exception {
 		this.authorize(ctx, repository, AccessLevel.DELETE, image);
 		if (!DIGEST.matcher(reference).matches()) {
-			if (!TAG.matcher(reference).matches() || !this.services.packages().deleteTag(repository.name(), image, reference)) {
+			if (!TAG.matcher(reference).matches() || !this.services.packages().deleteTag(repository.id(), image, reference)) {
 				throw error(404, "MANIFEST_UNKNOWN", "Unknown tag " + reference);
 			}
 			ctx.status(202).result("");
 			return;
 		}
 		boolean deleted = this.services.artifacts().transaction(work -> {
-			boolean removed = this.services.packages().delete(work, repository.name(), image, reference);
-			removed |= this.services.artifacts().delete(work, repository.name(), manifestPath(image, reference));
-			for (Map.Entry<String, String> tag : this.services.packages().tags(work, repository.name(), image).entrySet()) {
+			boolean removed = this.services.packages().delete(work, repository.id(), image, reference);
+			removed |= this.services.artifacts().delete(work, repository.id(), manifestPath(image, reference));
+			for (Map.Entry<String, String> tag : this.services.packages().tags(work, repository.id(), image).entrySet()) {
 				if (tag.getValue().equals(reference)) {
-					this.services.packages().deleteTag(work, repository.name(), image, tag.getKey());
+					this.services.packages().deleteTag(work, repository.id(), image, tag.getKey());
 				}
 			}
 			return removed;
@@ -1068,8 +1068,8 @@ public class OciHandler extends FormatHandler {
 				return tags;
 			}
 		}
-		SortedSet<String> tags = new TreeSet<>(this.services.packages().tags(repository.name(), image).keySet());
-		return tags.isEmpty() && this.services.packages().versions(repository.name(), image).isEmpty() ? null : tags;
+		SortedSet<String> tags = new TreeSet<>(this.services.packages().tags(repository.id(), image).keySet());
+		return tags.isEmpty() && this.services.packages().versions(repository.id(), image).isEmpty() ? null : tags;
 	}
 	//endregion
 	
@@ -1132,11 +1132,11 @@ public class OciHandler extends FormatHandler {
 					}
 					return descriptors;
 				} catch (IOException | JacksonException e) {
-					LOGGER.warn("Failed to read the referrers of {} from the upstream of {}: {}", image, repository.name(), e.getMessage());
+					LOGGER.warn("Failed to read the referrers of {} from the upstream of {}: {}", image, repository.reference(), e.getMessage());
 				}
 			}
 		}
-		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
+		for (PackageVersionEntity version : this.services.packages().versions(repository.id(), image)) {
 			ObjectNode metadata = Json.parseObject(version.metadata());
 			if (!digest.equals(Json.text(metadata, "subject")) || (artifactType != null && !artifactType.equals(Json.text(metadata, "artifactType")))) {
 				continue;
@@ -1171,14 +1171,14 @@ public class OciHandler extends FormatHandler {
 			case "DELETE" -> {
 				this.authorize(ctx, repository, AccessLevel.DELETE);
 				this.requireDigest(digest);
-				Lock lock = REFERENCE_LOCKS.get(repository.name()).writeLock();
+				Lock lock = REFERENCE_LOCKS.get(repository.id()).writeLock();
 				lock.lock();
 				try {
 					// Deleting a referenced blob is allowed by the spec, but leaves a manifest that is served and can not be pulled
 					if (referencedDigests(this.services, repository).contains(digest)) {
 						throw error(409, "DENIED", "Blob " + digest + " is referenced by a manifest, delete the manifest first");
 					}
-					if (!this.services.artifacts().delete(repository.name(), blobPath(digest))) {
+					if (!this.services.artifacts().delete(repository.id(), blobPath(digest))) {
 						throw error(404, "BLOB_UNKNOWN", "Unknown blob " + digest);
 					}
 				} finally {
@@ -1208,7 +1208,7 @@ public class OciHandler extends FormatHandler {
 			}
 			return false;
 		}
-		FileEntity file = this.services.artifacts().get(repository.name(), blobPath(digest));
+		FileEntity file = this.services.artifacts().get(repository.id(), blobPath(digest));
 		if (file != null && (access.allows(AccessLevel.READ) || this.referencedBy(repository, image, digest))) {
 			ctx.header("Docker-Content-Digest", digest);
 			this.services.artifacts().serve(ctx, file, BLOB_CONTENT_TYPE);
@@ -1236,7 +1236,7 @@ public class OciHandler extends FormatHandler {
 			}
 			return null;
 		}
-		FileEntity file = this.services.artifacts().get(repository.name(), blobPath(digest));
+		FileEntity file = this.services.artifacts().get(repository.id(), blobPath(digest));
 		if (file != null) {
 			return file.size() > limit ? null : this.services.artifacts().blobStore().read(file.sha256());
 		}
@@ -1251,7 +1251,7 @@ public class OciHandler extends FormatHandler {
 			byte[] content = response.status() == 200 ? response.body().readNBytes(limit + 1) : null;
 			return content == null || content.length > limit || !digest.equals(sha256(content)) ? null : content;
 		} catch (IOException e) {
-			LOGGER.warn("Failed to read the blob {} of {} from the upstream of {}: {}", digest, image, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to read the blob {} of {} from the upstream of {}: {}", digest, image, repository.reference(), e.getMessage());
 			return null;
 		}
 	}
@@ -1264,7 +1264,7 @@ public class OciHandler extends FormatHandler {
 		// A caller restricted to some images uploads instead, a mount would tell it whether a blob of another image exists
 		String mount = ctx.queryParam("mount");
 		if (mount != null && DIGEST.matcher(mount).matches() && this.services.auth().access(principal, repository).allows(AccessLevel.READ)
-			&& this.services.artifacts().get(repository.name(), blobPath(mount)) != null) {
+			&& this.services.artifacts().get(repository.id(), blobPath(mount)) != null) {
 			this.created(ctx, blobUrl, mount);
 			return;
 		}
@@ -1291,7 +1291,7 @@ public class OciHandler extends FormatHandler {
 		}
 		String id = UUID.randomUUID().toString();
 		Path file = this.services.artifacts().blobStore().createTemporaryFile("oci-upload-");
-		this.uploads.put(id, new UploadSession(repository.name(), image, username(principal), file));
+		this.uploads.put(id, new UploadSession(repository.id(), image, username(principal), file));
 		// Clearing the temporary directory by hand skips the files of open upload sessions
 		this.services.artifacts().blobStore().retainTemporaryFile(file);
 		ctx.header("Location", blobUrl + "uploads/" + id);
@@ -1303,7 +1303,7 @@ public class OciHandler extends FormatHandler {
 	private void upload(@NonNull Context ctx, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String id, @NonNull String method) throws Exception {
 		Principal principal = this.authorize(ctx, repository, AccessLevel.WRITE, image);
 		UploadSession session = this.uploads.get(id);
-		if (session == null || !session.repository.equals(repository.name()) || !session.image.equals(image) || !Objects.equals(session.username, username(principal)) || !Files.exists(session.file)) {
+		if (session == null || !session.repository.equals(repository.id()) || !session.image.equals(image) || !Objects.equals(session.username, username(principal)) || !Files.exists(session.file)) {
 			throw error(404, "BLOB_UPLOAD_UNKNOWN", "Unknown upload " + id);
 		}
 		String uploadUrl = this.registryUrl(ctx, repository) + image + "/blobs/uploads/" + id;
@@ -1395,8 +1395,8 @@ public class OciHandler extends FormatHandler {
 		}
 		this.uploadProofs.put(uploadProofKey(repository, image, principal, digest), Instant.now());
 		String path = blobPath(digest);
-		if (this.services.artifacts().get(work, repository.name(), path) == null) {
-			this.services.artifacts().put(work, repository.name(), path, blob, BLOB_CONTENT_TYPE, null, null, null, username(principal));
+		if (this.services.artifacts().get(work, repository.id(), path) == null) {
+			this.services.artifacts().put(work, repository.id(), path, blob, BLOB_CONTENT_TYPE, null, null, null, username(principal));
 		}
 	}
 	
@@ -1404,7 +1404,7 @@ public class OciHandler extends FormatHandler {
 	 * Whether a manifest of the image references the blob.<br>
 	 */
 	private boolean referencedBy(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest) throws SqlException {
-		for (PackageVersionEntity version : this.services.packages().versions(repository.name(), image)) {
+		for (PackageVersionEntity version : this.services.packages().versions(repository.id(), image)) {
 			if (references(version, digest)) {
 				return true;
 			}
@@ -1459,7 +1459,7 @@ public class OciHandler extends FormatHandler {
 			return null;
 		}
 		String path = manifestPath(image, digest);
-		FileEntity cached = this.services.artifacts().get(repository.name(), path);
+		FileEntity cached = this.services.artifacts().get(repository.id(), path);
 		if (cached != null) {
 			if (!byDigest) {
 				this.updateTag(repository, image, reference, digest);
@@ -1479,7 +1479,7 @@ public class OciHandler extends FormatHandler {
 			body = response.body().readNBytes((int) MAX_MANIFEST_SIZE + 1);
 			contentType = response.contentType();
 		} catch (IOException e) {
-			LOGGER.warn("Failed to read the manifest {} of {} from the upstream of {}: {}", digest, image, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to read the manifest {} of {} from the upstream of {}: {}", digest, image, repository.reference(), e.getMessage());
 			return null;
 		}
 		if (body.length > MAX_MANIFEST_SIZE || !digest.equals(sha256(body))) {
@@ -1520,7 +1520,7 @@ public class OciHandler extends FormatHandler {
 	@Nullable
 	private String remoteTag(@NonNull RepositoryEntity repository, @NonNull RemoteConfigEntity remote, @NonNull String image, @NonNull String tag, @Nullable String accept, @NonNull String acceptHeader) throws Exception {
 		String key = "tags/" + image + ":" + tag;
-		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.name(), key);
+		RemoteMetadataEntity stored = this.services.repositories().remoteMetadata(repository.id(), key);
 		ObjectNode entry = null;
 		if (stored != null) {
 			try {
@@ -1555,7 +1555,7 @@ public class OciHandler extends FormatHandler {
 						mediaType = manifest.contentType();
 					}
 				} catch (IOException e) {
-					LOGGER.warn("Failed to read the manifest {}:{} from the upstream of {}: {}", image, tag, repository.name(), e.getMessage());
+					LOGGER.warn("Failed to read the manifest {}:{} from the upstream of {}: {}", image, tag, repository.reference(), e.getMessage());
 				}
 			}
 		}
@@ -1567,7 +1567,7 @@ public class OciHandler extends FormatHandler {
 		if (mediaType != null) {
 			value.put("mediaType", mediaType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT));
 		}
-		this.services.repositories().storeRemoteMetadata(new RemoteMetadataEntity(repository.name(), key, Json.write(value), "application/json", remote.url(), null, null, Instant.now()));
+		this.services.repositories().storeRemoteMetadata(new RemoteMetadataEntity(repository.id(), key, Json.write(value), "application/json", remote.url(), null, null, Instant.now()));
 		return digest;
 	}
 	
@@ -1575,8 +1575,8 @@ public class OciHandler extends FormatHandler {
 	 * Points the tag of a cached image to the digest it resolved to, so the web ui shows the tags of the cached images.<br>
 	 */
 	private void updateTag(@NonNull RepositoryEntity repository, @NonNull String image, @NonNull String tag, @NonNull String digest) throws SqlException {
-		if (!digest.equals(this.services.packages().tags(repository.name(), image).get(tag)) && this.services.packages().get(repository.name(), image, digest) != null) {
-			this.services.packages().setTag(repository.name(), image, tag, digest);
+		if (!digest.equals(this.services.packages().tags(repository.id(), image).get(tag)) && this.services.packages().get(repository.id(), image, digest) != null) {
+			this.services.packages().setTag(repository.id(), image, tag, digest);
 		}
 	}
 	
@@ -1617,7 +1617,7 @@ public class OciHandler extends FormatHandler {
 		try (response) {
 			blob = this.services.artifacts().upload(response.body());
 		} catch (IOException | HttpError e) {
-			LOGGER.warn("Failed to cache the blob {} from the upstream of {}: {}", digest, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to cache the blob {} from the upstream of {}: {}", digest, repository.reference(), e.getMessage());
 			throw error(502, "BLOB_UNKNOWN", "The blob " + digest + " could not be fetched from the upstream");
 		}
 		if (!digest.equals("sha256:" + blob.sha256())) {
@@ -1653,7 +1653,7 @@ public class OciHandler extends FormatHandler {
 			}
 			body = Json.parse(response.body().readNBytes(MAX_UPSTREAM_DOCUMENT));
 		} catch (IOException | JacksonException e) {
-			LOGGER.warn("Failed to read the tags of {} from the upstream of {}: {}", image, repository.name(), e.getMessage());
+			LOGGER.warn("Failed to read the tags of {} from the upstream of {}: {}", image, repository.reference(), e.getMessage());
 			return false;
 		}
 		ObjectNode root = Json.object();
@@ -1720,7 +1720,7 @@ public class OciHandler extends FormatHandler {
 	@Override
 	@NonNull
 	public List<FileSignature> signatures(@NonNull RepositoryAccess access, @NonNull String packageName, @NonNull String version) throws Exception {
-		if (this.services.signatures().policy(access.repository().name()) == SignatureService.Policy.OFF || !DIGEST.matcher(version).matches()
+		if (this.services.signatures().policy(access.repository().id()) == SignatureService.Policy.OFF || !DIGEST.matcher(version).matches()
 			|| !access.allowsVersion(AccessLevel.READ, packageName, version)) {
 			return List.of();
 		}
@@ -1730,7 +1730,7 @@ public class OciHandler extends FormatHandler {
 	@Override
 	@NonNull
 	public SignatureSummary verifySignatures(@NonNull RepositoryEntity repository) throws Exception {
-		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.name()) == SignatureService.Policy.OFF) {
+		if (this.classOf(repository) != RepositoryClass.LOCAL || this.services.signatures().policy(repository.id()) == SignatureService.Policy.OFF) {
 			return new SignatureSummary(0, 0);
 		}
 		return this.signatures.verifyAll(repository);
@@ -1776,13 +1776,13 @@ public class OciHandler extends FormatHandler {
 			tags.addAll(archive.tags());
 		}
 		Principal principal = upload.access().principal();
-		Map<String, String> before = this.services.packages().tags(repository.name(), image);
-		boolean existed = this.services.packages().get(repository.name(), image, archive.top()) != null;
+		Map<String, String> before = this.services.packages().tags(repository.id(), image);
+		boolean existed = this.services.packages().get(repository.id(), image, archive.top()) != null;
 		Map<String, StoredBlob> bodies = new HashMap<>();
 		for (ImportedManifest manifest : archive.manifests()) {
 			bodies.put(manifest.digest(), this.services.artifacts().upload(manifest.body()));
 		}
-		Lock lock = REFERENCE_LOCKS.get(repository.name()).readLock();
+		Lock lock = REFERENCE_LOCKS.get(repository.id()).readLock();
 		lock.lock();
 		try {
 			// One transaction, a tarball that fails in the middle leaves no half imported image
@@ -1826,10 +1826,10 @@ public class OciHandler extends FormatHandler {
 						if (entry.isFile()) {
 							StoredBlob blob = this.services.artifacts().upload(tar.content());
 							entries.put(entry.name(), blob);
-							if (this.services.artifacts().get(repository.name(), blobPath("sha256:" + blob.sha256())) == null) {
+							if (this.services.artifacts().get(repository.id(), blobPath("sha256:" + blob.sha256())) == null) {
 								// The quota of the repository is checked against the running total, not only once every entry was stored
 								added[0] += blob.size();
-								this.services.artifacts().requireQuota(repository.name(), null, added[0]);
+								this.services.artifacts().requireQuota(repository.id(), null, added[0]);
 							}
 						}
 					}
@@ -2018,7 +2018,7 @@ public class OciHandler extends FormatHandler {
 		String image = Objects.requireNonNull(promotion.packageName());
 		Map<String, PromotedVersion> plans = new LinkedHashMap<>();
 		for (String reference : promotion.versions()) {
-			String digest = DIGEST.matcher(reference).matches() ? reference : this.services.packages().tags(source.name(), image).get(reference);
+			String digest = DIGEST.matcher(reference).matches() ? reference : this.services.packages().tags(source.id(), image).get(reference);
 			if (digest == null) {
 				throw HttpError.notFound("No such manifest " + image + " " + reference + " in repository " + source.name());
 			}
@@ -2036,14 +2036,14 @@ public class OciHandler extends FormatHandler {
 		ObjectNode metadata = Json.parseObject(plan.metadata());
 		List<PromotedFile> files = new ArrayList<>(plan.files());
 		if (INDEX_TYPES.contains(Json.text(metadata, "mediaType"))) {
-			FileEntity file = this.services.artifacts().get(source.name(), manifestPath(image, digest));
+			FileEntity file = this.services.artifacts().get(source.id(), manifestPath(image, digest));
 			if (file == null) {
 				throw HttpError.conflict("The manifest " + digest + " of " + image + " is not stored in repository " + source.name());
 			}
 			for (JsonNode child : Json.parse(this.services.artifacts().blobStore().read(file.sha256())).path("manifests")) {
 				String childDigest = Json.text(child, "digest");
 				if (childDigest != null && DIGEST.matcher(childDigest).matches()) {
-					if (this.services.packages().get(source.name(), image, childDigest) == null) {
+					if (this.services.packages().get(source.id(), image, childDigest) == null) {
 						throw HttpError.conflict("The manifest " + childDigest + " of the index " + digest + " is not stored in repository " + source.name()
 							+ (promotion.sourceKind() == RepositoryClass.REMOTE ? ", pull the image of every platform through it first" : ""));
 					}
@@ -2052,7 +2052,7 @@ public class OciHandler extends FormatHandler {
 			}
 		}
 		for (JsonNode blob : metadata.path("blobs")) {
-			FileEntity file = this.services.artifacts().get(source.name(), blobPath(blob.asString()));
+			FileEntity file = this.services.artifacts().get(source.id(), blobPath(blob.asString()));
 			if (file == null) {
 				throw HttpError.conflict("The blob " + blob.asString() + " of " + image + " is not stored in repository " + source.name()
 					+ (promotion.sourceKind() == RepositoryClass.REMOTE ? ", pull the image through it first" : ""));
@@ -2060,7 +2060,7 @@ public class OciHandler extends FormatHandler {
 			files.add(new PromotedFile(file.path(), ArtifactService.blobOf(file), file.contentType(), null, null, null, file, false));
 		}
 		Map<String, String> tags = new LinkedHashMap<>();
-		Map<String, String> sourceTags = this.services.packages().tags(source.name(), image);
+		Map<String, String> sourceTags = this.services.packages().tags(source.id(), image);
 		if (top) {
 			sourceTags.forEach((tag, target) -> {
 				if (target.equals(digest)) {
@@ -2070,14 +2070,14 @@ public class OciHandler extends FormatHandler {
 		}
 		plans.put(digest, plan.withFiles(files).withTags(tags));
 		// The signatures, attestations and SBOMs of a manifest are promoted with it, a target that requires signatures would refuse the image otherwise
-		for (PackageVersionEntity referrer : this.services.packages().versions(source.name(), image)) {
+		for (PackageVersionEntity referrer : this.services.packages().versions(source.id(), image)) {
 			if (digest.equals(Json.text(Json.parseObject(referrer.metadata()), "subject"))) {
 				this.planManifest(promotion, image, referrer.version(), plans, false, depth);
 			}
 		}
 		String signatureTag = CosignVerifier.signatureTag(digest);
 		String signature = sourceTags.get(signatureTag);
-		if (signature != null && this.services.packages().get(source.name(), image, signature) != null) {
+		if (signature != null && this.services.packages().get(source.id(), image, signature) != null) {
 			this.planManifest(promotion, image, signature, plans, false, depth);
 			PromotedVersion signaturePlan = plans.get(signature);
 			Map<String, String> signatureTags = new LinkedHashMap<>(signaturePlan.tags());
@@ -2110,7 +2110,7 @@ public class OciHandler extends FormatHandler {
 	 */
 	@Override
 	public Promotion.@NonNull Result promote(@NonNull Promotion promotion) throws Exception {
-		Lock lock = REFERENCE_LOCKS.get(promotion.target().repository().name()).readLock();
+		Lock lock = REFERENCE_LOCKS.get(promotion.target().repository().id()).readLock();
 		lock.lock();
 		try {
 			return super.promote(promotion);

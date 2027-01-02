@@ -2,9 +2,9 @@ import {type FormEvent, useMemo, useState} from 'react';
 import {api} from '../api';
 import {isDigest, shortDigest} from '../format';
 import {useAsync} from '../hooks';
-import {href, versionHref} from '../router';
+import {versionHref, repositoryHref} from '../router';
 import {useSession} from '../session';
-import {includesLevel, type PromoteResult, type Repository} from '../types';
+import {includesLevel, type PromoteResult, type Repository, repositoryRef} from '../types';
 import {Select} from './Select';
 import {Button, ErrorBox, errorText, Field, Modal, Segmented, Spinner} from './ui';
 
@@ -47,7 +47,7 @@ export function PromoteDialog({repository, packageName, versions, selected, path
 		setBusy(true);
 		setError(undefined);
 		try {
-			const promoted = await api.promote(repository.name, {
+			const promoted = await api.promote(repositoryRef(repository), {
 				target: chosen,
 				mode,
 				...(generic ? {path, targetPath: targetPath.trim() || undefined} : {packageName, versions: picked}),
@@ -66,7 +66,7 @@ export function PromoteDialog({repository, packageName, versions, selected, path
 	const subject = generic ? path : picked.length === 1 ? `${packageName} ${label(picked[0])}` : `${picked.length} versions of ${packageName}`;
 	if (result) {
 		const link = result.packageName && result.versions.length === 1 ? versionHref(result.target, result.packageName, result.versions[0])
-			: result.packageName ? href('repositories', result.target, 'packages', result.packageName) : `${href('repositories', result.target)}?tab=files`;
+			: result.packageName ? repositoryHref(result.target, 'packages', result.packageName) : `${repositoryHref(result.target)}?tab=files`;
 		return (
 			<Modal title="Promoted" onClose={onClose} footer={<>
 				<Button onClick={onClose}>Close</Button>

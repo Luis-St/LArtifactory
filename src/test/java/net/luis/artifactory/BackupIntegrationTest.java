@@ -296,7 +296,7 @@ class BackupIntegrationTest {
 
 		JsonNode report = this.importArchive(this.target, this.targetAdmin, uploadedId, "{\"mode\":\"full\",\"passphrase\":\"" + PASSPHRASE + "\"}");
 		assertEquals("completed", report.get("status").asString(), report.toString());
-		assertEquals("created", actions(report).get("releases").split(":")[0]);
+		assertEquals("created", actions(report).get("maven/releases").split(":")[0]);
 
 		// The users, the pepper and the token came with the backup, the administrator of the target is the one of the backup now
 		this.expect(200, this.target, "GET", "/api/me", basic("alice", ALICE_PASSWORD), null);
@@ -316,7 +316,7 @@ class BackupIntegrationTest {
 		assertTrue(this.expect(200, this.target, "GET", "/debian/deb/dists/stable/main/binary-amd64/Packages", this.admin, null).body().contains("Package: lat-backup"));
 
 		// The configuration
-		JsonNode proxy = Json.parse(this.expect(200, this.target, "GET", "/api/repositories/proxy", this.admin, null).body());
+		JsonNode proxy = Json.parse(this.expect(200, this.target, "GET", "/api/repositories/maven/proxy", this.admin, null).body());
 		assertTrue(proxy.get("remote").get("hasPassword").asBoolean());
 		assertTrue(this.expect(200, this.target, "GET", "/api/permissions?group=team", this.admin, null).body().contains("releases"));
 		assertTrue(this.expect(200, this.target, "GET", "/api/groups/team", this.admin, null).body().contains("alice"));
@@ -341,19 +341,19 @@ class BackupIntegrationTest {
 
 		JsonNode skipped = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"skip\"}");
 		assertEquals("completed", skipped.get("status").asString(), skipped.toString());
-		assertEquals(Map.of("files", "skipped", "releases", "skipped", "swap", "skipped"), actions(skipped));
+		assertEquals(Map.of("generic/files", "skipped", "maven/releases", "skipped", "generic/swap", "skipped"), actions(skipped));
 
 		assertEquals(List.of("group:team"), archive.get("manifest").get("grantSubjects").valueStream().map(JsonNode::asString).toList());
 		JsonNode renamed = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\",\"repositories\":[\"files\",\"releases\"],\"grantSubjects\":[\"group:team\"]}");
 		assertEquals("completed", renamed.get("status").asString(), renamed.toString());
-		String renamedFiles = actions(renamed).get("files");
-		assertTrue(renamedFiles.startsWith("renamed:files-imported"), renamedFiles);
-		assertTrue(actions(renamed).get("releases").startsWith("renamed:releases-imported"), renamed.toString());
-		assertEquals(CONTENT, this.expect(200, this.source, "GET", "/generic/" + renamedFiles.substring("renamed:".length()) + "/docs/a.txt", this.admin, null).body());
+		String renamedFiles = actions(renamed).get("generic/files");
+		assertTrue(renamedFiles.startsWith("renamed:generic/files-imported"), renamedFiles);
+		assertTrue(actions(renamed).get("maven/releases").startsWith("renamed:maven/releases-imported"), renamed.toString());
+		assertEquals(CONTENT, this.expect(200, this.source, "GET", "/" + renamedFiles.substring("renamed:".length()) + "/docs/a.txt", this.admin, null).body());
 		assertTrue(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("releases-imported"), "the grants are imported with the new name");
 		// A grant names a user or group by name only, it is only imported for the subjects the administrator confirms
 		JsonNode unconfirmed = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"rename\",\"repositories\":[\"releases\"]}");
-		String unconfirmedTarget = actions(unconfirmed).get("releases").substring("renamed:".length());
+		String unconfirmedTarget = actions(unconfirmed).get("maven/releases").substring("renamed:".length());
 		assertFalse(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("\"" + unconfirmedTarget + "\""), unconfirmed.toString());
 		assertTrue(unconfirmed.get("warnings").toString().contains("group:team"), unconfirmed.toString());
 
@@ -362,22 +362,23 @@ class BackupIntegrationTest {
 		// but keeps what refers to the repository from outside the archive: the membership in a virtual repository, the scoped webhooks and the grants
 		String webhook = Json.parse(this.expect(201, this.source, "POST", "/api/webhooks", this.admin,
 			"{\"repository\":\"releases\",\"url\":\"https://hooks.example.com/releases\",\"events\":[\"artifact.published\"],\"active\":false}").body()).get("id").asString();
-		// A repository of another type is not replaced
-		this.expect(204, this.source, "DELETE", "/api/repositories/swap", this.admin, null);
+		// A repository of another type is not in the way, both keep the name
+		this.expect(204, this.source, "DELETE", "/api/repositories/generic/swap", this.admin, null);
 		this.expect(201, this.source, "POST", "/api/repositories", this.admin, "{\"name\":\"swap\",\"type\":\"npm\"}");
 		JsonNode replaced = this.importArchive(this.source, this.admin, id, "{\"conflict\":\"replace\",\"repositories\":[\"files\",\"swap\",\"releases\"]}");
 		assertEquals("completed", replaced.get("status").asString(), replaced.toString());
-		assertEquals("replaced:files", actions(replaced).get("files"));
-		assertEquals("replaced:releases", actions(replaced).get("releases"));
-		assertTrue(Json.parse(this.expect(200, this.source, "GET", "/api/repositories/all", this.admin, null).body()).get("members").toString().contains("\"releases\""), "the virtual repository keeps the replaced member");
-		assertEquals("releases", Json.parse(this.expect(200, this.source, "GET", "/api/webhooks/" + webhook, this.admin, null).body()).get("repository").asString());
-		assertTrue(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("\"releases\""), "the grants of the replaced repository are kept");
+		assertEquals("replaced:generic/files", actions(replaced).get("generic/files"));
+		assertEquals("replaced:maven/releases", actions(replaced).get("maven/releases"));
+		assertTrue(Json.parse(this.expect(200, this.source, "GET", "/api/repositories/maven/all", this.admin, null).body()).get("members").toString().contains("\"releases\""), "the virtual repository keeps the replaced member");
+		assertEquals("maven/releases", Json.parse(this.expect(200, this.source, "GET", "/api/webhooks/" + webhook, this.admin, null).body()).get("repository").asString());
+		assertTrue(this.expect(200, this.source, "GET", "/api/permissions?group=team", this.admin, null).body().contains("\"maven/releases\""), "the grants of the replaced repository are kept");
 		assertEquals("the jar", this.expect(200, this.source, "GET", "/maven/all/net/example/lib/1.0/lib-1.0.jar", this.admin, null).body());
 		this.expect(204, this.source, "DELETE", "/api/webhooks/" + webhook, this.admin, null);
-		assertEquals("skipped", actions(replaced).get("swap"));
+		assertEquals("created:generic/swap", actions(replaced).get("generic/swap"));
+		assertEquals("swap", this.expect(200, this.source, "GET", "/generic/swap/swap.txt", this.admin, null).body());
 		assertEquals(404, this.send(this.source, "GET", "/generic/files/later.txt", this.admin, null).statusCode());
 		assertEquals(CONTENT, this.expect(200, this.source, "GET", "/generic/files/docs/a.txt", this.admin, null).body());
-		assertEquals("npm", Json.parse(this.expect(200, this.source, "GET", "/api/repositories/swap", this.admin, null).body()).get("type").asString());
+		assertEquals("npm", Json.parse(this.expect(200, this.source, "GET", "/api/repositories/npm/swap", this.admin, null).body()).get("type").asString());
 
 		// A full restore needs a full backup, and an instance that is not empty needs the confirmation
 		assertEquals(400, this.send(this.source, "POST", "/api/backups/" + id + "/import", this.admin, "{\"mode\":\"full\"}").statusCode());
@@ -432,7 +433,7 @@ class BackupIntegrationTest {
 	@Test
 	void unencryptedRepositoryExportsLeaveOutUpstreamPasswords() throws Exception {
 		JsonNode plain = this.export("{\"kind\":\"repositories\",\"repositories\":[\"proxy\"]}");
-		assertTrue(plain.get("warnings").toString().contains("upstream password of the remote repository proxy"), plain.toString());
+		assertTrue(plain.get("warnings").toString().contains("upstream password of the remote repository maven/proxy"), plain.toString());
 		byte[] bytes = this.download(this.source, "/api/backups/" + plain.get("id").asString() + "/download", this.admin);
 		assertFalse(new String(bytes, StandardCharsets.ISO_8859_1).contains("upstream-secret"), "the password is not in the archive");
 		JsonNode encrypted = this.export("{\"kind\":\"repositories\",\"repositories\":[\"proxy\"],\"passphrase\":\"" + PASSPHRASE + "\"}");
@@ -478,7 +479,7 @@ class BackupIntegrationTest {
 		String damagedSha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(damaged));
 		try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
 			 PreparedStatement statement = connection.prepareStatement("INSERT INTO integrity_problems (repository, path, sha256, kind, expected_size, actual_size, actual_sha256, detected_at, checked_at) "
-				 + "VALUES ('heal', 'heal.txt', ?, 'digest', ?, ?, ?, now(), now())")) {
+				 + "VALUES ((SELECT id FROM repositories WHERE name = 'heal'), 'heal.txt', ?, 'digest', ?, ?, ?, now(), now())")) {
 			statement.setString(1, sha256);
 			statement.setLong(2, damaged.length);
 			statement.setLong(3, damaged.length);
@@ -488,7 +489,7 @@ class BackupIntegrationTest {
 		try {
 			// An export carries the damaged content as it is stored and says so
 			JsonNode warned = this.export("{\"kind\":\"repositories\",\"repositories\":[\"heal\"]}");
-			assertTrue(warned.get("warnings").toString().contains("reports the file heal.txt of heal as digest"), warned.toString());
+			assertTrue(warned.get("warnings").toString().contains("reports the file heal.txt of generic/heal as digest"), warned.toString());
 			this.expect(204, this.source, "DELETE", "/api/backups/" + warned.get("id").asString(), this.admin, null);
 
 			// An import of the earlier archive replaces the damaged blob with its verified copy, even if the repository itself is skipped
@@ -499,7 +500,7 @@ class BackupIntegrationTest {
 			assertEquals(content, this.expect(200, this.source, "GET", "/generic/heal/heal.txt", this.admin, null).body());
 		} finally {
 			try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()); Statement statement = connection.createStatement()) {
-				statement.executeUpdate("DELETE FROM integrity_problems WHERE repository = 'heal'");
+				statement.executeUpdate("DELETE FROM integrity_problems WHERE repository = (SELECT id FROM repositories WHERE name = 'heal')");
 			}
 			this.expect(204, this.source, "DELETE", "/api/backups/" + archive.get("id").asString(), this.admin, null);
 		}
@@ -510,11 +511,11 @@ class BackupIntegrationTest {
 		this.expect(201, this.source, "POST", "/api/repositories", this.admin, "{\"name\":\"quota-src\",\"type\":\"generic\"}");
 		this.expect(201, this.source, "PUT", "/generic/quota-src/big.bin", this.admin, "x".repeat(5000));
 		// The quota is lowered below the stored files, an import writes its rows without the checks of an upload
-		this.expect(200, this.source, "PATCH", "/api/repositories/quota-src/settings", this.admin, "{\"storage.max-size\":1000}");
+		this.expect(200, this.source, "PATCH", "/api/repositories/generic/quota-src/settings", this.admin, "{\"storage.max-size\":1000}");
 		JsonNode archive = this.export("{\"kind\":\"repositories\",\"repositories\":[\"quota-src\"]}");
 		JsonNode report = this.importArchive(this.source, this.admin, archive.get("id").asString(), "{\"conflict\":\"rename\"}");
 		assertEquals("completed", report.get("status").asString(), report.toString());
-		String target = actions(report).get("quota-src").substring("renamed:".length());
+		String target = actions(report).get("generic/quota-src").substring("renamed:".length());
 		assertTrue(report.get("warnings").toString().contains("The repository " + target + " holds 5000 bytes after the import, more than its storage quota of 1000 bytes"), report.toString());
 		this.expect(204, this.source, "DELETE", "/api/backups/" + archive.get("id").asString(), this.admin, null);
 	}

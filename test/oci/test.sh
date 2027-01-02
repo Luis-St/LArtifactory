@@ -64,7 +64,7 @@ check_fails "anonymous pull from a private repository is rejected" docker pull "
 
 # Anonymous pull from a public repository, this needs the bearer token flow
 PUBLIC_IMAGE="$REGISTRY/oci-public/lartifactory/test-image"
-api -X DELETE "$ARTIFACTORY_URL/api/repositories/oci-public" > /dev/null
+api -X DELETE "$ARTIFACTORY_URL/api/repositories/oci/oci-public" > /dev/null
 api -X POST "$ARTIFACTORY_URL/api/repositories" -d '{"name":"oci-public","type":"oci","publicRead":true}' > /dev/null
 check "docker login with a write token for the public repository" docker_login lat-ci "$CI_TOKEN"
 check "docker tags the image for the public repository" docker tag "$IMAGE:1.1" "$PUBLIC_IMAGE:1.1"
@@ -89,7 +89,7 @@ check_status "manifest is served by digest" 200 "${READER[@]}" "$API/manifests/$
 check_status "manifest is served below the repository url" 200 "${READER[@]}" "$ARTIFACTORY_URL/oci/oci-local/v2/lartifactory/test-image/manifests/1.0"
 check_status "unknown tag is not found" 404 "${READER[@]}" "$API/manifests/2.0"
 check_status "unknown repository is not found" 404 "${READER[@]}" "$ARTIFACTORY_URL/v2/no-such-repository/test-image/tags/list"
-PACKAGES="$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci-local/packages")"
+PACKAGES="$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci/oci-local/packages")"
 check_contains "package api lists the image" '"name":"lartifactory/test-image"' "$PACKAGES"
 check_contains "package api lists the tags" '"latest":' "$PACKAGES"
 
@@ -99,7 +99,7 @@ VIRTUAL_IMAGE="$REGISTRY/oci-virtual/lartifactory/test-image"
 check "docker login as reader for the virtual repository" docker_login lat-reader "$READER_TOKEN"
 check "docker pulls test-image:1.1 through the virtual repository" docker pull "$VIRTUAL_IMAGE:1.1"
 check_equals "image pulled through the virtual repository has the content of 1.1" "hello from lartifactory-test-image 1.1" "$(image_file "$VIRTUAL_IMAGE:1.1" /hello.txt)"
-check_contains "pulled image is cached in the remote repository" '"name":"lartifactory/test-image"' "$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci-remote/packages")"
+check_contains "pulled image is cached in the remote repository" '"name":"lartifactory/test-image"' "$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci/oci-remote/packages")"
 check_equals "virtual tag list has the tags of the upstream" "['1.0', '1.1', 'latest']" "$(json_get "$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/v2/oci-virtual/lartifactory/test-image/tags/list")" "data['tags']")"
 check_contains "remote manifest has the digest of the upstream" "$DIGEST" "$(curl -sS -I "${READER[@]}" -H "Accept: $MANIFEST_TYPES" "$ARTIFACTORY_URL/v2/oci-remote/lartifactory/test-image/manifests/$DIGEST")"
 check "docker login with a write token for the virtual repository" docker_login lat-ci "$CI_TOKEN"
@@ -116,11 +116,11 @@ mkdir -p "$OCI_DIR/cosign"
 cosign() {
 	docker run --rm --network host -u "$(id -u)" -v "$OCI_DIR/cosign:/keys" -v "$DOCKER_CONFIG:/docker" -e DOCKER_CONFIG=/docker -e COSIGN_PASSWORD= "$COSIGN_IMAGE" "$@"
 }
-api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/oci-signed"
+api -o /dev/null -X DELETE "$ARTIFACTORY_URL/api/repositories/oci/oci-signed"
 api -o /dev/null -X POST "$ARTIFACTORY_URL/api/repositories" -d '{"name":"oci-signed","type":"oci"}'
 check "cosign generates a key pair" cosign generate-key-pair --output-key-prefix /keys/cosign
-check_status "require signatures in oci-signed" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH "$ARTIFACTORY_URL/api/repositories/oci-signed/settings" -d '{"signatures.policy":"require"}'
-check_status "trust the cosign key in oci-signed" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories/oci-signed/trusted-keys" \
+check_status "require signatures in oci-signed" 200 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X PATCH "$ARTIFACTORY_URL/api/repositories/oci/oci-signed/settings" -d '{"signatures.policy":"require"}'
+check_status "trust the cosign key in oci-signed" 201 -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' -X POST "$ARTIFACTORY_URL/api/repositories/oci/oci-signed/trusted-keys" \
 	-d "{\"key\":$(python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$OCI_DIR/cosign/cosign.pub")}"
 check "docker login with a write token for the signed repository" docker_login lat-ci "$CI_TOKEN"
 check "docker tags the image for the signed repository" docker tag "$IMAGE:1.1" "$SIGNED_IMAGE:1.1"
@@ -133,7 +133,7 @@ check_status "the signed image is served" 200 "${READER[@]}" -H "Accept: $MANIFE
 check "docker login as reader for the signed repository" docker_login lat-reader "$READER_TOKEN"
 check "cosign verifies the image" cosign verify --key /keys/cosign.pub --insecure-ignore-tlog --allow-http-registry "$SIGNED_IMAGE@$SIGNED_DIGEST"
 check_contains "the version page shows the valid signature" '"status":"valid"' \
-	"$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci-signed/signatures?package=lartifactory/test-image&version=$SIGNED_DIGEST")"
+	"$(curl -sS "${READER[@]}" "$ARTIFACTORY_URL/api/repositories/oci/oci-signed/signatures?package=lartifactory/test-image&version=$SIGNED_DIGEST")"
 docker rmi "$SIGNED_IMAGE:1.1" > /dev/null 2>&1
 docker logout "$REGISTRY" > /dev/null 2>&1
 

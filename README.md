@@ -115,13 +115,13 @@ All values of a request are validated before any is written, a request with one 
 | `jobs.backup.enabled`       | `false`                                    | Write scheduled backups, see [Scheduled backups](#scheduled-backups)               |
 | `jobs.backup.interval`      | `1440`                                     | Minutes between the end of a scheduled backup and the start of the next one        |
 | `backup.keep`               | `7`                                        | Number of scheduled backups that are kept                                          |
-| `backup.repositories`       |                                            | Comma separated repositories of a scheduled backup, empty for a full backup        |
+| `backup.repositories`       |                                            | Comma separated repositories (`type/name`) of a scheduled backup, empty for a full backup |
 | `backup.include-audit`      | `true`                                     | Scheduled full backups carry the audit log                                         |
 | `backup.include-statistics` | `true`                                     | Scheduled backups carry the download statistics                                    |
 | `backup.include-cache`      | `false`                                    | Scheduled backups carry the cached content of remote repositories                  |
 | `notifications.mail.delay`  | `5`                                        | Minutes events are collected for one mail, see [Mail notifications](#mail-notifications) |
 
-Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{name}/settings` in the same way.
+Every repository has settings of its own, changed in the settings tab of the repository or with `PATCH /api/repositories/{type}/{name}/settings` in the same way.
 
 | Setting             | Default  | Description                                                                                        |
 |---------------------|----------|----------------------------------------------------------------------------------------------------|
@@ -215,7 +215,7 @@ Right after deleting manifests the job runs the blob garbage collection of the r
 The collection deletes every unreferenced blob of the repository older than 24 hours, so the count of deleted blobs in the summary can include blobs that earlier deletions
 or aborted pushes left over.
 A layer younger than 24 hours is left to the garbage collection of a later maintenance run, the same age the maintenance job uses to protect the blobs of a push in progress.
-A deleted manifest is recorded as `package.delete` in the audit log and fires the webhook `package.deleted`, like `DELETE /api/repositories/{name}/packages`.
+A deleted manifest is recorded as `package.delete` in the audit log and fires the webhook `package.deleted`, like `DELETE /api/repositories/{type}/{name}/packages`.
 
 `remote-cache-expiry` deletes the cached files of a remote repository that were not used for the maximum idle time,
 because a cached file is a copy of the upstream that is fetched again on its next request.
@@ -460,6 +460,18 @@ Released versions are immutable: uploading a different file over an existing rel
 Go additionally records the checksum of every version in `go.sum` and in the public checksum database, a changed version fails every build that resolved it before.
 Checksum sidecars (`file.sha1`) are a Maven feature, a `generic` repository stores a file named `file.sha256` like any other file.
 
+### Names of repositories
+
+The name of a repository only has to be unique among the repositories of its type, because the type is part of every url.
+A Maven and a Cargo repository can both be named `libraries` and are served at `/maven/libraries/` and `/cargo/libraries/`.
+Every repository has an `id`, a UUID that everything belonging to it is stored under, so the two share no files, grants or settings.
+
+The management api refers to a repository as `type/name`, for example `maven/libraries`,
+both in its paths (`/api/repositories/maven/libraries`) and in fields and filters such as `repository`.
+A request can leave out the type in a field or a filter while only one repository has the name.
+A name that several repositories have is refused with `400` where one of them has to be chosen, because guessing could grant access to the wrong one.
+Members of a virtual repository and the target of a promotion always have the type of their repository, so their name is enough.
+
 ### Local, remote and virtual repositories
 
 Besides normal local repositories, which store the artifacts that are published to them, a repository can be remote or virtual.
@@ -497,7 +509,7 @@ A public virtual repository with a private member therefore serves that member t
 because otherwise one toggle on the virtual repository would publish the private repository to everyone.
 A cached file of a remote repository can be deleted with `DELETE` and the `DELETE` level, for example to drop a wrong artifact.
 It is fetched from the upstream again on the next request.
-The upstream settings and the members can be changed in the settings tab of the repository or with `PATCH /api/repositories/{name}`,
+The upstream settings and the members can be changed in the settings tab of the repository or with `PATCH /api/repositories/{type}/{name}`,
 omitted fields of `remote` keep their stored value and an empty `username` removes the upstream credentials.
 An empty `password` removes only the stored password and keeps the user, the web ui sends no password at all to keep it,
 because a password is never returned and the field therefore starts empty.
@@ -536,7 +548,7 @@ Changing the upstream url drops the stored documents, because the documents of a
 Artifacts (tarballs, wheels and source distributions, `.nupkg` files, crates and Go module zips) never change once published,
 so with `cacheEnabled` an artifact is stored on its first download and served without asking the upstream again, otherwise it is streamed on every request.
 A cached artifact is recorded as a version of its package, so cached packages show up in the package lists, the search and the statistics like published ones.
-It can be deleted with `DELETE /api/repositories/{name}/packages` or in the web ui with the `DELETE` level, and it is fetched again on the next request.
+It can be deleted with `DELETE /api/repositories/{type}/{name}/packages` or in the web ui with the `DELETE` level, and it is fetched again on the next request.
 The protocol commands that change a package, such as `npm unpublish`, NuGet unlisting or `cargo yank`, answer `405`,
 because they would change the package for every consumer of the upstream while only a cached copy can be dropped here.
 
@@ -650,7 +662,7 @@ The catalog lists the cached images, because Docker Hub and most public registri
 The referrers are passed to the upstream, an upstream without the referrers api answers `404`, and clients then use the tag schema of the referrers,
 which is resolved like any other tag.
 Pushes, tag changes and deletes answer `405` with the error code `UNSUPPORTED`, because they would have to change the upstream.
-A cached image or version is deleted with `DELETE /api/repositories/{name}/packages` or in the web ui with the `DELETE` level and is fetched again on the next pull.
+A cached image or version is deleted with `DELETE /api/repositories/{type}/{name}/packages` or in the web ui with the `DELETE` level and is fetched again on the next pull.
 Blobs of a deleted manifest are removed by the maintenance job like the blobs of a local repository.
 
 A virtual OCI repository resolves a manifest or a blob in the order of its members and serves the first match, local or remote.
@@ -784,11 +796,11 @@ which is generated into `maven-signing-key.asc` in `ARTIFACTORY_STORAGE_PATH` on
 Sharing the Debian key would tie both ecosystems to one key, a key that has to be replaced for Maven would then break every apt client until it imported the new key.
 apt clients pin the Debian key with `signed-by` and Maven consumers pin the key of the artifacts in their own key lists, so the two keys are rotated independently.
 A configured or previously generated key is loaded at startup, so a wrong passphrase stops the start.
-The public key is served at `{base}/maven/{repo}/public.key` while the repository signs, and `GET /api/repositories/{name}/signing-key` returns it with its fingerprint,
+The public key is served at `{base}/maven/{repo}/public.key` while the repository signs, and `GET /api/repositories/{type}/{name}/signing-key` returns it with its fingerprint,
 its user ids and its creation time, which the setup tab of the repository shows for Maven and Debian repositories.
 
 ```bash
-curl -u admin:password -X PATCH https://repo.example.com/api/repositories/releases/settings -H 'Content-Type: application/json' -d '{"signing.enabled": true}'
+curl -u admin:password -X PATCH https://repo.example.com/api/repositories/maven/releases/settings -H 'Content-Type: application/json' -d '{"signing.enabled": true}'
 curl -fsSL https://repo.example.com/maven/releases/public.key | gpg --import
 curl -fsSLO https://repo.example.com/maven/releases/com/example/lib/1.0.0/lib-1.0.0.jar
 curl -fsSLO https://repo.example.com/maven/releases/com/example/lib/1.0.0/lib-1.0.0.jar.asc
@@ -801,7 +813,7 @@ and `require` only serves files with a valid signature of a trusted key.
 `off` is the default, because a repository without trusted keys could only report every file as unsigned or signed by an unknown key.
 The policy applies to local Maven and PyPI repositories, whose signatures are uploaded files, and to every OCI repository,
 because the signatures of an image are manifests that are found with the same resolution as a pull, which works for remote and virtual repositories as well.
-The trusted keys are added with `POST /api/repositories/{name}/trusted-keys` and the body `{"key": "..."}`, listed with `GET` and removed with `DELETE .../trusted-keys/{fingerprint}`,
+The trusted keys are added with `POST /api/repositories/{type}/{name}/trusted-keys` and the body `{"key": "..."}`, listed with `GET` and removed with `DELETE .../trusted-keys/{fingerprint}`,
 or in the settings tab of the repository, which shows the fingerprint, the user ids and the expiry of every key.
 Maven and PyPI repositories trust armored OpenPGP public keys, OCI repositories PEM public keys of cosign and PEM certificates of Notation, and several keys can be pasted at once.
 A text with a private key is rejected, so a secret key pasted by mistake is never stored.
@@ -809,15 +821,15 @@ Adding and removing a key is audited as `repository.key.add` and `repository.key
 
 ```bash
 gpg --export --armor release@example.com > release.asc
-curl -u admin:password -X POST https://repo.example.com/api/repositories/releases/trusted-keys -H 'Content-Type: application/json' -d "{\"key\":$(jq -Rs . release.asc)}"
-curl -u admin:password -X PATCH https://repo.example.com/api/repositories/releases/settings -H 'Content-Type: application/json' -d '{"signatures.policy": "require"}'
+curl -u admin:password -X POST https://repo.example.com/api/repositories/maven/releases/trusted-keys -H 'Content-Type: application/json' -d "{\"key\":$(jq -Rs . release.asc)}"
+curl -u admin:password -X PATCH https://repo.example.com/api/repositories/maven/releases/settings -H 'Content-Type: application/json' -d '{"signatures.policy": "require"}'
 ```
 
 The result of a file is `valid` (a trusted key signed this content), `invalid` (the signature does not match the content, cannot be read, or the key was revoked or had expired when it signed),
 `unknown-key` (a key the repository does not trust signed), `unsigned` or `unverified` (a signature of a format the server detects but does not verify).
 A file with several signatures is valid if one of them is valid, because one trusted signature is enough and a second signature of another key is common.
 A signature that was made before its key expired stays valid, because the signature time is part of the signed data.
-The page of a version shows the status of every file with the fingerprint of the key and the signer, `GET /api/repositories/{name}/signatures?package=&version=` returns it.
+The page of a version shows the status of every file with the fingerprint of the key and the signer, `GET /api/repositories/{type}/{name}/signatures?package=&version=` returns it.
 A result is stored with the digest of the file, of its signatures and of the trusted keys of the repository, so a file is only verified again once one of them changed.
 Adding or removing a key and changing the policy starts the job `signatures`, which verifies the outdated results of every repository with a policy, and it also runs once a day.
 A result is verified again on first use as well, the job keeps the status of the version pages current and makes the first download after a change of the keys fast.
@@ -896,11 +908,11 @@ A new problem is recorded in the audit log as `integrity.problem` and fires the 
 A problem that a later run confirms is not announced again, and a problem disappears once the file is intact again, replaced or deleted.
 Blobs that no file references are not verified, the maintenance job deletes them, see [Configuration](#configuration).
 
-The page `Storage > Integrity` of the administration and the tab `Integrity` of a repository list the damaged files, `GET /api/integrity` and `GET /api/repositories/{name}/integrity` return them.
+The page `Storage > Integrity` of the administration and the tab `Integrity` of a repository list the damaged files, `GET /api/integrity` and `GET /api/repositories/{type}/{name}/integrity` return them.
 `GET /api/integrity/coverage` returns how many repositories the check covers, their files counted by content, how many of them were verified within the reverify interval and the open problems,
 because the page `Storage > Integrity` shows how far the check got next to its switch.
 Both filter by `kind` and by `path`, which matches any part of the path ignoring the case, so the files of one package are found without paging through the whole list.
-Each file can be repaired with `POST /api/repositories/{name}/integrity/repair` and the body `{"path": ..., "action": ...}`, every repair is audited as `integrity.repair`.
+Each file can be repaired with `POST /api/repositories/{type}/{name}/integrity/repair` and the body `{"path": ..., "action": ...}`, every repair is audited as `integrity.repair`.
 
 - `verify` reads the file again right away, e.g. after the blob was restored from a backup.
 - `refetch` fetches a cached file of a remote repository from its upstream again.
@@ -977,7 +989,7 @@ The package `linux-libc-dev` is left out, because it holds the headers of the ke
 A version is scanned again once `vulnerabilities.rescan-hours` passed, because vulnerabilities of old versions are published every day while their content does not change.
 With `vulnerabilities.scan-new` a new version is queued and scanned right away, in addition to the schedule, so a new upload shows its vulnerabilities within seconds.
 Every further pom, archive or Debian package of the version queues it again, because Maven uploads the files of a version one after the other.
-A version can also be scanned by hand on its page or with `POST /api/repositories/{name}/vulnerabilities/scan` (admin).
+A version can also be scanned by hand on its page or with `POST /api/repositories/{type}/{name}/vulnerabilities/scan` (admin).
 
 Every finding keeps the OSV id, the aliases such as the CVE, a summary, the severity, the CVSS score and vector, the affected ranges and fixed versions of the package, the references and the times it was reported first and last.
 The severity comes from the CVSS v3 vector, whose base score the server computes, then the severity the database names for a vulnerability with only a CVSS v4 vector, then a CVSS v2 vector and then the named severity.
@@ -992,7 +1004,7 @@ The switch `Latest versions only` (`?latest=true`) leaves out the findings of ol
 The latest version is the one of the tag `latest`, otherwise the highest version that is not yanked, and for an image the version of the release tag that was pushed last, because its versions are digests without an order.
 For administrators it shows the status of the scan above the findings, while the scan is switched on and timed on `Settings > Security` next to its settings,
 because a failed or switched off scan would otherwise only show as a list that stays empty.
-`GET /api/repositories/{name}/vulnerabilities?package=&version=` returns the findings of one version.
+`GET /api/repositories/{type}/{name}/vulnerabilities?package=&version=` returns the findings of one version.
 Every list only contains the versions the caller may read with the patterns of its grants.
 New findings at or above the minimum severity fire the webhook event `vulnerability.found` with `package@version` as target and the ids, severities and aliases as `details`, once per scan of a version.
 
@@ -1140,7 +1152,7 @@ and the replaced version is deleted with it, because the Debian archive leaves t
 The indexes below `dists/{distribution}/` are generated from the stored packages and kept in memory.
 These are `InRelease`, `Release`, `Release.gpg`, and `Packages` and `Packages.gz` per component and architecture.
 They are regenerated on the next request once a package of the distribution was added or deleted, whichever api changed it,
-so deleting a version in the web ui or with `DELETE /api/repositories/{name}/packages` updates the indexes as well.
+so deleting a version in the web ui or with `DELETE /api/repositories/{type}/{name}/packages` updates the indexes as well.
 `Date`, `Last-Modified` and the signature time are the time of the generation and move forward with every change,
 because apt revalidates `InRelease` with `If-Modified-Since` and ignores a `Release` that is not newer than the one it has.
 A restart therefore makes clients download the indexes once more, even if nothing changed.
@@ -1202,7 +1214,7 @@ A violation is rejected with `400` and the reason.
 Only the `go.mod` is read from the zip, the other files are never extracted, so a zip that declares wrong sizes can not make the server decompress more than the `go.mod`.
 Released versions are immutable, uploading another zip as an existing version answers `409`.
 Uploading the identical zip again answers `200` and changes nothing, so a retried CI job does not fail.
-A version is deleted with `DELETE {base}/go/{repo}/{module}/@v/{version}` or `DELETE /api/repositories/{name}/packages` and the `DELETE` level.
+A version is deleted with `DELETE {base}/go/{repo}/{module}/@v/{version}` or `DELETE /api/repositories/{type}/{name}/packages` and the `DELETE` level.
 Deleting is meant for a version that was uploaded by mistake and that nobody resolved yet.
 The checksum of a version stays in every `go.sum` that lists it, and for a public module path in the checksum database,
 so a version uploaded again with other content fails the builds that know the old one, and a broken release gets a new version and a `retract` directive instead.
@@ -1234,6 +1246,8 @@ All hosts point to the same server (e.g. via nginx), the management api, `/healt
 Only these exact paths are taken from the repository, so packages such as `healthcheck`, `swagger-ui` or a Maven group `api.example` stay reachable.
 The mapping matches the `Host` header; if the proxy rewrites `Host` and forwards the original in `X-Forwarded-Host`,
 set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
+A repository can be named with its type, such as `npm.example.com=npm/libraries`.
+Without the type the oldest repository with the name is served, so a mapping does not change when a repository of another type gets the same name.
 ## Authentication
 
 - Users authenticate with their password (basic auth) or with tokens.
@@ -1251,7 +1265,7 @@ set `ARTIFACTORY_TRUST_PROXY=true` so that header is used.
   Tokens, including an admin's token, and sessions created with a token grant repository access only.
   They can not administer users, permissions or repositories and can not create, list or revoke tokens,
   so a leaked short-lived token can not be turned into a token that never expires.
-  `GET /api/me`, the read endpoints of the repositories and `DELETE /api/repositories/{name}/packages` accept tokens,
+  `GET /api/me`, the read endpoints of the repositories and `DELETE /api/repositories/{type}/{name}/packages` accept tokens,
   and the read endpoints answer anonymous callers for public repositories, which is what the guest mode of the ui uses.
 - Failed password logins are counted per client address and user.
   After `ARTIFACTORY_LOGIN_MAX_FAILURES` failures the login responds with `429` for `ARTIFACTORY_LOGIN_LOCKOUT_MINUTES`,
@@ -1333,7 +1347,7 @@ A public repository stays readable as a whole for everyone, a pattern grant on i
 A virtual repository serves a path only from members that allow the caller to read it, so a pattern on a member also applies through the virtual repository.
 A download ticket of the web ui is checked like any other request when it is used.
 A folder delete in a path based repository deletes the files of the folder the caller may delete and keeps the others,
-so the result does not depend on files the caller can not even see, and `DELETE /api/repositories/{name}/packages` deletes a package or version only if the caller may delete all of its files.
+so the result does not depend on files the caller can not even see, and `DELETE /api/repositories/{type}/{name}/packages` deletes a package or version only if the caller may delete all of its files.
 `GET /api/repositories` returns the highest level of the caller in `access` and `restricted: true` if that level applies to patterns only.
 
 ### Passwords, two-factor authentication and recovery
@@ -1404,19 +1418,19 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `POST`                 | `/api/notifications/{id}/test`                | Send the events of a mail notification with sample values to the caller                   |
 | `GET` `POST`           | `/api/password-reset`                         | Whether recovery is available / request a reset mail (`/check`, `/complete`)              |
 | `GET` `POST`           | `/api/repositories`                           | List / create repositories                                                                |
-| `GET` `PATCH` `DELETE` | `/api/repositories/{name}`                    | Get / update / delete a repository                                                        |
-| `GET` `DELETE`         | `/api/repositories/{name}/packages`           | List packages and versions (`?q=&offset=&limit=`) / delete a package version              |
-| `GET` `PATCH`          | `/api/repositories/{name}/settings`           | List / change the settings of a repository, e.g. the storage quota (admin)                |
-| `GET`                  | `/api/repositories/{name}/files`              | List files (`?prefix=&offset=&limit=`)                                                    |
-| `GET`                  | `/api/repositories/{name}/packages/{package}` | One package with its versions, tags and files                                             |
-| `GET`                  | `/api/repositories/{name}/tree`               | Direct content of a folder (`?prefix=`)                                                   |
-| `GET`                  | `/api/repositories/{name}/documents`          | README and LICENSE of a version (`?package=&version=`) or a generic folder (`?path=`)     |
-| `POST`                 | `/api/repositories/{name}/promote`            | Copy or move versions into a local repository of the same type, see [Promotion](#promotion) |
-| `POST`                 | `/api/repositories/{name}/upload`             | Upload without a package client (`multipart/form-data`), see [Uploads of the web ui](#uploads-of-the-web-ui) |
-| `GET` `POST`           | `/api/repositories/{name}/trusted-keys`       | List / add the public keys a repository verifies signatures with (admin), see [Signatures](#signatures) |
-| `DELETE`               | `/api/repositories/{name}/trusted-keys/{fingerprint}` | Remove a trusted key (admin)                                                      |
-| `GET`                  | `/api/repositories/{name}/signatures`         | Signature status of the files of a version (`?package=&version=`)                         |
-| `GET`                  | `/api/repositories/{name}/signing-key`        | The public key the server signs the Debian indexes or Maven artifacts of a repository with |
+| `GET` `PATCH` `DELETE` | `/api/repositories/{type}/{name}`              | Get / update / delete a repository                                                        |
+| `GET` `DELETE`         | `/api/repositories/{type}/{name}/packages`     | List packages and versions (`?q=&offset=&limit=`) / delete a package version              |
+| `GET` `PATCH`          | `/api/repositories/{type}/{name}/settings`     | List / change the settings of a repository, e.g. the storage quota (admin)                |
+| `GET`                  | `/api/repositories/{type}/{name}/files`        | List files (`?prefix=&offset=&limit=`)                                                    |
+| `GET`                  | `/api/repositories/{type}/{name}/packages/{package}` | One package with its versions, tags and files                                             |
+| `GET`                  | `/api/repositories/{type}/{name}/tree`         | Direct content of a folder (`?prefix=`)                                                   |
+| `GET`                  | `/api/repositories/{type}/{name}/documents`    | README and LICENSE of a version (`?package=&version=`) or a generic folder (`?path=`)     |
+| `POST`                 | `/api/repositories/{type}/{name}/promote`      | Copy or move versions into a local repository of the same type, see [Promotion](#promotion) |
+| `POST`                 | `/api/repositories/{type}/{name}/upload`       | Upload without a package client (`multipart/form-data`), see [Uploads of the web ui](#uploads-of-the-web-ui) |
+| `GET` `POST`           | `/api/repositories/{type}/{name}/trusted-keys` | List / add the public keys a repository verifies signatures with (admin), see [Signatures](#signatures) |
+| `DELETE`               | `/api/repositories/{type}/{name}/trusted-keys/{fingerprint}` | Remove a trusted key (admin)                                                      |
+| `GET`                  | `/api/repositories/{type}/{name}/signatures`   | Signature status of the files of a version (`?package=&version=`)                         |
+| `GET`                  | `/api/repositories/{type}/{name}/signing-key`  | The public key the server signs the Debian indexes or Maven artifacts of a repository with |
 | `GET`                  | `/api/summary`                                | Content counts per readable repository, newest versions, activity (`?repository=`)        |
 | `GET`                  | `/api/packages`                               | Packages of all readable repositories (`?type=&repository=&q=&sort=&dir=&offset=&limit=`) |
 | `GET`                  | `/api/files`                                  | Files of all readable repositories (`?type=&repository=&q=&sort=&dir=&offset=&limit=`)    |
@@ -1455,11 +1469,11 @@ so the result does not depend on files the caller can not even see, and `DELETE 
 | `GET`                  | `/api/integrity`                              | Damaged files of all repositories (admin, `?repository=&kind=&path=&offset=&limit=`), see [Storage integrity](#storage-integrity) |
 | `POST`                 | `/api/integrity/repair`                       | Verify or fetch again every listed damaged file, at most 100 per call (admin, `?repository=&kind=&path=`) |
 | `GET`                  | `/api/integrity/coverage`                     | Checked files and open problems of the integrity check (admin)                            |
-| `GET`                  | `/api/repositories/{name}/integrity`          | Damaged files of a repository (admin, `?kind=&path=&offset=&limit=`)                      |
-| `POST`                 | `/api/repositories/{name}/integrity/repair`   | Verify, fetch again or delete a damaged file (admin)                                      |
+| `GET`                  | `/api/repositories/{type}/{name}/integrity`    | Damaged files of a repository (admin, `?kind=&path=&offset=&limit=`)                      |
+| `POST`                 | `/api/repositories/{type}/{name}/integrity/repair` | Verify, fetch again or delete a damaged file (admin)                                      |
 | `GET`                  | `/api/vulnerabilities`                        | Vulnerabilities of all readable versions (`?repository=&type=&severity=&state=&q=&latest=&offset=&limit=`), see [Vulnerabilities](#vulnerabilities) |
-| `GET`                  | `/api/repositories/{name}/vulnerabilities`    | Vulnerabilities of a version (`?package=&version=`)                                       |
-| `POST`                 | `/api/repositories/{name}/vulnerabilities/scan` | Scan a version now (admin)                                                              |
+| `GET`                  | `/api/repositories/{type}/{name}/vulnerabilities` | Vulnerabilities of a version (`?package=&version=`)                                       |
+| `POST`                 | `/api/repositories/{type}/{name}/vulnerabilities/scan` | Scan a version now (admin)                                                              |
 | `GET` `POST`           | `/api/backups`                                | List the archives of the backup directory / start an export (admin), see [Backup and restore](#backup-and-restore) |
 | `GET` `DELETE`         | `/api/backups/{id}`                           | Get an archive with its progress and the report of its last import / delete it (admin)    |
 | `GET`                  | `/api/backups/{id}/download`                  | Download an archive (admin, or a ticket of `/api/downloads`)                              |
@@ -1569,6 +1583,7 @@ Events: `artifact.published`, `artifact.deleted`, `package.deleted`, `package.pr
 
 Deliveries are sent asynchronously as a JSON `POST` and retried a few times, the body is
 `{"event":..., "repository":..., "target":..., "timestamp":...}`, `integrity.problem` and `vulnerability.found` add the field `details`.
+The field `repository` has the name without the type, a custom payload can add the type with `{{repositoryType}}`.
 This standard body can be replaced per event, see [custom payloads](#custom-payloads).
 Each request carries `X-LArtifactory-Event`, `X-LArtifactory-Delivery` and, when a secret is configured,
 `X-LArtifactory-Signature: sha256=<hmac>` (HMAC-SHA256 of the raw body).
@@ -1641,12 +1656,12 @@ The `path` of an event is appended to the url of the webhook, so one webhook can
 `GET /api/webhooks/events` lists them with a description and a sample.
 
 ### Promotion
-`POST /api/repositories/{source}/promote` copies or moves package versions into a local repository of the same type, for example from a staging repository into the releases,
+`POST /api/repositories/{type}/{source}/promote` copies or moves package versions into a local repository of the same type, for example from a staging repository into the releases,
 so a tested build is released without building or uploading it again.
 The body names the `target`, the `mode` (`copy` by default or `move`), the `packageName` and the `version` or several `versions`.
 
 ```bash
-curl -u ci:<token> -X POST https://repo.example.com/api/repositories/maven-staging/promote -H 'Content-Type: application/json' \
+curl -u ci:<token> -X POST https://repo.example.com/api/repositories/maven/maven-staging/promote -H 'Content-Type: application/json' \
 	-d '{"target": "maven-releases", "mode": "move", "packageName": "com.example:lib", "versions": ["1.4.0"]}'
 ```
 
@@ -1690,7 +1705,7 @@ The web ui offers the promotion on the page of a version, on the page of a packa
 
 ### Uploads of the web ui
 Local repositories have an upload page in the web ui for the `WRITE` level, it publishes artifacts of every type without a client tool.
-It sends one `multipart/form-data` request per version (or per file of a generic repository) to `POST /api/repositories/{name}/upload`,
+It sends one `multipart/form-data` request per version (or per file of a generic repository) to `POST /api/repositories/{type}/{name}/upload`,
 which publishes it with the validation and storage of the protocol of the type, because a browser can not speak the protocols of npm, PyPI, Cargo or OCI.
 An upload is therefore checked like a publish of the native client, respects the immutability, the patterns of the grants, the storage quota and `ARTIFACTORY_MAX_UPLOAD_SIZE_MB`,
 and is audited and announced to webhooks like such a publish.
@@ -1722,7 +1737,7 @@ An index whose platform manifests are only partly in the tarball, as `docker sav
 Without `tags` the tags the tarball names are used.
 
 ### README and LICENSE
-The pages of a package and of a version show the README and the LICENSE of the version, `GET /api/repositories/{name}/documents?package=&version=` returns them.
+The pages of a package and of a version show the README and the LICENSE of the version, `GET /api/repositories/{type}/{name}/documents?package=&version=` returns them.
 Each format keeps them in another place:
 
 - npm: the `readme` of the published metadata, otherwise the README of the tarball, and its LICENSE
@@ -1832,14 +1847,14 @@ After the import the cached values of the imported repositories are dropped, and
 such as Maven metadata, npm packuments, the PyPI simple index, OCI tags and catalogs, Debian indexes and Go version lists, is served from the imported rows right away.
 
 The mode `repositories` imports repositories of any archive, all of them or those of `repositories`, so a single repository can also be restored from a full backup.
-`conflict` decides what happens to a repository whose name exists, so an import never deletes anything that was not asked for:
+`conflict` decides what happens to a repository whose name exists for the same type, so an import never deletes anything that was not asked for:
 
 - `skip`, the default, keeps the existing repository and leaves out the one of the archive.
 - `rename` imports it as `{name}-imported`, or with a number if that name exists as well.
 - `replace` deletes the existing repository with its content and imports the one of the archive,
-  but only if both have the same type and class, because clients set up for one format would break on another one, a mismatch is skipped with a reason in the report.
+  but only if both have the same class, because a remote or virtual repository can not take over the content of a local one, a mismatch is skipped with a reason in the report.
   What refers to the repository from outside the archive is kept, its grants, the webhooks scoped to it and its membership in virtual repositories,
-  because the import writes the repository again under the same name.
+  because the imported repository keeps the id of the replaced one.
 
 The mode `full` restores the whole instance from a full backup and replaces every repository, user, group, grant, token, webhook and setting.
 It is meant for a new, empty instance, and an instance that holds more than its initial administrator is only replaced with `"confirm": true`, because a restore by mistake would lose everything.

@@ -10,6 +10,7 @@ import {type Async, useAsync} from '../hooks';
 import {href} from '../router';
 import {useSession} from '../session';
 import type {Backup as Archive, BackupEstimate, BackupKind, BackupList, BackupStatus, ImportReport, PassphraseChoice, Setting, SettingValue} from '../types';
+import {repositoryRef} from '../types';
 
 /** The group of the settings of scheduled backups. */
 const GROUP = 'Backup';
@@ -52,7 +53,7 @@ function contents(archive: Archive): string {
 	if (kind === 'full') {
 		return 'Full instance';
 	}
-	const names = archive.manifest?.repositories.map(repository => repository.name) ?? archive.repositories;
+	const names = archive.manifest?.repositories.map(repositoryRef) ?? archive.repositories;
 	if (kind === null || names.length === 0) {
 		return 'Encrypted archive';
 	}
@@ -302,8 +303,8 @@ function CreateDialog({serverPassphrase, onClose, onCreated}: { serverPassphrase
 						{!repositories.data ? <Spinner rows={1}/> : repositories.data.length === 0 ? <span className="muted small">No repositories yet</span> : (
 							<div className="checkbox-list backup-repositories">
 								{repositories.data.map(repository => (
-									<label key={repository.name}>
-										<input type="checkbox" checked={selected.includes(repository.name)} onChange={() => toggle(repository.name)}/>
+									<label key={repositoryRef(repository)}>
+										<input type="checkbox" checked={selected.includes(repositoryRef(repository))} onChange={() => toggle(repositoryRef(repository))}/>
 										<span className="ellipsis">{repository.name}</span>
 										<TypeBadge type={repository.type}/>
 										{repository.kind !== 'LOCAL' && <Badge tone="accent">{repository.kind.toLowerCase()}</Badge>}
@@ -581,7 +582,7 @@ function ImportDialog({archive: initial, serverPassphrase, onClose, onStarted}: 
 	const [passphraseMode, setPassphraseMode] = useState<PassphraseMode>(serverPassphrase && initial.origin === 'schedule' ? 'server' : 'typed');
 	const [passphrase, setPassphrase] = useState('');
 	const [mode, setMode] = useState<BackupKind>('repositories');
-	const [selected, setSelected] = useState<string[]>(() => manifest?.repositories.map(repository => repository.name) ?? []);
+	const [selected, setSelected] = useState<string[]>(() => manifest?.repositories.map(repositoryRef) ?? []);
 	const [conflict, setConflict] = useState<Conflict>('skip');
 	const [includeGrants, setIncludeGrants] = useState(true);
 	const [grantSubjects, setGrantSubjects] = useState<string[]>([]);
@@ -602,7 +603,7 @@ function ImportDialog({archive: initial, serverPassphrase, onClose, onStarted}: 
 		try {
 			const inspected = await api.inspectBackup(archive.id, secret);
 			setArchive(inspected);
-			setSelected(inspected.manifest?.repositories.map(repository => repository.name) ?? []);
+			setSelected(inspected.manifest?.repositories.map(repositoryRef) ?? []);
 		} catch (e) {
 			setError(errorText(e));
 		} finally {
@@ -665,8 +666,8 @@ function ImportDialog({archive: initial, serverPassphrase, onClose, onStarted}: 
 								<Field group label="Repositories">
 									<div className="checkbox-list backup-repositories">
 										{manifest.repositories.map(repository => (
-											<label key={repository.name}>
-												<input type="checkbox" checked={selected.includes(repository.name)} onChange={() => toggle(repository.name)}/>
+											<label key={repositoryRef(repository)}>
+												<input type="checkbox" checked={selected.includes(repositoryRef(repository))} onChange={() => toggle(repositoryRef(repository))}/>
 												<span className="ellipsis">{repository.name}</span>
 												<TypeBadge type={repository.type}/>
 												{repository.kind !== 'LOCAL' && <Badge tone="accent">{repository.kind.toLowerCase()}</Badge>}
@@ -773,7 +774,11 @@ function ReportDialog({archive, report, onClose}: { archive: Archive; report: Im
  */
 function RepositoryPicker({value, onChange}: { value: SettingValue; onChange: (value: SettingValue) => void }) {
 	const repositories = useAsync(() => api.repositories(), []);
-	const selected = typeof value === 'string' ? value.split(',').map(name => name.trim()).filter(Boolean) : [];
+	// A value saved before repositories were selected with their type only has the names, which select every repository with the name
+	const selected = typeof value === 'string' ? value.split(',').map(name => name.trim()).filter(Boolean).flatMap(name => {
+		const named = name.includes('/') ? [] : (repositories.data ?? []).filter(repository => repository.name === name).map(repositoryRef);
+		return named.length > 0 ? named : [name];
+	}) : [];
 	const toggle = (name: string) => {
 		const next = selected.includes(name) ? selected.filter(other => other !== name) : [...selected, name];
 		onChange(next.length === 0 ? null : next.join(','));
@@ -783,14 +788,14 @@ function RepositoryPicker({value, onChange}: { value: SettingValue; onChange: (v
 			{!repositories.data ? <Spinner rows={1}/> : (
 				<div className="checkbox-list backup-repositories">
 					{repositories.data.map(repository => (
-						<label key={repository.name}>
-							<input type="checkbox" checked={selected.includes(repository.name)} onChange={() => toggle(repository.name)}/>
+						<label key={repositoryRef(repository)}>
+							<input type="checkbox" checked={selected.includes(repositoryRef(repository))} onChange={() => toggle(repositoryRef(repository))}/>
 							<span className="ellipsis">{repository.name}</span>
 							<TypeBadge type={repository.type}/>
 						</label>
 					))}
 					{/* A repository that was deleted after it was selected stays listed so it can be removed */}
-					{selected.filter(name => !repositories.data!.some(repository => repository.name === name)).map(name => (
+					{selected.filter(name => !repositories.data!.some(repository => repositoryRef(repository) === name)).map(name => (
 						<label key={name}>
 							<input type="checkbox" checked onChange={() => toggle(name)}/>
 							<span className="ellipsis">{name}</span>

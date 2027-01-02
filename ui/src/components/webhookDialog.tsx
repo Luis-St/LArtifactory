@@ -1,7 +1,7 @@
 import {type FormEvent, type ReactNode, useRef, useState} from 'react';
 import {api} from '../api';
 import {useAsync} from '../hooks';
-import {sortRepositories, type Webhook, WEBHOOK_EVENTS} from '../types';
+import {sortRepositories, type Webhook, WEBHOOK_EVENTS, repositoryRef} from '../types';
 import {draftProblem, eventDescription, eventLabel, joinUrl, pathProblem, type PayloadDrafts, toDrafts, toPayloads} from '../webhookTemplate';
 import {Icon} from './icons';
 import {Select} from './Select';
@@ -120,7 +120,7 @@ export function WebhookDialog({webhook, onClose, onSaved}: { webhook?: Webhook; 
 				<Field label="Repository" hint={repository ? 'Only events of this repository are sent' : 'Events of every repository are sent'}>
 					<Select label="Repository" value={repository} onChange={setRepository} options={[
 						{value: '', label: 'All repositories'},
-						...sortRepositories(repositories.data ?? []).map(repo => ({value: repo.name, label: repo.name, hint: TYPE_INFO[repo.type].label})),
+						...sortRepositories(repositories.data ?? []).map(repo => ({value: repositoryRef(repo), label: repo.name, hint: TYPE_INFO[repo.type].label})),
 					]}/>
 				</Field>
 				<Field label="Secret" hint={webhook?.hasSecret ? 'A secret is set, enter a new one to replace it' : 'Optional, signs every request with HMAC-SHA256 so the receiver can verify it'}>

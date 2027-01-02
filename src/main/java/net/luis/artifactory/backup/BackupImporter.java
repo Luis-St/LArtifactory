@@ -326,13 +326,19 @@ final class BackupImporter {
 					+ "confirm it to replace the instance");
 			}
 		}
-		Map<String, String> targets = new LinkedHashMap<>();
+		Map<String, Target> targets = new LinkedHashMap<>();
 		List<ImportReport.Outcome> outcomes = new ArrayList<>();
 		for (BackupManifest.Archived repository : manifest.repositories()) {
-			targets.put(repository.name(), repository.name());
-			outcomes.add(new ImportReport.Outcome(repository.name(), repository.name(), ImportReport.CREATED, null));
+			// The repositories of an archive without ids get new ones, the rows that refer to their names are changed to them
+			targets.put(repository.key(), new Target(Objects.requireNonNullElseGet(repository.id(), BackupImporter::newId), repository.type(), repository.name()));
+			outcomes.add(new ImportReport.Outcome(repository.reference(), repository.reference(), ImportReport.CREATED, null));
 		}
-		return new Plan(true, targets, outcomes, List.of(), existing.stream().map(RepositoryEntity::name).toList());
+		return new Plan(true, targets, Map.of(), outcomes, List.of(), existing.stream().map(RepositoryEntity::id).toList());
+	}
+
+	@NonNull
+	private static String newId() {
+		return UUID.randomUUID().toString();
 	}
 
 	/**
@@ -340,78 +346,96 @@ final class BackupImporter {
 	 */
 	@NonNull
 	private Plan planImport(@NonNull BackupManifest manifest, @NonNull ImportRequest request, @NonNull Warnings warnings) throws SqlException {
-		Map<String, BackupManifest.Archived> available = new LinkedHashMap<>();
-		for (BackupManifest.Archived repository : manifest.repositories()) {
-			available.put(repository.name(), repository);
-		}
-		for (String name : request.repositories()) {
-			if (!available.containsKey(name)) {
-				throw new IllegalArgumentException("The archive has no repository " + name);
+		for (String reference : request.repositories()) {
+			if (manifest.repositories().stream().noneMatch(repository -> repository.isReferredBy(reference))) {
+				throw new IllegalArgumentException("The archive has no repository " + reference);
 			}
 		}
-		List<BackupManifest.Archived> selected = request.repositories().isEmpty() ? List.copyOf(available.values())
-			: available.values().stream().filter(repository -> request.repositories().contains(repository.name())).toList();
+		List<BackupManifest.Archived> selected = request.repositories().isEmpty() ? manifest.repositories()
+			: manifest.repositories().stream().filter(repository -> request.repositories().stream().anyMatch(repository::isReferredBy)).toList();
 		if (selected.isEmpty()) {
 			throw new IllegalArgumentException("The archive has no repositories");
 		}
-		Map<String, String> targets = new LinkedHashMap<>();
+		Map<String, Target> targets = new LinkedHashMap<>();
 		List<ImportReport.Outcome> outcomes = new ArrayList<>();
 		List<String> replaced = new ArrayList<>();
 		Set<String> taken = new HashSet<>();
 		for (BackupManifest.Archived repository : selected) {
-			RepositoryEntity existing = this.repositories.get(repository.name());
-			if (existing == null && taken.add(repository.name())) {
-				targets.put(repository.name(), repository.name());
-				outcomes.add(new ImportReport.Outcome(repository.name(), repository.name(), ImportReport.CREATED, null));
+			String reference = repository.reference();
+			RepositoryEntity existing = this.existing(repository.type(), repository.name());
+			if (existing == null && taken.add(reference)) {
+				targets.put(repository.key(), new Target(newId(), repository.type(), repository.name()));
+				outcomes.add(new ImportReport.Outcome(reference, reference, ImportReport.CREATED, null));
 				continue;
 			}
+			String exists = "A " + repository.type() + " repository named " + repository.name() + " exists";
 			switch (request.conflict()) {
 				case ImportRequest.RENAME -> {
-					String target = this.freeName(repository.name(), taken);
-					if (target == null) {
-						outcomes.add(new ImportReport.Outcome(repository.name(), null, ImportReport.SKIPPED, "No free name with the suffix " + ImportRequest.RENAME_SUFFIX));
+					String name = this.freeName(repository.type(), repository.name(), taken);
+					if (name == null) {
+						outcomes.add(new ImportReport.Outcome(reference, null, ImportReport.SKIPPED, "No free name with the suffix " + ImportRequest.RENAME_SUFFIX));
 					} else {
-						taken.add(target);
-						targets.put(repository.name(), target);
-						outcomes.add(new ImportReport.Outcome(repository.name(), target, ImportReport.RENAMED, "A repository named " + repository.name() + " exists"));
+						Target target = new Target(newId(), repository.type(), name);
+						taken.add(target.reference());
+						targets.put(repository.key(), target);
+						outcomes.add(new ImportReport.Outcome(reference, target.reference(), ImportReport.RENAMED, exists));
 					}
 				}
 				case ImportRequest.REPLACE -> {
-					RepositoryClass kind = existing == null ? null : this.repositories.classOf(existing.name());
-					if (existing == null || !existing.type().equals(repository.type()) || kind == null || !kind.name().equals(repository.kind())) {
-						String found = existing == null ? "another repository of the archive" : "a " + existing.type() + " " + Objects.requireNonNull(kind).name().toLowerCase(Locale.ROOT) + " repository";
-						outcomes.add(new ImportReport.Outcome(repository.name(), null, ImportReport.SKIPPED, "The archive has a " + repository.type() + " " + repository.kind().toLowerCase(Locale.ROOT)
+					RepositoryClass kind = existing == null ? null : this.repositories.classOf(existing.id());
+					if (existing == null || kind == null || !kind.name().equals(repository.kind())) {
+						String found = existing == null ? "another repository of the archive" : "a " + Objects.requireNonNull(kind).name().toLowerCase(Locale.ROOT) + " repository";
+						outcomes.add(new ImportReport.Outcome(reference, null, ImportReport.SKIPPED, "The archive has a " + repository.type() + " " + repository.kind().toLowerCase(Locale.ROOT)
 							+ " repository, this server " + found + ", only a repository of the same type and class is replaced, import it renamed instead"));
 					} else {
-						taken.add(repository.name());
-						targets.put(repository.name(), repository.name());
-						replaced.add(repository.name());
-						outcomes.add(new ImportReport.Outcome(repository.name(), repository.name(), ImportReport.REPLACED, null));
+						taken.add(reference);
+						// The id stays, so what refers to the repository from outside the archive refers to the imported one
+						targets.put(repository.key(), new Target(existing.id(), repository.type(), repository.name()));
+						replaced.add(existing.id());
+						outcomes.add(new ImportReport.Outcome(reference, reference, ImportReport.REPLACED, null));
 					}
 				}
-				default -> outcomes.add(new ImportReport.Outcome(repository.name(), null, ImportReport.SKIPPED, "A repository named " + repository.name() + " exists"));
+				default -> outcomes.add(new ImportReport.Outcome(reference, null, ImportReport.SKIPPED, exists));
 			}
 		}
+		// A member that is not imported is the repository with its name on this server, its id in the archive is the one of another server
+		Map<String, String> members = new HashMap<>();
 		for (BackupManifest.Archived repository : selected) {
-			for (String member : repository.members()) {
-				if (targets.containsKey(repository.name()) && !targets.containsKey(member) && this.repositories.get(member) == null) {
-					warnings.add("The member " + member + " of the virtual repository " + repository.name() + " does not exist and was left out");
+			if (!targets.containsKey(repository.key())) {
+				continue;
+			}
+			for (int i = 0; i < repository.members().size(); i++) {
+				String key = repository.memberKeys().get(i);
+				if (targets.containsKey(key)) {
+					continue;
+				}
+				RepositoryEntity member = this.existing(repository.type(), repository.members().get(i));
+				if (member == null) {
+					warnings.add("The member " + repository.members().get(i) + " of the virtual repository " + repository.reference() + " does not exist and was left out");
+				} else {
+					members.put(key, member.id());
 				}
 			}
 		}
-		return new Plan(false, targets, outcomes, replaced, List.of());
+		return new Plan(false, targets, members, outcomes, replaced, List.of());
+	}
+
+	@Nullable
+	private RepositoryEntity existing(@NonNull String type, @NonNull String name) throws SqlException {
+		RepositoryType parsed = RepositoryType.byId(type);
+		return parsed == null ? null : this.repositories.find(parsed, name);
 	}
 
 	/**
-	 * The name with {@link ImportRequest#RENAME_SUFFIX} and a number if needed, that no repository has, null if none fits the name pattern.<br>
+	 * The name with {@link ImportRequest#RENAME_SUFFIX} and a number if needed, that no repository of the type has, null if none fits the name pattern.<br>
 	 */
 	@Nullable
-	private String freeName(@NonNull String name, @NonNull Set<String> taken) throws SqlException {
+	private String freeName(@NonNull String type, @NonNull String name, @NonNull Set<String> taken) throws SqlException {
 		for (int number = 1; number < 100; number++) {
 			String suffix = ImportRequest.RENAME_SUFFIX + (number == 1 ? "" : "-" + number);
 			String base = name.length() + suffix.length() > 64 ? name.substring(0, 64 - suffix.length()) : name;
 			String candidate = base + suffix;
-			if (RepositoryService.NAME_PATTERN.matcher(candidate).matches() && !taken.contains(candidate) && this.repositories.get(candidate) == null) {
+			if (RepositoryService.NAME_PATTERN.matcher(candidate).matches() && !taken.contains(RepositoryEntity.reference(type, candidate)) && this.existing(type, candidate) == null) {
 				return candidate;
 			}
 		}
@@ -456,8 +480,8 @@ final class BackupImporter {
 			}
 		} else {
 			// What refers to a replaced repository from outside the archive is kept: its grants, its scoped webhooks and its membership in other virtual repositories
-			for (String name : plan.replaced()) {
-				this.repositories.deleteReplaced(work, name, plan.targets().values(), true);
+			for (String id : plan.replaced()) {
+				this.repositories.deleteReplaced(work, id, plan.ids(), true);
 			}
 		}
 		Map<String, Long> imported = new LinkedHashMap<>();
@@ -488,7 +512,7 @@ final class BackupImporter {
 				throw new IOException("The archive is incomplete, the table " + table.getKey() + " has " + read.getOrDefault(table.getKey(), 0L) + " of its " + table.getValue() + " rows");
 			}
 		}
-		this.warnQuotas(connection, plan.full() ? null : new HashSet<>(plan.targets().values()), warnings);
+		this.warnQuotas(connection, plan.full() ? null : plan.ids(), warnings);
 		return imported;
 	}
 
@@ -496,10 +520,11 @@ final class BackupImporter {
 	 * Warns about imported repositories whose files exceed their storage quota, the rows of an import are written without the checks of an upload,
 	 * so a repository of a server without quota exceeds the quota of this one, further uploads into it are refused until files are deleted.<br>
 	 *
-	 * @param repositories The imported repositories, null for all
+	 * @param repositories The ids of the imported repositories, null for all
 	 */
 	private void warnQuotas(@NonNull Connection connection, @Nullable Set<String> repositories, @NonNull Warnings warnings) throws SQLException {
-		String sql = "SELECT s.repository, s.setting_value, coalesce((SELECT sum(f.size) FROM files f WHERE f.repository = s.repository), 0) FROM repository_settings s WHERE s.setting_key = ?";
+		String sql = "SELECT s.repository, s.setting_value, coalesce((SELECT sum(f.size) FROM files f WHERE f.repository = s.repository), 0), r.type || '/' || r.name "
+			+ "FROM repository_settings s JOIN repositories r ON r.id = s.repository WHERE s.setting_key = ?";
 		try (PreparedStatement statement = connection.prepareStatement(sql)) {
 			statement.setString(1, ArtifactService.MAX_SIZE.key());
 			try (ResultSet result = statement.executeQuery()) {
@@ -513,7 +538,7 @@ final class BackupImporter {
 						continue;
 					}
 					if ((repositories == null || repositories.contains(repository)) && used > maxSize) {
-						warnings.add("The repository " + repository + " holds " + used + " bytes after the import, more than its storage quota of " + maxSize + " bytes, "
+						warnings.add("The repository " + result.getString(4) + " holds " + used + " bytes after the import, more than its storage quota of " + maxSize + " bytes, "
 							+ "uploads into it are refused until files are deleted or the quota is raised");
 					}
 				}
@@ -609,27 +634,53 @@ final class BackupImporter {
 	}
 
 	/**
-	 * Whether a row is imported, maps the repository of the row to its target name.<br>
+	 * Whether a row is imported, maps the repository of the row to the id of its target.<br>
 	 */
 	private boolean accept(@NonNull Connection connection, @NonNull BackupTable table, @NonNull ObjectNode row, @NonNull Plan plan, @NonNull ImportRequest request, @NonNull Set<String> unconfirmed,
 						   @NonNull Warnings warnings) throws SQLException, IOException {
 		String column = table.repositoryColumn();
-		String repository = column == null || !row.hasNonNull(column) ? null : row.get(column).asString();
-		if (!plan.full() && column != null) {
-			String target = repository == null ? null : plan.targets().get(repository);
-			if (target == null) {
+		boolean repositories = "repositories".equals(table.name());
+		// An archive of a server without ids refers to the repositories by their names
+		String keyColumn = repositories && !row.hasNonNull("id") ? "name" : column;
+		String repository = keyColumn == null || !row.hasNonNull(keyColumn) ? null : row.get(keyColumn).asString();
+		String reference = repository;
+		if (column != null) {
+			Target target = repository == null ? null : plan.targets().get(repository);
+			if (target == null && !plan.full()) {
 				return false;
 			}
-			row.put(column, target);
-			repository = target;
+			if (target != null) {
+				row.put(column, target.id());
+				if (repositories) {
+					row.put("name", target.name());
+				}
+				repository = target.id();
+				reference = target.reference();
+			}
 		}
 		switch (table.name()) {
+			// Only a full restore has the rows of these tables, they only change for an archive without ids
+			case "audit_log" -> {
+				Target target = plan.targets().get(row.path("repository").asString(""));
+				if (target != null) {
+					row.put("repository", target.reference());
+				}
+			}
+			case "mail_notifications" -> {
+				if (row.hasNonNull("repositories")) {
+					row.put("repositories", String.join(",", Arrays.stream(row.get("repositories").asString().split(",")).map(key -> {
+						Target target = plan.targets().get(key);
+						return target == null ? key : target.id();
+					}).toList()));
+				}
+			}
 			case "virtual_members" -> {
 				String member = row.path("member").asString("");
-				String target = plan.targets().get(member);
-				if (target != null) {
-					row.put("member", target);
-				} else if (!plan.full() && !exists(connection, "SELECT 1 FROM repositories WHERE name = ?", member)) {
+				Target target = plan.targets().get(member);
+				String id = target == null ? plan.members().get(member) : target.id();
+				if (id != null) {
+					row.put("member", id);
+				} else if (!plan.full()) {
 					return false;
 				}
 			}
@@ -647,7 +698,7 @@ final class BackupImporter {
 					}
 					String sql = "group".equals(type) ? "SELECT 1 FROM user_groups WHERE name = ?" : "SELECT 1 FROM users WHERE username = ?";
 					if (!exists(connection, sql, subject)) {
-						warnings.add("The grant of the " + type + " " + subject + " on " + repository + " was skipped, the " + type + " does not exist");
+						warnings.add("The grant of the " + type + " " + subject + " on " + reference + " was skipped, the " + type + " does not exist");
 						return false;
 					}
 				}
@@ -655,7 +706,7 @@ final class BackupImporter {
 			case "files" -> {
 				String sha256 = row.path("sha256").asString("");
 				if (!BLOB_ENTRY.matcher("blobs/" + sha256).matches() || !this.artifacts.blobStore().exists(sha256)) {
-					warnings.add("The file " + row.path("path").asString("") + " of " + repository + " was skipped, its content is missing from the archive");
+					warnings.add("The file " + row.path("path").asString("") + " of " + reference + " was skipped, its content is missing from the archive");
 					return false;
 				}
 			}
@@ -682,9 +733,9 @@ final class BackupImporter {
 	private Result finish(@NonNull BackupManifest manifest, @NonNull Plan plan, @NonNull ImportRequest request, @NonNull Map<String, byte[]> secrets, @NonNull Map<String, Long> rows,
 						  long stored, long present, @NonNull Warnings warnings) throws SqlException {
 		Set<String> evicted = new HashSet<>(plan.previous());
-		evicted.addAll(plan.targets().values());
-		for (String name : evicted) {
-			this.repositories.evict(name);
+		evicted.addAll(plan.ids());
+		for (String id : evicted) {
+			this.repositories.evict(id);
 		}
 		this.auth.invalidateCache();
 		if (plan.full()) {
@@ -729,12 +780,31 @@ final class BackupImporter {
 
 	/**
 	 * @param full Whether the instance is restored
-	 * @param targets The name each imported repository of the archive is imported as
+	 * @param targets What each imported repository of the archive is imported as, by the {@link BackupManifest.Archived#key() key} its rows refer to it with
+	 * @param members The ids of the repositories of this server that are members of an imported virtual repository, by the key of the member in the archive
 	 * @param outcomes What happens to each repository of the archive
-	 * @param replaced The existing repositories that are deleted before the import
-	 * @param previous The repositories of the instance before a full restore
+	 * @param replaced The ids of the existing repositories that are deleted before the import
+	 * @param previous The ids of the repositories of the instance before a full restore
 	 */
-	private record Plan(boolean full, @NonNull Map<String, String> targets, @NonNull List<ImportReport.Outcome> outcomes, @NonNull List<String> replaced, @NonNull List<String> previous) {}
+	private record Plan(boolean full, @NonNull Map<String, Target> targets, @NonNull Map<String, String> members, @NonNull List<ImportReport.Outcome> outcomes, @NonNull List<String> replaced,
+						@NonNull List<String> previous) {
+
+		@NonNull
+		Set<String> ids() {
+			return this.targets.values().stream().map(Target::id).collect(java.util.stream.Collectors.toSet());
+		}
+	}
+
+	/**
+	 * The repository an archived repository becomes on this server.<br>
+	 */
+	private record Target(@NonNull String id, @NonNull String type, @NonNull String name) {
+
+		@NonNull
+		String reference() {
+			return RepositoryEntity.reference(this.type, this.name);
+		}
+	}
 
 	private enum BlobResult {
 		STORED, PRESENT, SKIPPED

@@ -19,7 +19,7 @@ readable_by_go() {
 		printf 'machine %s\nlogin lat-reader\npassword %s\n' "${HOST_PORT%%/*}" "$READER_TOKEN" > "$GO_DIR/netrc"
 		export NETRC="$GO_DIR/netrc"
 	else
-		api -o /dev/null -X PATCH "$ARTIFACTORY_URL/api/repositories/$1" -d '{"publicRead":true}'
+		api -o /dev/null -X PATCH "$ARTIFACTORY_URL/api/repositories/go/$1" -d '{"publicRead":true}'
 	fi
 }
 
@@ -78,7 +78,7 @@ VIRTUAL_PROXY="$ARTIFACTORY_URL/go/go-virtual"
 go clean -modcache
 check_equals "consumer builds against the virtual proxy" "hello consumer from lartifactory-test-greeter" "$(GOPROXY="$VIRTUAL_PROXY" go run . 2>&1 | tail -n 1)"
 check_equals "virtual list has the versions of the remote member" "v0.1.0 v0.2.0-rc.1" "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/go/go-virtual/$ESCAPED/@v/list" | tr '\n' ' ' | xargs)"
-check_contains "cached modules are listed in the remote proxy" "\"name\":\"$MODULE\"" "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/go-remote/packages")"
+check_contains "cached modules are listed in the remote proxy" "\"name\":\"$MODULE\"" "$(curl -sS "${AUTH[@]}" "$ARTIFACTORY_URL/api/repositories/go/go-remote/packages")"
 check_status "uploading to the virtual proxy is rejected" 405 -u "lat-ci:$CI_TOKEN" -T "$GO_DIR/greeter-v0.1.0.zip" "$ARTIFACTORY_URL/go/go-virtual/$ESCAPED/@v/v0.1.0.zip"
 
 # Delete

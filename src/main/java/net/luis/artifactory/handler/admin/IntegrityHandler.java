@@ -58,16 +58,28 @@ public class IntegrityHandler {
 
 	@NonNull
 	private RepositoryEntity require(@NonNull Context ctx) throws SqlException {
-		RepositoryEntity repository = this.services.repositories().get(ctx.pathParam("name"));
-		if (repository == null) {
-			throw HttpError.notFound("No such repository: " + ctx.pathParam("name"));
+		return this.services.repositories().require(ctx.pathParam("type"), ctx.pathParam("name"));
+	}
+
+	/**
+	 * The id of the repository the request is limited to, null for all repositories.<br>
+	 */
+	@Nullable
+	private String repositoryFilter(@NonNull Context ctx) throws SqlException {
+		String reference = Objects.requireNonNullElse(ctx.queryParam("repository"), "").strip();
+		if (reference.isEmpty()) {
+			return null;
 		}
-		return repository;
+		RepositoryEntity repository = this.services.repositories().resolve(reference);
+		if (repository == null) {
+			throw HttpError.notFound("No such repository: " + reference);
+		}
+		return repository.id();
 	}
 
 	@NonNull
 	private IntegrityProblemResponse response(@NonNull IntegrityProblemEntity problem) throws SqlException {
-		return IntegrityProblemResponse.of(problem, this.services.repositories().classOf(problem.repository()) == RepositoryClass.REMOTE);
+		return IntegrityProblemResponse.of(problem, this.services.repositories().reference(problem.repository()), this.services.repositories().classOf(problem.repository()) == RepositoryClass.REMOTE);
 	}
 
 	@Nullable
@@ -111,8 +123,8 @@ public class IntegrityHandler {
 	)
 	public void list(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		String repository = Objects.requireNonNullElse(ctx.queryParam("repository"), "").strip();
-		this.page(ctx, repository.isEmpty() ? null : repository);
+		String repository = this.repositoryFilter(ctx);
+		this.page(ctx, repository);
 	}
 
 	@OpenApi(
@@ -126,17 +138,17 @@ public class IntegrityHandler {
 	)
 	public void coverage(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		List<String> repositories = this.services.scheduler().repositories(IntegrityService.JOB).stream().map(JobRepository::name).toList();
+		List<String> repositories = this.services.scheduler().repositories(IntegrityService.JOB).stream().map(JobRepository::id).toList();
 		ctx.json(this.services.integrity().coverage(repositories));
 	}
 
 	@OpenApi(
 		summary = "List the files of a repository whose stored content does not match their record (admin)",
 		operationId = "listRepositoryIntegrityProblems",
-		path = "/api/repositories/{name}/integrity",
+		path = "/api/repositories/{type}/{name}/integrity",
 		methods = HttpMethod.GET,
 		tags = "Integrity",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		queryParams = {
 			@OpenApiParam(name = "kind", description = "missing, unreadable, size or digest"),
 			@OpenApiParam(name = "path", description = "Only problems whose path contains this text, ignoring the case"),
@@ -150,7 +162,7 @@ public class IntegrityHandler {
 	)
 	public void repository(@NonNull Context ctx) throws Exception {
 		this.services.auth().requireAdmin(ctx);
-		this.page(ctx, this.require(ctx).name());
+		this.page(ctx, this.require(ctx).id());
 	}
 
 	@OpenApi(
@@ -158,10 +170,10 @@ public class IntegrityHandler {
 		description = "verify reads the file again now, refetch fetches a cached file of a remote repository from the upstream again (Maven and generic repositories restore it right away, "
 			+ "the other formats drop the cached copy so the next request fetches it), delete deletes the file. The repair is recorded in the audit log",
 		operationId = "repairIntegrityProblem",
-		path = "/api/repositories/{name}/integrity/repair",
+		path = "/api/repositories/{type}/{name}/integrity/repair",
 		methods = HttpMethod.POST,
 		tags = "Integrity",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = IntegrityRepairRequest.class)),
 		responses = {
 			@OpenApiResponse(status = "200", content = @OpenApiContent(from = IntegrityRepairResponse.class)),
@@ -206,8 +218,8 @@ public class IntegrityHandler {
 		if (request.action() == null || request.action().isBlank()) {
 			throw HttpError.badRequest("Missing action");
 		}
-		String repository = Objects.requireNonNullElse(ctx.queryParam("repository"), "").strip();
-		ctx.json(this.services.integrity().repairAll(repository.isEmpty() ? null : repository, kind(ctx), path(ctx), request.action().strip(), principal.username(),
+		String repository = this.repositoryFilter(ctx);
+		ctx.json(this.services.integrity().repairAll(repository, kind(ctx), path(ctx), request.action().strip(), principal.username(),
 			Requests.clientIp(ctx, this.services.config())));
 	}
 }

@@ -2,9 +2,9 @@ import {useState} from 'react';
 import {api} from '../api';
 import {Badge, Button, Card, Empty, ErrorBox, errorText, PageHeader, Spinner, TYPE_INFO, TypeBadge} from '../components/ui';
 import {useAsync} from '../hooks';
-import {href} from '../router';
+import {repositoryHref} from '../router';
 import {useSession} from '../session';
-import {ACCESS_LEVELS, type Permission, sortRepositories} from '../types';
+import {ACCESS_LEVELS, type Permission, sortRepositories, repositoryRef, repositoryName} from '../types';
 import {levelTone} from './Users';
 import {Select} from '../components/Select';
 import {SortHeader, useSort} from '../components/sort';
@@ -37,7 +37,7 @@ export function Permissions({params}: { params: URLSearchParams }) {
 		}
 	};
 
-	const typeOf = (name: string) => repositories.data?.find(entry => entry.name === name)?.type;
+	const typeOf = (name: string) => repositories.data?.find(entry => repositoryRef(entry) === name)?.type;
 	const rows = (permissions.data ?? [])
 		.filter(permission => (!subjectFilter || subjectKey(permission) === subjectFilter) && (!repositoryFilter || permission.repository === repositoryFilter));
 	const {sorted, sort, toggle} = useSort<Permission, 'subject' | 'repository' | 'pattern' | 'level'>(rows, {
@@ -65,7 +65,7 @@ export function Permissions({params}: { params: URLSearchParams }) {
 				<Select label="Filter repository" value={repositoryFilter} onChange={setRepositoryFilter} options={[
 					{value: '', label: 'All repositories'},
 					{value: '*', label: 'Granted for all (*)'},
-					...sortRepositories(repositories.data ?? []).map(entry => ({value: entry.name, label: entry.name, hint: TYPE_INFO[entry.type].label})),
+					...sortRepositories(repositories.data ?? []).map(entry => ({value: repositoryRef(entry), label: entry.name, hint: TYPE_INFO[entry.type].label})),
 				]}/>
 				{(subjectFilter || repositoryFilter) && <Button variant="ghost" onClick={() => {
 					setSubjectFilter('');
@@ -99,7 +99,7 @@ export function Permissions({params}: { params: URLSearchParams }) {
 										{permission.repository === '*' ? <span className="muted">* (all repositories)</span> : (
 											<span className="cell-inline">
 												{type && <TypeBadge type={type}/>}
-												<a className="link" href={href('repositories', permission.repository)}>{permission.repository}</a>
+												<a className="link" href={repositoryHref(permission.repository)}>{type ? repositoryName(permission.repository) : permission.repository}</a>
 											</span>
 										)}
 									</td>

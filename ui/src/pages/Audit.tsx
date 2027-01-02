@@ -1,7 +1,7 @@
 import {useMemo, useState} from 'react';
 import {api} from '../api';
 import {Badge, Button, Empty, ErrorBox, PageHeader, Spinner, TYPE_INFO, TypeBadge} from '../components/ui';
-import {ACCESS_LEVELS, type AccessLevel, type AuditEntry, REPOSITORY_TYPES, type RepositoryType} from '../types';
+import {ACCESS_LEVELS, type AccessLevel, type AuditEntry, REPOSITORY_TYPES, type RepositoryType, repositoryRef, repositoryName} from '../types';
 import {levelTone} from './Users';
 import {formatDate, formatIp, formatRelative} from '../format';
 import {useAsync} from '../hooks';
@@ -160,7 +160,7 @@ export function Audit() {
 	// Deleted users and repositories only appear in the log, they are offered as filters as well
 	const actorOptions = useMemo(() => [...new Set([...(users.data ?? []).map(user => user.username), ...(entries.data ?? []).flatMap(entry => entry.actor ? [entry.actor] : []), ...(actor ? [actor] : [])])].sort(), [users.data, entries.data, actor]);
 	const repositoryOptions = useMemo(() => {
-		const known = (repositories.data ?? []).map(entry => entry.name);
+		const known = (repositories.data ?? []).map(repositoryRef);
 		const logged = (entries.data ?? []).flatMap(entry => entry.repository && entry.repository !== '*' && !known.includes(entry.repository) ? [entry.repository] : []);
 		return [...known, ...new Set([...logged, ...(repository && !known.includes(repository) ? [repository] : [])])];
 	}, [repositories.data, entries.data, repository]);
@@ -198,8 +198,8 @@ export function Audit() {
 					{value: '', label: 'All repositories'},
 					{value: '*', label: 'Granted for all (*)'},
 					...repositoryOptions.map(name => {
-						const type = repositories.data?.find(entry => entry.name === name)?.type;
-						return {value: name, label: name, hint: type ? TYPE_INFO[type].label : 'deleted'};
+						const type = repositories.data?.find(entry => repositoryRef(entry) === name)?.type;
+						return {value: name, label: type ? repositoryName(name) : name, hint: type ? TYPE_INFO[type].label : 'deleted'};
 					}),
 				]}/>
 				<Select<Range> label="Time range" value={range} onChange={value => filter(() => setRange(value))} options={RANGES}/>

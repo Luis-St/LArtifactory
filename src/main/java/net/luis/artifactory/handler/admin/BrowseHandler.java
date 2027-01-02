@@ -100,7 +100,7 @@ public class BrowseHandler {
 	@NonNull
 	static List<FileResponse> fileResponses(@NonNull Services services, @NonNull List<FileEntity> files) throws SqlException {
 		Map<DownloadStatisticsService.Key, DownloadStats> downloads = services.downloads().files(files);
-		return files.stream().map(file -> FileResponse.of(file, downloads.getOrDefault(new DownloadStatisticsService.Key(file.repository(), file.path()), DownloadStats.NONE))).toList();
+		return files.stream().map(file -> FileResponse.of(file, services.repositories().reference(file.repository()), downloads.getOrDefault(new DownloadStatisticsService.Key(file.repository(), file.path()), DownloadStats.NONE))).toList();
 	}
 	
 	/**
@@ -111,10 +111,10 @@ public class BrowseHandler {
 		AccessResolver resolver = this.services.auth().resolver(principal);
 		Map<String, RepositoryAccess> result = new LinkedHashMap<>();
 		for (RepositoryEntity entity : this.services.repositories().list()) {
-			if ((type == null || type.isEmpty() || entity.type().equals(type)) && (repository == null || repository.isEmpty() || entity.name().equals(repository))) {
+			if ((type == null || type.isEmpty() || entity.type().equals(type)) && (repository == null || repository.isEmpty() || entity.isReferredBy(repository))) {
 				RepositoryAccess access = resolver.access(entity);
 				if (access.allowsAny(AccessLevel.READ)) {
-					result.put(entity.name(), access);
+					result.put(entity.id(), access);
 				}
 			}
 		}
@@ -128,18 +128,18 @@ public class BrowseHandler {
 	private Map<String, RepositoryAccess> stored(@NonNull Map<String, RepositoryAccess> repositories) throws SqlException {
 		Map<String, RepositoryAccess> result = new LinkedHashMap<>();
 		for (RepositoryAccess access : repositories.values()) {
-			if (this.services.repositories().classOf(access.repository().name()) != RepositoryClass.VIRTUAL) {
-				result.put(access.repository().name(), access);
+			if (this.services.repositories().classOf(access.repository().id()) != RepositoryClass.VIRTUAL) {
+				result.put(access.repository().id(), access);
 			}
 		}
 		return result;
 	}
 	
 	/**
-	 * The names of the repositories the caller can read completely, their content is queried and paged by the database.<br>
+	 * The ids of the repositories the caller can read completely, their content is queried and paged by the database.<br>
 	 */
 	private static String @NonNull [] complete(@NonNull Map<String, RepositoryAccess> repositories) {
-		return repositories.values().stream().filter(access -> access.allows(AccessLevel.READ)).map(access -> access.repository().name()).toArray(String[]::new);
+		return repositories.values().stream().filter(access -> access.allows(AccessLevel.READ)).map(access -> access.repository().id()).toArray(String[]::new);
 	}
 	
 	/**
@@ -155,7 +155,7 @@ public class BrowseHandler {
 	 */
 	@NonNull
 	private Content visible(@NonNull RepositoryAccess access) throws SqlException {
-		String name = access.repository().name();
+		String name = access.repository().id();
 		List<FileEntity> files = this.services.artifacts().list(name, "").stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 		List<PackageVersionEntity> versions = this.services.packages().allVersions(name).stream().filter(version -> access.allowsVersion(AccessLevel.READ, version.packageName(), version.version())).toList();
 		return new Content(files, versions);
@@ -222,7 +222,7 @@ public class BrowseHandler {
 			}
 		}
 		for (RepositoryAccess access : partial(stored)) {
-			String name = access.repository().name();
+			String name = access.repository().id();
 			Content content = this.visible(access);
 			files.put(name, new long[] { content.files().size(), content.files().stream().mapToLong(FileEntity::size).sum() });
 			content.files().stream().map(FileEntity::createdAt).max(Comparator.naturalOrder()).ifPresent(last -> lastUploads.put(name, last));
@@ -240,7 +240,7 @@ public class BrowseHandler {
 		for (PackageVersionEntity entity : newest.subList(0, Math.min(RECENT_LIMIT, newest.size()))) {
 			List<String> tags = this.services.packages().tags(entity.repository(), entity.packageName()).entrySet().stream()
 				.filter(tag -> tag.getValue().equals(entity.version())).map(Map.Entry::getKey).toList();
-			recent.add(new SummaryResponse.RecentVersion(entity.repository(), stored.get(entity.repository()).repository().type(), entity.packageName(), entity.version(), entity.createdAt(), entity.createdBy(), tags));
+			recent.add(new SummaryResponse.RecentVersion(stored.get(entity.repository()).repository().reference(), stored.get(entity.repository()).repository().type(), entity.packageName(), entity.version(), entity.createdAt(), entity.createdBy(), tags));
 		}
 		Map<Instant, Map<String, Long>> activity = new TreeMap<>();
 		for (Map.Entry<String, Instant> event : events) {
@@ -250,11 +250,11 @@ public class BrowseHandler {
 		List<SummaryResponse.RepositorySummary> summaries = new ArrayList<>();
 		for (RepositoryAccess access : repositories.values()) {
 			RepositoryEntity entity = access.repository();
-			long[] fileCounts = files.getOrDefault(entity.name(), new long[2]);
-			long[] versionCounts = versions.getOrDefault(entity.name(), new long[2]);
+			long[] fileCounts = files.getOrDefault(entity.id(), new long[2]);
+			long[] versionCounts = versions.getOrDefault(entity.id(), new long[2]);
 			summaries.add(new SummaryResponse.RepositorySummary(
-				entity.name(), entity.type(), this.services.repositories().classOf(entity.name()).name(), entity.description(), entity.publicRead(),
-				versionCounts[0], versionCounts[1], fileCounts[0], fileCounts[1], lastUploads.get(entity.name())
+				entity.name(), entity.type(), this.services.repositories().classOf(entity.id()).name(), entity.description(), entity.publicRead(),
+				versionCounts[0], versionCounts[1], fileCounts[0], fileCounts[1], lastUploads.get(entity.id())
 			));
 		}
 		List<SummaryResponse.ActivityBucket> buckets = activity.entrySet().stream().map(entry -> new SummaryResponse.ActivityBucket(entry.getKey(), entry.getValue())).toList();
@@ -322,7 +322,7 @@ public class BrowseHandler {
 		String lowerQuery = query.toLowerCase(Locale.ROOT);
 		for (RepositoryAccess access : partial(stored)) {
 			Content content = this.visible(access);
-			String name = access.repository().name();
+			String name = access.repository().id();
 			Map<DownloadStatisticsService.Key, DownloadStats> fileDownloads = this.services.downloads().files(content.files());
 			for (FileEntity file : content.files()) {
 				if (file.packageName() == null) {
@@ -347,16 +347,17 @@ public class BrowseHandler {
 		partialVersions.forEach((key, versions) -> rows.add(new PackageRow(key.repository(), key.name(), versions.size(), versions.stream().map(PackageVersionEntity::createdAt).max(Comparator.naturalOrder()).orElse(null))));
 		Function<PackageRow, long[]> sizeOf = row -> sizes.getOrDefault(new DownloadStatisticsService.Key(row.repository(), row.name()), new long[2]);
 		Function<PackageRow, DownloadStats> downloadsOf = row -> downloads.getOrDefault(new DownloadStatisticsService.Key(row.repository(), row.name()), DownloadStats.NONE);
+		Function<String, String> nameOf = id -> stored.get(id).repository().name();
 		Comparator<PackageRow> comparator = switch (sort) {
 			case "name" -> Comparator.comparing(row -> row.name().toLowerCase(Locale.ROOT));
-			case "repository" -> Comparator.comparing(PackageRow::repository);
+			case "repository" -> Comparator.comparing(row -> nameOf.apply(row.repository()));
 			case "versions" -> Comparator.comparingLong(PackageRow::versions);
 			case "size" -> Comparator.comparingLong(row -> sizeOf.apply(row)[1]);
 			case "downloads" -> Comparator.comparingLong(row -> downloadsOf.apply(row).count());
 			case "updated" -> Comparator.comparing(PackageRow::updated, Comparator.nullsFirst(Comparator.naturalOrder()));
 			default -> throw HttpError.badRequest("Query parameter sort must be name, repository, versions, size, downloads or updated");
 		};
-		comparator = comparator.thenComparing(PackageRow::name).thenComparing(PackageRow::repository);
+		comparator = comparator.thenComparing(PackageRow::name).thenComparing(row -> nameOf.apply(row.repository())).thenComparing(PackageRow::repository);
 		rows.sort(descending ? comparator.reversed() : comparator);
 		List<PackageRow> page = page(rows, offset, limit);
 		
@@ -383,7 +384,7 @@ public class BrowseHandler {
 			Map<String, String> rowTags = new LinkedHashMap<>(tags.get(row.repository()).getOrDefault(row.name(), Map.of()));
 			rowTags.values().retainAll(visible);
 			VulnerabilityService.Overview overview = vulnerabilities.get(row.repository());
-			result.add(new PackageSummaryResponse(row.repository(), stored.get(row.repository()).repository().type(), row.name(),
+			result.add(new PackageSummaryResponse(stored.get(row.repository()).repository().reference(), stored.get(row.repository()).repository().type(), row.name(),
 				rowVersions.stream().map(version -> PackageResponse.VersionResponse.of(version, byVersion.getOrDefault(version.version(), DownloadStats.NONE), overview.version(row.name(), version.version()))).toList(),
 				rowTags, size[0], size[1], row.updated(), total.count(), total.lastDownloadedAt(), overview.pkg(row.name(), visible)));
 		}
@@ -427,7 +428,7 @@ public class BrowseHandler {
 		}
 		SqlExpression<?> column = switch (sort) {
 			case "path" -> FILE_PATH;
-			case "repository" -> FILE_REPOSITORY;
+			case "repository" -> REPOSITORY_NAME;
 			case "size" -> FILE_SIZE;
 			// Files that were never downloaded have no statistics row and count as 0
 			case "downloads" -> Sql.coalesce(DOWNLOAD_COUNT, Sql.of(0L, SqlTypes.LONG));
@@ -447,6 +448,9 @@ public class BrowseHandler {
 			if ("downloads".equals(sort)) {
 				select = select.leftJoin(DOWNLOAD_STATS, SqlCondition.allOf(Sql.equalTo(DOWNLOAD_REPOSITORY, FILE_REPOSITORY), Sql.equalTo(DOWNLOAD_PATH, FILE_PATH)));
 			}
+			if ("repository".equals(sort)) {
+				select = select.innerJoin(REPOSITORIES, Sql.equalTo(REPOSITORY_ID, FILE_REPOSITORY));
+			}
 			// With partially readable repositories the page is merged in memory, so the database returns every row up to the end of the page
 			select = select.where(condition).orderBy(descending ? column.descending() : column.ascending(), FILE_REPOSITORY.ascending(), FILE_PATH.ascending()).limit(partial.isEmpty() ? limit : offset + limit);
 			if (offset > 0 && partial.isEmpty()) {
@@ -463,7 +467,7 @@ public class BrowseHandler {
 		String lowerQuery = query.toLowerCase(Locale.ROOT);
 		List<FileEntity> visible = new ArrayList<>();
 		for (RepositoryAccess access : partial) {
-			this.services.artifacts().list(access.repository().name(), "").stream()
+			this.services.artifacts().list(access.repository().id(), "").stream()
 				.filter(file -> access.allowsFile(AccessLevel.READ, file) && (lowerQuery.isEmpty() || file.path().toLowerCase(Locale.ROOT).contains(lowerQuery)))
 				.forEach(visible::add);
 		}
@@ -472,7 +476,7 @@ public class BrowseHandler {
 		Map<DownloadStatisticsService.Key, DownloadStats> downloads = "downloads".equals(sort) ? this.services.downloads().files(candidates) : Map.of();
 		Comparator<FileEntity> comparator = switch (sort) {
 			case "path" -> Comparator.comparing(FileEntity::path);
-			case "repository" -> Comparator.comparing(FileEntity::repository);
+			case "repository" -> Comparator.comparing(file -> stored.get(file.repository()).repository().name());
 			case "size" -> Comparator.comparingLong(FileEntity::size);
 			case "downloads" -> Comparator.comparingLong(file -> downloads.getOrDefault(new DownloadStatisticsService.Key(file.repository(), file.path()), DownloadStats.NONE).count());
 			default -> Comparator.comparing(FileEntity::createdAt);
@@ -510,12 +514,12 @@ public class BrowseHandler {
 			this.services.database().from(PACKAGE_VERSIONS).select(VERSION_REPOSITORY, VERSION_PACKAGE)
 				.where(SqlCondition.allOf(Sql.in(VERSION_REPOSITORY, names), Conditions.containsIgnoreCase(VERSION_PACKAGE, query)))
 				.distinct().orderBy(VERSION_PACKAGE.ascending(), VERSION_REPOSITORY.ascending()).limit(limit).fetch()
-				.forEach(row -> results.add(new SearchResultResponse(row.first(), stored.get(row.first()).repository().type(), row.second())));
+				.forEach(row -> results.add(new SearchResultResponse(stored.get(row.first()).repository().reference(), stored.get(row.first()).repository().type(), row.second())));
 		}
 		for (RepositoryAccess access : partial(stored)) {
-			for (String name : this.services.packages().packageNames(access.repository().name(), query, 0, Long.MAX_VALUE)) {
+			for (String name : this.services.packages().packageNames(access.repository().id(), query, 0, Long.MAX_VALUE)) {
 				if (access.allowsPackage(AccessLevel.READ, name)) {
-					results.add(new SearchResultResponse(access.repository().name(), access.repository().type(), name));
+					results.add(new SearchResultResponse(access.repository().reference(), access.repository().type(), name));
 				}
 			}
 		}
@@ -525,10 +529,11 @@ public class BrowseHandler {
 	@OpenApi(
 		summary = "Get one package of a repository with its versions, tags and files",
 		operationId = "getPackage",
-		path = "/api/repositories/{name}/packages/{package}",
+		path = "/api/repositories/{type}/{name}/packages/{package}",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
 		pathParams = {
+			@OpenApiParam(name = "type", required = true),
 			@OpenApiParam(name = "name", required = true),
 			@OpenApiParam(name = "package", required = true, description = "The package name, a slash (npm scopes) is sent encoded")
 		},
@@ -542,20 +547,20 @@ public class BrowseHandler {
 		RepositoryEntity repository = access.repository();
 		String name = ctx.pathParam("package");
 		// A package the caller may not read is answered like a missing one
-		List<PackageVersionEntity> versions = !access.allowsPackage(AccessLevel.READ, name) ? List.of() : this.services.packages().versions(repository.name(), name).stream()
+		List<PackageVersionEntity> versions = !access.allowsPackage(AccessLevel.READ, name) ? List.of() : this.services.packages().versions(repository.id(), name).stream()
 			.filter(version -> access.allowsVersion(AccessLevel.READ, name, version.version()))
 			.toList();
 		if (versions.isEmpty()) {
 			throw HttpError.notFound("No such package: " + name);
 		}
 		Set<String> visible = versions.stream().map(PackageVersionEntity::version).collect(Collectors.toSet());
-		List<FileEntity> files = this.services.artifacts().listByPackage(repository.name(), name).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
-		Map<String, DownloadStats> downloads = new HashMap<>(this.services.downloads().versions(repository.name(), List.of(name)).getOrDefault(name, Map.of()));
+		List<FileEntity> files = this.services.artifacts().listByPackage(repository.id(), name).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
+		Map<String, DownloadStats> downloads = new HashMap<>(this.services.downloads().versions(repository.id(), List.of(name)).getOrDefault(name, Map.of()));
 		downloads.keySet().retainAll(visible);
-		Map<String, String> tags = new LinkedHashMap<>(this.services.packages().tags(repository.name(), name));
+		Map<String, String> tags = new LinkedHashMap<>(this.services.packages().tags(repository.id(), name));
 		tags.values().retainAll(visible);
 		DownloadStats total = DownloadStatisticsService.total(downloads);
-		VulnerabilityService.Overview vulnerabilities = this.services.vulnerabilities().overview(repository.name(), List.of(name));
+		VulnerabilityService.Overview vulnerabilities = this.services.vulnerabilities().overview(repository.id(), List.of(name));
 		ctx.json(new PackageDetailResponse(name, versions.stream()
 			.map(version -> PackageResponse.VersionResponse.of(version, downloads.getOrDefault(version.version(), DownloadStats.NONE), vulnerabilities.version(name, version.version()))).toList(),
 			tags, fileResponses(this.services, files), total.count(), total.lastDownloadedAt(), vulnerabilities.pkg(name, visible)));
@@ -564,10 +569,10 @@ public class BrowseHandler {
 	@OpenApi(
 		summary = "List the direct content of a folder of a repository",
 		operationId = "listTree",
-		path = "/api/repositories/{name}/tree",
+		path = "/api/repositories/{type}/{name}/tree",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		queryParams = @OpenApiParam(name = "prefix", description = "The folder with a trailing slash, empty for the root"),
 		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = TreeResponse.class))
 	)
@@ -577,8 +582,8 @@ public class BrowseHandler {
 		if (!prefix.isEmpty() && !prefix.endsWith("/")) {
 			prefix += "/";
 		}
-		var listing = access.allows(AccessLevel.READ) ? this.services.artifacts().listDirectory(access.repository().name(), prefix)
-			: this.services.artifacts().listDirectory(access.repository().name(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
+		var listing = access.allows(AccessLevel.READ) ? this.services.artifacts().listDirectory(access.repository().id(), prefix)
+			: this.services.artifacts().listDirectory(access.repository().id(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
 		List<String> folders = listing.directories().stream().map(folder -> folder.endsWith("/") ? folder.substring(0, folder.length() - 1) : folder).toList();
 		ctx.json(new TreeResponse(prefix, folders, fileResponses(this.services, listing.files())));
 	}
@@ -588,10 +593,10 @@ public class BrowseHandler {
 		description = "The documents are extracted from the files of the version on the first request and kept until its files change, "
 			+ "the format is markdown for Markdown files and text for everything else, a document longer than 256 KiB is cut off",
 		operationId = "getDocuments",
-		path = "/api/repositories/{name}/documents",
+		path = "/api/repositories/{type}/{name}/documents",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		queryParams = {
 			@OpenApiParam(name = "package", description = "The package, required except for generic repositories"),
 			@OpenApiParam(name = "version", description = "The version, required except for generic repositories"),
@@ -614,8 +619,8 @@ public class BrowseHandler {
 			if (!prefix.isEmpty() && !prefix.endsWith("/")) {
 				prefix += "/";
 			}
-			var listing = access.allows(AccessLevel.READ) ? this.services.artifacts().listDirectory(repository.name(), prefix)
-				: this.services.artifacts().listDirectory(repository.name(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
+			var listing = access.allows(AccessLevel.READ) ? this.services.artifacts().listDirectory(repository.id(), prefix)
+				: this.services.artifacts().listDirectory(repository.id(), prefix, file -> access.allowsFile(AccessLevel.READ, file));
 			ctx.json(DocumentsResponse.of(PackageDocuments.folder(listing.files(), this.services.artifacts().blobStore())));
 			return;
 		}
@@ -624,15 +629,15 @@ public class BrowseHandler {
 		if (name.isEmpty() || version.isEmpty()) {
 			throw HttpError.badRequest("Missing query parameter package or version");
 		}
-		PackageVersionEntity entity = access.allowsVersion(AccessLevel.READ, name, version) ? this.services.packages().get(repository.name(), name, version) : null;
+		PackageVersionEntity entity = access.allowsVersion(AccessLevel.READ, name, version) ? this.services.packages().get(repository.id(), name, version) : null;
 		if (entity == null) {
 			throw HttpError.notFound("No such version: " + name + " " + version);
 		}
-		List<FileEntity> files = this.services.artifacts().listByVersion(repository.name(), name, version);
+		List<FileEntity> files = this.services.artifacts().listByVersion(repository.id(), name, version);
 		List<FileEntity> visible = files.stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 		DocumentService.Documents documents;
 		if (visible.size() == files.size()) {
-			documents = this.services.documents().documents(repository.name(), name, version, files, () -> PackageDocuments.extract(type, entity, files, this.services.artifacts().blobStore()));
+			documents = this.services.documents().documents(repository.id(), name, version, files, () -> PackageDocuments.extract(type, entity, files, this.services.artifacts().blobStore()));
 		} else {
 			// The documents of files the caller may not read are not shown, the stored documents belong to all files
 			documents = PackageDocuments.extract(type, entity, visible, this.services.artifacts().blobStore());
@@ -703,10 +708,7 @@ public class BrowseHandler {
 	 */
 	@NonNull
 	private RepositoryAccess readableRepository(@NonNull Context ctx) throws Exception {
-		RepositoryEntity repository = this.services.repositories().get(ctx.pathParam("name"));
-		if (repository == null) {
-			throw HttpError.notFound("No such repository: " + ctx.pathParam("name"));
-		}
+		RepositoryEntity repository = this.services.repositories().require(ctx.pathParam("type"), ctx.pathParam("name"));
 		return this.services.auth().authorizeAny(ctx, repository, AccessLevel.READ, "Basic realm=\"" + repository.name() + "\"");
 	}
 	

@@ -3,7 +3,9 @@ package net.luis.artifactory.handler.admin;
 import io.javalin.http.Context;
 import io.javalin.openapi.*;
 import net.luis.artifactory.Services;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.response.AuditResponse;
+import net.luis.artifactory.database.entity.RepositoryEntity;
 import net.luis.artifactory.dto.response.ErrorResponse;
 import net.luis.artifactory.http.HttpError;
 import net.luis.artifactory.repository.AuditService;
@@ -81,6 +83,11 @@ public class AuditAdminHandler {
 		Instant from = parseInstant(ctx.queryParam("from"), "from");
 		Instant to = parseInstant(ctx.queryParam("to"), "to");
 		String repository = ctx.queryParam("repository");
+		if (repository != null && !repository.isBlank()) {
+			// The entries of a deleted repository are still found by its reference, which is then used as it is
+			RepositoryEntity entity = this.services.repositories().resolve(repository.strip());
+			repository = entity == null ? repository.strip() : entity.reference();
+		}
 		String actor = ctx.queryParam("actor");
 		String action = ctx.queryParam("action");
 		ctx.header(RepositoryAdminHandler.TOTAL_COUNT_HEADER, String.valueOf(this.services.audit().count(repository, actor, action, from, to)));

@@ -86,20 +86,39 @@ final class BackupExporter {
 	@NonNull
 	static List<BackupManifest.Archived> repositories(@NonNull Connection connection) throws SQLException {
 		Map<String, List<String>> members = new HashMap<>();
-		try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery("SELECT repository, member FROM virtual_members ORDER BY repository, position")) {
+		Map<String, List<String>> memberIds = new HashMap<>();
+		try (Statement statement = connection.createStatement();
+			 ResultSet result = statement.executeQuery("SELECT v.repository, r.name, r.id FROM virtual_members v JOIN repositories r ON r.id = v.member ORDER BY v.repository, v.position")) {
 			while (result.next()) {
 				members.computeIfAbsent(result.getString(1), _ -> new ArrayList<>()).add(result.getString(2));
+				memberIds.computeIfAbsent(result.getString(1), _ -> new ArrayList<>()).add(result.getString(3));
 			}
 		}
 		List<BackupManifest.Archived> repositories = new ArrayList<>();
 		try (Statement statement = connection.createStatement();
-			 ResultSet result = statement.executeQuery("SELECT r.name, r.type, k.kind FROM repositories r LEFT JOIN repository_kinds k ON k.repository = r.name ORDER BY r.name")) {
+			 ResultSet result = statement.executeQuery("SELECT r.id, r.name, r.type, k.kind FROM repositories r LEFT JOIN repository_kinds k ON k.repository = r.id ORDER BY r.name, r.type")) {
 			while (result.next()) {
-				String name = result.getString(1);
-				repositories.add(new BackupManifest.Archived(name, result.getString(2), Objects.requireNonNullElse(result.getString(3), "LOCAL"), members.getOrDefault(name, List.of())));
+				String id = result.getString(1);
+				repositories.add(new BackupManifest.Archived(id, result.getString(2), result.getString(3), Objects.requireNonNullElse(result.getString(4), "LOCAL"), members.getOrDefault(id, List.of()),
+					memberIds.getOrDefault(id, List.of())));
 			}
 		}
 		return repositories;
+	}
+
+	/**
+	 * The requested repositories, by their reference or their name.<br>
+	 *
+	 * @throws IllegalArgumentException If a requested repository does not exist
+	 */
+	@NonNull
+	private static List<BackupManifest.Archived> requested(@NonNull List<BackupManifest.Archived> repositories, @NonNull List<String> requested) {
+		for (String reference : requested) {
+			if (repositories.stream().noneMatch(repository -> repository.isReferredBy(reference))) {
+				throw new IllegalArgumentException("No such repository: " + reference);
+			}
+		}
+		return repositories.stream().filter(repository -> requested.stream().anyMatch(repository::isReferredBy)).toList();
 	}
 
 	/**
@@ -136,17 +155,11 @@ final class BackupExporter {
 				Connection connection = transaction.getConnection();
 				repositories = repositories(connection);
 				if (!request.full()) {
-					Set<String> requested = new LinkedHashSet<>(request.repositories());
-					for (String name : requested) {
-						if (repositories.stream().noneMatch(repository -> repository.name().equals(name))) {
-							throw new IllegalArgumentException("No such repository: " + name);
-						}
-					}
-					repositories = repositories.stream().filter(repository -> requested.contains(repository.name())).toList();
+					repositories = requested(repositories, request.repositories());
 				}
-				List<String> names = repositories.stream().map(BackupManifest.Archived::name).toList();
+				List<String> ids = repositories.stream().map(BackupManifest.Archived::id).toList();
 				// A remote repository only carries its cached content with the cache option, its configuration is always carried
-				List<String> contentNames = repositories.stream().filter(repository -> options.includeCache() || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::name).toList();
+				List<String> contentIds = repositories.stream().filter(repository -> options.includeCache() || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::id).toList();
 				boolean allContent = request.full() && options.includeCache();
 				// The upstream passwords of an archive of repositories that is not encrypted are left out, the importing administrator sets them again
 				boolean stripPasswords = !request.full() && request.passphrase() == null;
@@ -158,9 +171,9 @@ final class BackupExporter {
 					if (table.repositoryColumn() == null || table.instance()) {
 						filter = null;
 					} else if (table.content()) {
-						filter = allContent ? null : contentNames;
+						filter = allContent ? null : contentIds;
 					} else {
-						filter = request.full() ? null : names;
+						filter = request.full() ? null : ids;
 					}
 					Path dump = work.resolve(table.name() + ".jsonl");
 					counts.put(table.name(), this.dump(connection, table, filter, dump, stripPasswords && "remote_repositories".equals(table.name()) ? warnings : null));
@@ -170,8 +183,8 @@ final class BackupExporter {
 						throw new InterruptedException("The export was cancelled");
 					}
 				}
-				grantSubjects = BackupTable.ACCESS_GRANTS.includedIn(request.full(), options) ? grantSubjects(connection, request.full() ? null : names) : List.of();
-				List<String> blobFilter = allContent ? null : contentNames;
+				grantSubjects = BackupTable.ACCESS_GRANTS.includedIn(request.full(), options) ? grantSubjects(connection, request.full() ? null : ids) : List.of();
+				List<String> blobFilter = allContent ? null : contentIds;
 				blobStats = this.blobStats(connection, blobFilter);
 				this.listBlobs(connection, blobFilter, blobList);
 				this.warnIntegrityProblems(connection, blobFilter, warnings);
@@ -248,16 +261,11 @@ final class BackupExporter {
 			Connection connection = transaction.getConnection();
 			List<BackupManifest.Archived> repositories = repositories(connection);
 			if (!request.full()) {
-				for (String name : request.repositories()) {
-					if (repositories.stream().noneMatch(repository -> repository.name().equals(name))) {
-						throw new IllegalArgumentException("No such repository: " + name);
-					}
-				}
-				repositories = repositories.stream().filter(repository -> request.repositories().contains(repository.name())).toList();
+				repositories = requested(repositories, request.repositories());
 			}
 			boolean cache = request.options().includeCache();
-			List<String> contentNames = repositories.stream().filter(repository -> cache || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::name).toList();
-			return this.blobStats(connection, request.full() && cache ? null : contentNames);
+			List<String> contentIds = repositories.stream().filter(repository -> cache || !"REMOTE".equals(repository.kind())).map(BackupManifest.Archived::id).toList();
+			return this.blobStats(connection, request.full() && cache ? null : contentIds);
 		}
 	}
 
@@ -291,9 +299,22 @@ final class BackupExporter {
 	}
 
 	/**
+	 * The readable form of the repository with the id.<br>
+	 */
+	@NonNull
+	private static String reference(@NonNull Connection connection, @NonNull String id) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("SELECT type || '/' || name FROM repositories WHERE id = ?")) {
+			statement.setString(1, id);
+			try (ResultSet result = statement.executeQuery()) {
+				return result.next() ? result.getString(1) : id;
+			}
+		}
+	}
+
+	/**
 	 * Writes the rows of a table to a file, one json object per line.<br>
 	 *
-	 * @param repositories The repositories whose rows are written, null for all rows
+	 * @param repositories The ids of the repositories whose rows are written, null for all rows
 	 * @param stripPasswords Receives a warning for every password that is left out, null to write the passwords
 	 * @return The number of rows
 	 */
@@ -319,7 +340,7 @@ final class BackupExporter {
 					}
 					if (stripPasswords != null && row.hasNonNull("password")) {
 						row.putNull("password");
-						stripPasswords.add("The upstream password of the remote repository " + row.path("repository").asString("") + " was left out of the archive, it is not encrypted, "
+						stripPasswords.add("The upstream password of the remote repository " + reference(connection, row.path("repository").asString("")) + " was left out of the archive, it is not encrypted, "
 							+ "set the password again after the import");
 					}
 					writer.write(Json.MAPPER.writeValueAsString(row));
@@ -358,7 +379,8 @@ final class BackupExporter {
 	 * an import skips a damaged blob, so the damage would otherwise only show in the restored instance.<br>
 	 */
 	private void warnIntegrityProblems(@NonNull Connection connection, @Nullable List<String> repositories, @NonNull Warnings warnings) throws SQLException {
-		String sql = "SELECT repository, path, kind FROM integrity_problems" + (repositories == null ? "" : " WHERE repository = ANY(?)") + " ORDER BY repository, path";
+		String sql = "SELECT coalesce(r.type || '/' || r.name, p.repository), p.path, p.kind FROM integrity_problems p LEFT JOIN repositories r ON r.id = p.repository" + (repositories == null ? "" : " WHERE p.repository = ANY(?)")
+			+ " ORDER BY 1, p.path";
 		try (PreparedStatement statement = connection.prepareStatement(sql)) {
 			if (repositories != null) {
 				statement.setArray(1, connection.createArrayOf("varchar", repositories.toArray()));

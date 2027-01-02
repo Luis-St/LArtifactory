@@ -176,9 +176,9 @@ public class JobScheduler implements AutoCloseable {
 		Setting<?> dryRun = job.definition.repositorySettings().stream().filter(setting -> setting.key().equals(dryRunKey(name))).findFirst().orElse(null);
 		List<JobRepository> result = new ArrayList<>();
 		for (RepositoryEntity repository : this.repositories.list()) {
-			if (job.definition.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.name()))
-				&& Boolean.TRUE.equals(this.repositorySettings.get(repository.name(), job.repositoryEnabled))) {
-				result.add(new JobRepository(repository.name(), repository.type(), dryRun == null ? null : !Boolean.FALSE.equals(this.repositorySettings.get(repository.name(), dryRun))));
+			if (job.definition.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.id()))
+				&& Boolean.TRUE.equals(this.repositorySettings.get(repository.id(), job.repositoryEnabled))) {
+				result.add(new JobRepository(repository.id(), repository.name(), repository.type(), dryRun == null ? null : !Boolean.FALSE.equals(this.repositorySettings.get(repository.id(), dryRun))));
 			}
 		}
 		return result;
@@ -203,8 +203,8 @@ public class JobScheduler implements AutoCloseable {
 		if (job.repositoryEnabled == null) {
 			return true;
 		}
-		return job.definition.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.name()))
-			&& Boolean.TRUE.equals(this.repositorySettings.get(repository.name(), job.repositoryEnabled));
+		return job.definition.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.id()))
+			&& Boolean.TRUE.equals(this.repositorySettings.get(repository.id(), job.repositoryEnabled));
 	}
 	
 	/**

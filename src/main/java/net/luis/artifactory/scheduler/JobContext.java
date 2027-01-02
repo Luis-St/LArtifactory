@@ -75,7 +75,7 @@ public final class JobContext {
 		if (this.repositoryEnabled == null) {
 			return true;
 		}
-		RepositoryEntity entity = this.repositories.get(repository);
+		RepositoryEntity entity = this.repositories.byId(repository);
 		return entity != null && this.isEnabledFor(entity);
 	}
 	
@@ -83,10 +83,10 @@ public final class JobContext {
 		if (this.repositoryEnabled == null) {
 			return true;
 		}
-		if (!this.job.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.name()))) {
+		if (!this.job.repositoryScope().includes(RepositoryType.byId(repository.type()), this.repositories.classOf(repository.id()))) {
 			return false;
 		}
-		return Boolean.TRUE.equals(this.repositorySettings.get(repository.name(), this.repositoryEnabled));
+		return Boolean.TRUE.equals(this.repositorySettings.get(repository.id(), this.repositoryEnabled));
 	}
 	
 	/**
@@ -109,7 +109,7 @@ public final class JobContext {
 	 */
 	@NonNull
 	public RepositoryClass classOf(@NonNull RepositoryEntity repository) throws SqlException {
-		return this.repositories.classOf(repository.name());
+		return this.repositories.classOf(repository.id());
 	}
 	
 	/**

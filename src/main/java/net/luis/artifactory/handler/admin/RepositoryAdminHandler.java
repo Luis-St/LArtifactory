@@ -182,18 +182,18 @@ public class RepositoryAdminHandler {
 	@NonNull
 	private RepositoryResponse response(@NonNull Context ctx, @NonNull RepositoryAccess access) throws Exception {
 		RepositoryEntity repository = access.repository();
-		RepositoryClass kind = this.services.repositories().classOf(repository.name());
+		RepositoryClass kind = this.services.repositories().classOf(repository.id());
 		RepositoryResponse.RemoteInfo remote = null;
 		List<String> members = List.of();
 		if (kind == RepositoryClass.REMOTE) {
-			var config = this.services.repositories().remoteConfig(repository.name());
+			var config = this.services.repositories().remoteConfig(repository.id());
 			remote = config == null ? null : RepositoryResponse.RemoteInfo.of(config);
 		} else if (kind == RepositoryClass.VIRTUAL) {
-			members = this.services.repositories().virtualMembers(repository.name()).stream().map(net.luis.artifactory.database.entity.VirtualMemberEntity::member).toList();
+			members = this.services.repositories().virtualMembers(repository.id()).stream().map(member -> this.memberName(member.member())).toList();
 		}
 		AccessLevel level = access.principal() == null ? null : access.maxLevel();
 		boolean restricted = level != null && !access.allows(level);
-		Long maxSize = this.services.repositorySettings().get(repository.name(), ArtifactService.MAX_SIZE);
+		Long maxSize = this.services.repositorySettings().get(repository.id(), ArtifactService.MAX_SIZE);
 		return RepositoryResponse.of(repository, this.repositoryUrl(ctx, repository), kind.name(), remote, members, level == null ? null : level.name(), restricted, maxSize);
 	}
 	
@@ -201,10 +201,11 @@ public class RepositoryAdminHandler {
 	 * The url clients use for the repository, the root of a host mapped to it with {@code ARTIFACTORY_HOST_REPOSITORIES} if there is one.<br>
 	 */
 	@NonNull
-	private String repositoryUrl(@NonNull Context ctx, @NonNull RepositoryEntity repository) {
+	private String repositoryUrl(@NonNull Context ctx, @NonNull RepositoryEntity repository) throws Exception {
 		String baseUrl = Requests.baseUrl(ctx, this.services.config());
 		for (Map.Entry<String, String> mapping : this.services.config().hostRepositories().entrySet()) {
-			if (mapping.getValue().equals(repository.name())) {
+			RepositoryEntity mapped = this.services.repositories().mapped(mapping.getValue());
+			if (mapped != null && mapped.id().equals(repository.id())) {
 				return baseUrl.substring(0, baseUrl.indexOf("://") + 3) + mapping.getKey();
 			}
 		}
@@ -214,10 +215,10 @@ public class RepositoryAdminHandler {
 	@OpenApi(
 		summary = "Get a repository",
 		operationId = "getRepository",
-		path = "/api/repositories/{name}",
+		path = "/api/repositories/{type}/{name}",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		responses = {
 			@OpenApiResponse(status = "200", content = @OpenApiContent(from = RepositoryResponse.class)),
 			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
@@ -251,8 +252,8 @@ public class RepositoryAdminHandler {
 		if (type == null) {
 			throw HttpError.badRequest("Invalid repository type, allowed: " + Arrays.stream(RepositoryType.values()).map(RepositoryType::id).toList());
 		}
-		if (this.services.repositories().get(request.name()) != null) {
-			throw HttpError.conflict("Repository " + request.name() + " already exists");
+		if (this.services.repositories().find(type, request.name()) != null) {
+			throw HttpError.conflict("A " + type.id() + " repository named " + request.name() + " already exists");
 		}
 		
 		requireRedeploySupported(type, request.allowRedeploy());
@@ -268,32 +269,30 @@ public class RepositoryAdminHandler {
 			remoteUrl = validateRemoteUrl(request.remote(), type);
 			upstreamKey = blankToNull(validateUpstreamKey(request.remote(), type));
 		}
-		if (virtual) {
-			this.validateMembers(request.members(), type);
-		}
+		List<String> members = virtual ? this.validateMembers(Objects.requireNonNull(request.members()), type) : List.of();
+		String id = UUID.randomUUID().toString();
 		
 		RepositoryClass kind = remote ? RepositoryClass.REMOTE : virtual ? RepositoryClass.VIRTUAL : RepositoryClass.LOCAL;
 		RemoteConfigEntity remoteConfig = null;
 		if (remote) {
 			CreateRepositoryRequest.Remote config = Objects.requireNonNull(request.remote());
-			remoteConfig = new RemoteConfigEntity(request.name(), Objects.requireNonNull(remoteUrl), Boolean.TRUE.equals(config.cacheEnabled()), blankToNull(config.username()), blankToNull(config.password()), upstreamKey);
+			remoteConfig = new RemoteConfigEntity(id, Objects.requireNonNull(remoteUrl), Boolean.TRUE.equals(config.cacheEnabled()), blankToNull(config.username()), blankToNull(config.password()), upstreamKey);
 		}
-		List<String> members = virtual ? normalizeMembers(Objects.requireNonNull(request.members())) : List.of();
-		RepositoryEntity repository = this.services.repositories().create(request.name(), type, kind, request.description(), Boolean.TRUE.equals(request.publicRead()), Boolean.TRUE.equals(request.allowRedeploy()),
+		RepositoryEntity repository = this.services.repositories().create(id, request.name(), type, kind, request.description(), Boolean.TRUE.equals(request.publicRead()), Boolean.TRUE.equals(request.allowRedeploy()),
 			mutableTags == null ? List.of() : mutableTags, remoteConfig, members);
 		String kindName = kind.name().toLowerCase(Locale.ROOT);
-		this.services.audit().record(principal.username(), AuditService.REPOSITORY_CREATE, repository.name(), type.id(), Requests.clientIp(ctx, this.services.config()), kindName + (repository.publicRead() ? ", publicRead" : ""));
-		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.REPOSITORY_CREATED, repository.name(), type.id()).with("type", type.id()).with("actor", principal.username()));
+		this.services.audit().record(principal.username(), AuditService.REPOSITORY_CREATE, repository.reference(), type.id(), Requests.clientIp(ctx, this.services.config()), kindName + (repository.publicRead() ? ", publicRead" : ""));
+		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.REPOSITORY_CREATED, repository, type.id()).with("type", type.id()).with("actor", principal.username()));
 		ctx.status(201).json(this.response(ctx, principal, repository));
 	}
 	
 	@OpenApi(
 		summary = "Update a repository",
 		operationId = "updateRepository",
-		path = "/api/repositories/{name}",
+		path = "/api/repositories/{type}/{name}",
 		methods = HttpMethod.PATCH,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = UpdateRepositoryRequest.class)),
 		responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = RepositoryResponse.class))
 	)
@@ -306,7 +305,7 @@ public class RepositoryAdminHandler {
 		List<String> mutableTags = validateMutableTags(type, request.mutableTags());
 		
 		// Everything is validated before anything is written, a rejected request leaves the repository unchanged
-		RepositoryClass kind = this.services.repositories().classOf(repository.name());
+		RepositoryClass kind = this.services.repositories().classOf(repository.id());
 		RemoteConfigEntity remote = null;
 		if (request.remote() != null) {
 			if (kind != RepositoryClass.REMOTE) {
@@ -314,7 +313,7 @@ public class RepositoryAdminHandler {
 			}
 			String url = validateRemoteUrl(request.remote(), type);
 			// Omitted fields keep their stored value, an empty username removes the upstream credentials
-			RemoteConfigEntity stored = this.services.repositories().remoteConfig(repository.name());
+			RemoteConfigEntity stored = this.services.repositories().remoteConfig(repository.id());
 			CreateRepositoryRequest.Remote changes = request.remote();
 			boolean cacheEnabled = changes.cacheEnabled() != null ? changes.cacheEnabled() : stored != null && stored.cacheEnabled();
 			// Stored credentials only follow a url of the same origin, they would otherwise be sent to another host, e.g. a public mirror
@@ -323,49 +322,48 @@ public class RepositoryAdminHandler {
 			String password = username == null ? null : changes.password() != null ? blankToNull(changes.password()) : kept == null ? null : kept.password();
 			String key = validateUpstreamKey(changes, type);
 			String upstreamKey = key != null ? blankToNull(key) : stored == null ? null : stored.upstreamKey();
-			remote = new RemoteConfigEntity(repository.name(), url, cacheEnabled, username, password, upstreamKey);
+			remote = new RemoteConfigEntity(repository.id(), url, cacheEnabled, username, password, upstreamKey);
 		}
 		List<String> members = null;
 		if (request.members() != null) {
 			if (kind != RepositoryClass.VIRTUAL) {
 				throw HttpError.badRequest("Repository " + repository.name() + " is not a virtual repository");
 			}
-			this.validateMembers(request.members(), type);
-			members = normalizeMembers(request.members());
-			if (members.contains(repository.name())) {
+			members = this.validateMembers(request.members(), type);
+			if (members.contains(repository.id())) {
 				throw HttpError.badRequest("A virtual repository can not be its own member");
 			}
 		}
-		this.services.repositories().update(repository.name(), request.description(), request.publicRead(), request.allowRedeploy(), mutableTags, remote, members);
-		this.services.audit().record(principal.username(), AuditService.REPOSITORY_UPDATE, repository.name(), null, Requests.clientIp(ctx, this.services.config()), null);
-		ctx.json(this.response(ctx, principal, Objects.requireNonNull(this.services.repositories().get(repository.name()))));
+		this.services.repositories().update(repository.id(), request.description(), request.publicRead(), request.allowRedeploy(), mutableTags, remote, members);
+		this.services.audit().record(principal.username(), AuditService.REPOSITORY_UPDATE, repository.reference(), null, Requests.clientIp(ctx, this.services.config()), null);
+		ctx.json(this.response(ctx, principal, Objects.requireNonNull(this.services.repositories().byId(repository.id()))));
 	}
 	
 	@OpenApi(
 		summary = "Delete a repository with all its content",
 		operationId = "deleteRepository",
-		path = "/api/repositories/{name}",
+		path = "/api/repositories/{type}/{name}",
 		methods = HttpMethod.DELETE,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		responses = @OpenApiResponse(status = "204")
 	)
 	public void delete(@NonNull Context ctx) throws Exception {
 		Principal principal = this.services.auth().requireAdmin(ctx);
 		RepositoryEntity repository = this.require(ctx);
-		this.services.repositories().delete(repository.name());
-		this.services.audit().record(principal.username(), AuditService.REPOSITORY_DELETE, repository.name(), repository.type(), Requests.clientIp(ctx, this.services.config()), null);
-		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.REPOSITORY_DELETED, repository.name(), repository.type()).with("type", repository.type()).with("actor", principal.username()));
+		this.services.repositories().delete(repository.id());
+		this.services.audit().record(principal.username(), AuditService.REPOSITORY_DELETE, repository.reference(), repository.type(), Requests.clientIp(ctx, this.services.config()), null);
+		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.REPOSITORY_DELETED, repository, repository.type()).with("type", repository.type()).with("actor", principal.username()));
 		ctx.status(204);
 	}
 	
 	@OpenApi(
 		summary = "List the packages and versions of a repository",
 		operationId = "listPackages",
-		path = "/api/repositories/{name}/packages",
+		path = "/api/repositories/{type}/{name}/packages",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		queryParams = {
 			@OpenApiParam(name = "q", description = "Filter packages by name"),
 			@OpenApiParam(name = "offset", type = Integer.class, description = "Number of packages to skip"),
@@ -386,19 +384,19 @@ public class RepositoryAdminHandler {
 		List<String> names;
 		long total;
 		if (access.allows(AccessLevel.READ)) {
-			names = this.services.packages().packageNames(repository.name(), query, offset, limit);
-			total = this.services.packages().countPackages(repository.name(), query);
+			names = this.services.packages().packageNames(repository.id(), query, offset, limit);
+			total = this.services.packages().countPackages(repository.id(), query);
 		} else {
 			// A restricted caller only sees the packages it may read, so they are filtered before paging and counting
-			List<String> visible = this.services.packages().packageNames(repository.name(), query, 0, Long.MAX_VALUE).stream().filter(name -> access.allowsPackage(AccessLevel.READ, name)).toList();
+			List<String> visible = this.services.packages().packageNames(repository.id(), query, 0, Long.MAX_VALUE).stream().filter(name -> access.allowsPackage(AccessLevel.READ, name)).toList();
 			names = visible.subList((int) Math.min(offset, visible.size()), (int) Math.min(visible.size(), offset + limit));
 			total = visible.size();
 		}
 		// Versions and tags of the whole page are loaded with one query each
-		Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.name(), names);
-		Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.name(), names);
-		Map<String, Map<String, DownloadStats>> downloadsByName = this.services.downloads().versions(repository.name(), names);
-		VulnerabilityService.Overview vulnerabilities = this.services.vulnerabilities().overview(repository.name(), names);
+		Map<String, List<PackageVersionEntity>> versionsByName = this.services.packages().versions(repository.id(), names);
+		Map<String, Map<String, String>> tagsByName = this.services.packages().tags(repository.id(), names);
+		Map<String, Map<String, DownloadStats>> downloadsByName = this.services.downloads().versions(repository.id(), names);
+		VulnerabilityService.Overview vulnerabilities = this.services.vulnerabilities().overview(repository.id(), names);
 		List<PackageResponse> result = new ArrayList<>();
 		for (String packageName : names) {
 			List<PackageVersionEntity> visibleVersions = versionsByName.getOrDefault(packageName, List.of()).stream().filter(version -> access.allowsVersion(AccessLevel.READ, packageName, version.version())).toList();
@@ -420,10 +418,10 @@ public class RepositoryAdminHandler {
 	@OpenApi(
 		summary = "Delete a package version (or the whole package if no version is given) including its files",
 		operationId = "deletePackage",
-		path = "/api/repositories/{name}/packages",
+		path = "/api/repositories/{type}/{name}/packages",
 		methods = HttpMethod.DELETE,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		queryParams = {
 			@OpenApiParam(name = "package", required = true),
 			@OpenApiParam(name = "version")
@@ -441,7 +439,7 @@ public class RepositoryAdminHandler {
 		}
 		
 		this.services.artifacts().transaction(work -> {
-			List<String> versions = version != null ? List.of(version) : this.services.packages().versions(work, repository.name(), packageName).stream().map(PackageVersionEntity::version).toList();
+			List<String> versions = version != null ? List.of(version) : this.services.packages().versions(work, repository.id(), packageName).stream().map(PackageVersionEntity::version).toList();
 			if (!access.allows(AccessLevel.DELETE)) {
 				// Every file that goes with the package or version has to be deletable, otherwise nothing is deleted
 				boolean readable = access.allowsPackage(AccessLevel.READ, packageName);
@@ -449,7 +447,7 @@ public class RepositoryAdminHandler {
 					throw readable ? access.forbidden(AccessLevel.DELETE, packageName) : HttpError.notFound();
 				}
 				for (String current : versions) {
-					for (FileEntity file : this.services.artifacts().listByVersion(work, repository.name(), packageName, current)) {
+					for (FileEntity file : this.services.artifacts().listByVersion(work, repository.id(), packageName, current)) {
 						if (!access.allowsFile(AccessLevel.DELETE, file)) {
 							throw access.allowsFile(AccessLevel.READ, file) ? access.forbidden(AccessLevel.DELETE, file.path()) : access.forbidden(AccessLevel.DELETE, packageName);
 						}
@@ -458,26 +456,26 @@ public class RepositoryAdminHandler {
 			}
 			boolean deleted = false;
 			for (String current : versions) {
-				deleted |= this.services.packages().delete(work, repository.name(), packageName, current);
-				deleted |= this.services.artifacts().deleteVersion(work, repository.name(), packageName, current) > 0;
+				deleted |= this.services.packages().delete(work, repository.id(), packageName, current);
+				deleted |= this.services.artifacts().deleteVersion(work, repository.id(), packageName, current) > 0;
 			}
 			if (!deleted) {
 				throw HttpError.notFound();
 			}
 			if (version == null) {
-				this.services.packages().deleteTags(work, repository.name(), packageName);
+				this.services.packages().deleteTags(work, repository.id(), packageName);
 			} else {
-				for (Map.Entry<String, String> tag : this.services.packages().tags(work, repository.name(), packageName).entrySet()) {
+				for (Map.Entry<String, String> tag : this.services.packages().tags(work, repository.id(), packageName).entrySet()) {
 					if (tag.getValue().equals(version)) {
-						this.services.packages().deleteTag(work, repository.name(), packageName, tag.getKey());
+						this.services.packages().deleteTag(work, repository.id(), packageName, tag.getKey());
 					}
 				}
 			}
 			return null;
 		});
 		String target = version == null ? packageName : packageName + "@" + version;
-		this.services.audit().record(principal == null ? null : principal.username(), AuditService.PACKAGE_DELETE, repository.name(), target, Requests.clientIp(ctx, this.services.config()), null);
-		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_DELETED, repository.name(), target)
+		this.services.audit().record(principal == null ? null : principal.username(), AuditService.PACKAGE_DELETE, repository.reference(), target, Requests.clientIp(ctx, this.services.config()), null);
+		this.services.webhooks().dispatch(WebhookEvent.of(WebhookService.PACKAGE_DELETED, repository, target)
 			.with("package", packageName).with("version", version).with("actor", principal == null ? null : principal.username()));
 		ctx.status(204);
 	}
@@ -485,10 +483,10 @@ public class RepositoryAdminHandler {
 	@OpenApi(
 		summary = "List the files of a repository",
 		operationId = "listFiles",
-		path = "/api/repositories/{name}/files",
+		path = "/api/repositories/{type}/{name}/files",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		queryParams = {
 			@OpenApiParam(name = "prefix", description = "Only list files below this path"),
 			@OpenApiParam(name = "offset", type = Integer.class, description = "Number of files to skip"),
@@ -507,20 +505,20 @@ public class RepositoryAdminHandler {
 		long offset = queryLong(ctx, "offset", 0, Long.MAX_VALUE);
 		long limit = queryLong(ctx, "limit", DEFAULT_FILE_LIMIT, MAX_FILE_LIMIT);
 		if (!access.allows(AccessLevel.READ)) {
-			List<FileEntity> visible = this.services.artifacts().list(repository.name(), prefix).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
+			List<FileEntity> visible = this.services.artifacts().list(repository.id(), prefix).stream().filter(file -> access.allowsFile(AccessLevel.READ, file)).toList();
 			ctx.header(TOTAL_COUNT_HEADER, String.valueOf(visible.size()));
 			ctx.json(BrowseHandler.fileResponses(this.services, visible.subList((int) Math.min(offset, visible.size()), (int) Math.min(visible.size(), offset + limit))));
 			return;
 		}
-		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(this.services.artifacts().count(repository.name(), prefix)));
-		ctx.json(BrowseHandler.fileResponses(this.services, this.services.artifacts().list(repository.name(), prefix, offset, limit)));
+		ctx.header(TOTAL_COUNT_HEADER, String.valueOf(this.services.artifacts().count(repository.id(), prefix)));
+		ctx.json(BrowseHandler.fileResponses(this.services, this.services.artifacts().list(repository.id(), prefix, offset, limit)));
 	}
 	
 	@NonNull
 	private List<SettingResponse> settingResponses(@NonNull RepositoryEntity repository) throws Exception {
-		Map<String, RepositorySettingEntity> stored = this.services.repositorySettings().stored(repository.name());
+		Map<String, RepositorySettingEntity> stored = this.services.repositorySettings().stored(repository.id());
 		List<SettingResponse> result = new ArrayList<>();
-		RepositoryClass kind = this.services.repositories().classOf(repository.name());
+		RepositoryClass kind = this.services.repositories().classOf(repository.id());
 		for (Setting<?> setting : this.services.repositorySettings().available(RepositoryType.byId(repository.type()), kind)) {
 			RepositorySettingEntity entity = stored.get(setting.key());
 			result.add(entity == null ? SettingResponse.of(setting, null, null, null) : SettingResponse.of(setting, entity.value(), entity.updatedAt(), entity.updatedBy()));
@@ -532,10 +530,10 @@ public class RepositoryAdminHandler {
 		summary = "List the settings of a repository with their values (admin)",
 		description = "Contains the storage quota and the settings of the jobs per repository that are enabled for the instance and apply to the class and type of the repository",
 		operationId = "listRepositorySettings",
-		path = "/api/repositories/{name}/settings",
+		path = "/api/repositories/{type}/{name}/settings",
 		methods = HttpMethod.GET,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		responses = {
 			@OpenApiResponse(status = "200", content = @OpenApiContent(from = SettingResponse[].class)),
 			@OpenApiResponse(status = "404", content = @OpenApiContent(from = ErrorResponse.class))
@@ -550,10 +548,10 @@ public class RepositoryAdminHandler {
 		summary = "Change settings of a repository (admin)",
 		description = "The body is a json object of the new values by setting key, null resets a setting to its default value, e.g. {\"storage.max-size\": null} removes the storage quota",
 		operationId = "updateRepositorySettings",
-		path = "/api/repositories/{name}/settings",
+		path = "/api/repositories/{type}/{name}/settings",
 		methods = HttpMethod.PATCH,
 		tags = "Repositories",
-		pathParams = @OpenApiParam(name = "name", required = true),
+		pathParams = { @OpenApiParam(name = "type", required = true), @OpenApiParam(name = "name", required = true) },
 		requestBody = @OpenApiRequestBody(content = @OpenApiContent(from = Map.class)),
 		responses = {
 			@OpenApiResponse(status = "200", content = @OpenApiContent(from = SettingResponse[].class)),
@@ -564,10 +562,10 @@ public class RepositoryAdminHandler {
 	public void updateSettings(@NonNull Context ctx) throws Exception {
 		Principal principal = this.services.auth().requireAdmin(ctx);
 		RepositoryEntity repository = this.require(ctx);
-		RepositoryClass kind = this.services.repositories().classOf(repository.name());
-		List<SettingChange> changes = this.services.repositorySettings().update(repository.name(), RepositoryType.byId(repository.type()), kind, SettingsAdminHandler.changes(ctx), principal.username());
+		RepositoryClass kind = this.services.repositories().classOf(repository.id());
+		List<SettingChange> changes = this.services.repositorySettings().update(repository.id(), RepositoryType.byId(repository.type()), kind, SettingsAdminHandler.changes(ctx), principal.username());
 		if (!changes.isEmpty()) {
-			this.services.audit().record(principal.username(), AuditService.REPOSITORY_SETTINGS_UPDATE, repository.name(), SettingChange.keys(changes), Requests.clientIp(ctx, this.services.config()), SettingChange.describe(changes));
+			this.services.audit().record(principal.username(), AuditService.REPOSITORY_SETTINGS_UPDATE, repository.reference(), SettingChange.keys(changes), Requests.clientIp(ctx, this.services.config()), SettingChange.describe(changes));
 			// A repository that starts to verify signatures gets the status of its files in the background, instead of on the first view of each version
 			if (changes.stream().anyMatch(change -> change.setting().key().equals(SignatureService.POLICY.key()))) {
 				this.services.scheduler().runNow(SignatureHandler.SIGNATURE_JOB, principal.username());
@@ -576,32 +574,47 @@ public class RepositoryAdminHandler {
 		ctx.json(this.settingResponses(repository));
 	}
 	
-	private void validateMembers(@NonNull List<String> members, @NonNull RepositoryType type) throws Exception {
+	/**
+	 * The name of a member, it has the same type as its virtual repository.<br>
+	 */
+	@NonNull
+	private String memberName(@NonNull String id) {
+		String reference = this.services.repositories().reference(id);
+		return reference.substring(reference.indexOf('/') + 1);
+	}
+	
+	/**
+	 * Validates the members of a virtual repository, given by their name or as {@code type/name}.<br>
+	 *
+	 * @return The ids of the members in their order
+	 */
+	@NonNull
+	private List<String> validateMembers(@NonNull List<String> members, @NonNull RepositoryType type) throws Exception {
 		List<String> normalized = normalizeMembers(members);
 		if (normalized.isEmpty()) {
 			throw HttpError.badRequest("A virtual repository needs at least one member");
 		}
+		Set<String> ids = new LinkedHashSet<>();
 		for (String member : normalized) {
-			RepositoryEntity memberRepository = this.services.repositories().get(member);
+			// A name without a type is a repository of the type of the virtual repository, nothing else can be a member
+			RepositoryEntity memberRepository = member.indexOf('/') < 0 ? this.services.repositories().find(type, member) : this.services.repositories().resolve(member);
 			if (memberRepository == null) {
 				throw HttpError.notFound("No such member repository: " + member);
 			}
 			if (!memberRepository.type().equals(type.id())) {
 				throw HttpError.badRequest("Member " + member + " must have the same type (" + type.id() + ")");
 			}
-			if (this.services.repositories().classOf(member) == RepositoryClass.VIRTUAL) {
+			if (this.services.repositories().classOf(memberRepository.id()) == RepositoryClass.VIRTUAL) {
 				throw HttpError.badRequest("Member " + member + " is itself a virtual repository, which is not allowed");
 			}
+			ids.add(memberRepository.id());
 		}
+		return List.copyOf(ids);
 	}
 	
 	@NonNull
 	private RepositoryEntity require(@NonNull Context ctx) throws Exception {
-		RepositoryEntity repository = this.services.repositories().get(ctx.pathParam("name"));
-		if (repository == null) {
-			throw HttpError.notFound("No such repository: " + ctx.pathParam("name"));
-		}
-		return repository;
+		return this.services.repositories().require(ctx.pathParam("type"), ctx.pathParam("name"));
 	}
 	
 	/**

@@ -77,14 +77,14 @@ public final class OciUntaggedCleanupJob {
 			OciCleanupPolicy policy;
 			try {
 				policy = OciCleanupPolicy.builder()
-					.minAgeDays(Objects.requireNonNullElse(context.repositorySetting(repository.name(), MIN_AGE), OciCleanupPolicy.DEFAULT_MIN_AGE_DAYS))
-					.dryRun(!Boolean.FALSE.equals(context.repositorySetting(repository.name(), DRY_RUN)))
+					.minAgeDays(Objects.requireNonNullElse(context.repositorySetting(repository.id(), MIN_AGE), OciCleanupPolicy.DEFAULT_MIN_AGE_DAYS))
+					.dryRun(!Boolean.FALSE.equals(context.repositorySetting(repository.id(), DRY_RUN)))
 					.build();
 			} catch (IllegalArgumentException e) {
 				RetentionJobs.skipped(summary, repository, e);
 				continue;
 			}
-			summary.repository(repository.name(), policy.dryRun());
+			summary.repository(repository.reference(), policy.dryRun());
 			blobs += clean(services, context, repository, policy, summary);
 		}
 		if (blobs > 0) {
@@ -100,7 +100,7 @@ public final class OciUntaggedCleanupJob {
 	 * @return The number of blobs the garbage collection freed afterwards
 	 */
 	private static int clean(@NonNull Services services, @NonNull JobContext context, @NonNull RepositoryEntity repository, @NonNull OciCleanupPolicy policy, @NonNull RetentionSummary summary) throws Exception {
-		String name = repository.name();
+		String name = repository.id();
 		Instant now = Instant.now();
 		int removed = 0;
 		Lock lock = OciHandler.referenceLock(name);
@@ -129,7 +129,7 @@ public final class OciUntaggedCleanupJob {
 						continue;
 					}
 					removed++;
-					summary.deleted(name, image + "@" + RetentionJobs.shortDigest(manifest.digest()), manifest.size());
+					summary.deleted(repository.reference(), image + "@" + RetentionJobs.shortDigest(manifest.digest()), manifest.size());
 				}
 			}
 			return !policy.dryRun() && removed > 0 ? OciHandler.collectGarbage(services, repository, BLOB_MIN_AGE) : 0;
@@ -189,7 +189,7 @@ public final class OciUntaggedCleanupJob {
 	 */
 	private static boolean delete(@NonNull Services services, @NonNull JobContext context, @NonNull RepositoryEntity repository, @NonNull String image, @NonNull String digest,
 								  @NonNull String target) throws Exception {
-		String name = repository.name();
+		String name = repository.id();
 		return services.artifacts().transaction(work -> {
 			// The reference lock keeps pushes out, and the version is locked for update before the tags are read, so no tag can be set on it while it is deleted
 			if (services.packages().lockVersion(work, name, image, digest) == null || services.packages().tags(work, name, image).containsValue(digest)) {

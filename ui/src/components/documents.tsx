@@ -4,6 +4,7 @@ import {useAsync} from '../hooks';
 import type {PackageDocument, Repository} from '../types';
 import {Markdown} from './markdown';
 import {Card, ErrorBox, Spinner, Tabs} from './ui';
+import {repositoryRef} from '../types';
 
 type DocumentTab = 'readme' | 'license';
 
@@ -12,7 +13,7 @@ type DocumentTab = 'readme' | 'license';
  */
 export function DocumentsCard({repository, target}: { repository: Repository; target: { packageName: string; version: string } | { path: string } }) {
 	const key = 'path' in target ? `path:${target.path}` : `${target.packageName}@${target.version}`;
-	const documents = useAsync(() => api.documents(repository.name, target), [repository.name, key]);
+	const documents = useAsync(() => api.documents(repositoryRef(repository), target), [repository.id, key]);
 	const [tab, setTab] = useState<DocumentTab>('readme');
 
 	if (documents.error) {
