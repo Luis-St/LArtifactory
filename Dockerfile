@@ -17,14 +17,12 @@ COPY --from=ui /ui/dist ui/dist
 
 RUN chmod +x gradlew && ./gradlew shadowJar --no-daemon -PskipUi
 
-FROM eclipse-temurin:25-jre
+FROM eclipse-temurin:25-jre-alpine
 
-# curl is only used by the health check
-RUN apt-get update \
-	&& apt-get install -y --no-install-recommends curl \
-	&& rm -rf /var/lib/apt/lists/* \
-	&& groupadd --system --gid 10001 artifactory \
-	&& useradd --system --uid 10001 --gid artifactory --home-dir /app --shell /usr/sbin/nologin artifactory \
+# The base image is rebuilt less often than Alpine publishes security fixes
+RUN apk upgrade --no-cache \
+	&& addgroup -S -g 10001 artifactory \
+	&& adduser -S -D -H -u 10001 -G artifactory -h /app -s /sbin/nologin artifactory \
 	&& mkdir -p /data /backups \
 	&& chown artifactory:artifactory /data /backups
 
@@ -41,15 +39,13 @@ ENV ARTIFACTORY_STORAGE_PATH=/data
 # below 2 cpus or 2 GB the jvm picks the serial gc, which never returns heap after a load peak,
 # g1 with a periodic gc returns unused heap to the os after 30 s idle (like a jvm on a desktop)
 ENV JAVA_TOOL_OPTIONS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0 -XX:G1PeriodicGCInterval=30000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -XX:+ExitOnOutOfMemoryError"
-# Limits the glibc malloc arenas, one arena per jetty thread otherwise keeps native memory reserved
-ENV MALLOC_ARENA_MAX=2
 
 USER artifactory
 VOLUME /data
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-	CMD curl -fsS "http://localhost:${ARTIFACTORY_PORT}/health" > /dev/null || exit 1
+	CMD wget -q -O /dev/null "http://localhost:${ARTIFACTORY_PORT}/health" || exit 1
 
 # The zstd decoder for Debian packages (aircompressor) reads memory through sun.misc.Unsafe, allowed explicitly
 # so the jvm does not warn about it, until the library moves to the foreign memory api
