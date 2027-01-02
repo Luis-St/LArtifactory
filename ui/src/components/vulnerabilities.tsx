@@ -163,6 +163,17 @@ const STATES: { value: string; label: string }[] = [
 	{value: 'all', label: 'Open and resolved'},
 ];
 
+const LATEST_KEY = 'lartifactory.vulnerabilitiesLatest';
+
+/** Whether only the findings of the latest versions are listed, which is the default. */
+function readLatest(): boolean {
+	try {
+		return localStorage.getItem(LATEST_KEY) !== 'false';
+	} catch {
+		return true;
+	}
+}
+
 /**
  * The findings of the readable repositories, or of one repository and for a virtual repository of its members, filtered and paged by the server.
  */
@@ -170,7 +181,15 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 	const [selected, setSelected] = useState('');
 	const [severity, setSeverity] = useState('');
 	const [state, setState] = useState('open');
-	const [latest, setLatest] = useState(false);
+	const [latest, setLatest] = useState(readLatest);
+	const changeLatest = (value: boolean) => {
+		setLatest(value);
+		try {
+			localStorage.setItem(LATEST_KEY, String(value));
+		} catch {
+			// Storage unavailable, the choice only applies to this page
+		}
+	};
 	const [search, setSearch] = useState('');
 	const [query, setQuery] = useState('');
 	useEffect(() => {
@@ -193,7 +212,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 				)}
 				<Select label="Severity" value={severity} onChange={setSeverity} options={SEVERITY_FILTERS}/>
 				<Select label="State" value={state} onChange={setState} options={STATES}/>
-				<Toggle checked={latest} onChange={setLatest} label="Latest versions only"/>
+				<Toggle checked={latest} onChange={changeLatest} label="Latest versions only"/>
 				<div className="toolbar-spacer"/>
 				{page.data && <span className="muted small">{formatNumber(page.data.total)} {page.data.total === 1 ? 'finding' : 'findings'}</span>}
 			</div>
@@ -201,7 +220,7 @@ export function VulnerabilityList({repository, repositories}: { repository?: Rep
 			{page.error && <ErrorBox error={page.error} onRetry={page.reload}/>}
 			{!page.data ? (!page.error && <Spinner/>) : page.data.total === 0 ? (
 				<Empty title={state === 'resolved' ? 'No resolved vulnerabilities' : 'No known vulnerabilities'}>
-					{query || severity || latest ? 'No finding matches the filters.' : 'Versions are scanned once the vulnerability scan is enabled in the settings of the instance and of the repository.'}
+					{query || severity ? 'No finding matches the filters.' : (latest ? 'Only the latest versions are shown. ' : '') + 'Versions are scanned once the vulnerability scan is enabled in the settings of the instance and of the repository.'}
 				</Empty>
 			) : (
 				<div className={`table-wrap${page.loading ? ' loading' : ''}`}>
